@@ -39,3 +39,5 @@ The corrected complete recovery path was checked against the real chat up to the
 
 
 The [2026-11-14 focus and paused-turn investigation](2026-11-14_native-goal-focus-and-paused-turns.md) adds foreground acquisition after URI dispatch, direct control queries and verified live Goal activation. It supersedes the single-acquisition description above; later focus loss still aborts.
+
+The [2026-11-29 renderer and sidebar investigation](2026-11-29_native-goal-renderer-and-sidebar.md#copy-submenu-acknowledgement-and-verified-fallback) qualifies the pointer-independent Copy behavior: native activation can acknowledge while leaving its submenu closed. The helper now verifies expansion, with a guarded hover fallback before canonical-ID copying.

@@ -156,7 +156,7 @@ def test_sidebar_fallback_verifies_duplicate_titles_before_opening(monkeypatch, 
 
 
 @pytest.mark.parametrize('menu_stays_open', [False, True])
-@pytest.mark.parametrize('failure', [None, 'not-submenu', 'rejected', 'not-expanded', 'missing-link'])
+@pytest.mark.parametrize('failure', [None, 'needs-hover', 'direct-link', 'not-submenu', 'rejected', 'not-expanded', 'missing-link'])
 def test_copy_identity_never_sends_escape_to_active_goal(monkeypatch, menu_stays_open, failure):
     state = {'menu': False, 'submenu': False, 'clipboard': '', 'trigger_clicks': 0, 'pointer': [], 'copied': False}
     class Accessible(Node):
@@ -181,14 +181,14 @@ def test_copy_identity_never_sends_escape_to_active_goal(monkeypatch, menu_stays
     row = Accessible('Chosen')
     trigger = Accessible('Chat actions', action=toggle, expanded=lambda: state['menu'])
     group = Accessible('Group', 'group', [row,trigger]);row.parent=group
-    link = Accessible('Copy deeplink', 'menu item', action=copy_link, showing=lambda: state['menu'] and failure != 'missing-link')
+    link = Accessible('Copy deeplink', 'menu item', action=copy_link, showing=lambda: state['menu'] and (failure=='direct-link' or state['submenu']) and failure != 'missing-link')
     submenu = Accessible('Copy', 'menu', [link], showing=lambda: state['menu'] and state['submenu'])
     def open_submenu(_):
         assert failure != 'not-submenu', 'Activated an ordinary copy-content action'
-        state['submenu'] = failure != 'not-expanded'
+        state['submenu'] = failure not in {'not-expanded','needs-hover'}
         return failure != 'rejected'
     copy = Accessible('Copy', 'menu item', action=open_submenu, showing=lambda: state['menu'])
-    menu = Accessible('Chat actions', 'menu', [copy,submenu], showing=lambda: state['menu'])
+    menu = Accessible('Chat actions', 'menu', [link] if failure=='direct-link' else [copy,submenu], showing=lambda: state['menu'])
     frame = Accessible('Frame', 'frame', [group,menu])
     clipboard = SimpleNamespace(set_text=lambda text,*_: state.update(clipboard=text), wait_for_text=lambda: state['clipboard'])
     monkeypatch.setattr(ui, 'Gtk', SimpleNamespace(Clipboard=SimpleNamespace(get=lambda _: clipboard)))
@@ -197,13 +197,14 @@ def test_copy_identity_never_sends_escape_to_active_goal(monkeypatch, menu_stays
     def pointer(args, **kwargs):
         assert args[:2] == ['xdotool','mousemove'], 'Keyboard cleanup could cancel the goal'
         state['pointer'].append(args)
+        if failure=='needs-hover':state['submenu']=True
     monkeypatch.setattr(ui.subprocess, 'run', pointer)
     clock = [0]
     def now():
         clock[0] += .5
         return clock[0]
     monkeypatch.setattr(ui, 'time', SimpleNamespace(monotonic=now, sleep=lambda _: None))
-    if failure:
+    if failure not in (None,'needs-hover','direct-link'):
         expected = {'not-submenu': 'Copy submenu', 'rejected': 'Copy submenu',
                     'not-expanded': 'Copy submenu was not available', 'missing-link': 'Copy deeplink'}[failure]
         with pytest.raises(RuntimeError, match=expected): ui.row_chat_id(123, row)
@@ -211,8 +212,8 @@ def test_copy_identity_never_sends_escape_to_active_goal(monkeypatch, menu_stays
     else:
         assert ui.row_chat_id(123,row) == 'chosen' and state['copied']
     assert not state['menu']
-    assert state['trigger_clicks'] == (2 if failure or menu_stays_open else 1)
-    assert not state['pointer'], 'Native submenu navigation must not depend on pointer hover'
+    assert state['trigger_clicks'] == (2 if failure not in (None,'needs-hover','direct-link') or menu_stays_open else 1)
+    assert state['pointer'] == ([['xdotool','mousemove','60','20']] if failure in {'not-expanded','needs-hover'} else [])
 
 
 @pytest.mark.parametrize("status", ["error", "systemError", "future"])
@@ -483,3 +484,83 @@ def test_control_queries_fall_back_when_collection_is_unavailable():
         def find_roles(self,roles):return None
     button=Node('Resume goal')
     assert list(ui.role_nodes(Frame('Frame','frame',[button]),'push button'))==[button]
+
+
+class SidebarNode(Node):
+    def __init__(self, *args, attributes=(), collection=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.attributes = attributes
+        self.collection = collection
+    def getAttributes(self): return self.attributes
+    def find_roles(self, roles): return self.collection
+
+
+def test_empty_collection_query_still_finds_real_child_controls():
+    button = SidebarNode('Resume goal')
+    frame = SidebarNode('Frame', 'frame', [button], collection=[])
+    assert list(ui.role_nodes(frame, 'push button')) == [button]
+
+
+@pytest.mark.parametrize('role', ['push button', 'link', 'list item', 'tree item', 'group'])
+def test_selected_sidebar_identity_accepts_current_renderer_roles(monkeypatch, role):
+    selected = SidebarNode('Duplicate title', role, attributes=['class:sidebar-item', 'current:page'])
+    unrelated = SidebarNode('Duplicate title', 'link', attributes=['class:other-item', 'current:page'])
+    frame = SidebarNode('Frame', 'frame', [unrelated, selected], collection=[])
+    monkeypatch.setattr(ui, 'visible_frame', lambda _: frame)
+    verified = []
+    monkeypatch.setattr(ui, 'row_chat_id', lambda pid, row: verified.append(row) or 'chosen')
+    assert ui.current_chat_id(123) == 'chosen'
+    assert verified == [selected]
+
+
+def test_persistently_empty_renderer_has_actionable_error_after_navigation_deadline(monkeypatch):
+    navigation_clock(monkeypatch)
+    document = SidebarNode('Document', 'document web')
+    frame = SidebarNode('Frame', 'frame', [document], collection=[])
+    monkeypatch.setattr(ui, 'visible_frame', lambda _: frame)
+    monkeypatch.setattr(ui, 'focus_codex', lambda _: 1)
+    monkeypatch.setattr(ui, 'accessibility_launch_hint', lambda _: 'Next launch to try: chatgpt --force-renderer-accessibility. ')
+    monkeypatch.setattr(ui, 'row_chat_id', lambda *_: pytest.fail('Copied an unverified chat'))
+    with pytest.raises(ui.AccessibilityUnavailable, match='chat page exposes no accessibility controls') as error:
+        ui.show_chat(TARGET, 123)
+    assert 'chatgpt --force-renderer-accessibility' in str(error.value)
+    assert 'running' in str(error.value) and 'no Goal action sent' in str(error.value)
+    assert 'Could not open the exact' not in str(error.value)
+
+
+def test_missing_sidebar_in_nonempty_renderer_is_distinct(monkeypatch):
+    document = SidebarNode('Document', 'document web', [SidebarNode('Composer', 'entry')])
+    frame = SidebarNode('Frame', 'frame', [document], collection=[])
+    monkeypatch.setattr(ui, 'visible_frame', lambda _: frame)
+    with pytest.raises(RuntimeError, match='0 sidebar rows, 0 marked current') as error:
+        ui.current_chat_id(123)
+    assert not isinstance(error.value, ui.AccessibilityUnavailable)
+    assert 'Open the desktop sidebar' in str(error.value)
+
+
+def test_multiple_selected_sidebar_rows_never_authorize_goal_identity(monkeypatch):
+    rows = [SidebarNode('Duplicate title', role, attributes=['class:sidebar-item', 'current:page']) for role in ('link', 'push button')]
+    frame = SidebarNode('Frame', 'frame', rows, collection=[])
+    monkeypatch.setattr(ui, 'visible_frame', lambda _: frame)
+    monkeypatch.setattr(ui, 'row_chat_id', lambda *_: pytest.fail('Ambiguous sidebar authorized identity'))
+    with pytest.raises(RuntimeError, match='2 sidebar rows, 2 marked current'):
+        ui.current_chat_id(123)
+
+
+
+def test_transient_empty_renderer_waits_for_real_chat_controls(monkeypatch):
+    navigation_clock(monkeypatch)
+    selected = SidebarNode('Duplicate title', 'link', attributes=['class:sidebar-item', 'current:page'])
+    document = SidebarNode('Document', 'document web')
+    frame = SidebarNode('Frame', 'frame', [document], collection=[])
+    reads = []
+    def visible(_):
+        reads.append(True)
+        if len(reads) >= 5:
+            document.children = [selected]
+        return frame
+    monkeypatch.setattr(ui, 'visible_frame', visible)
+    monkeypatch.setattr(ui, 'focus_codex', lambda _: 1)
+    monkeypatch.setattr(ui, 'row_chat_id', lambda pid, row: 'chosen' if row is selected else pytest.fail('Wrong row'))
+    assert ui.show_chat(TARGET, 123) is frame
+    assert len(reads) >= 5

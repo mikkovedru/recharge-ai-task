@@ -216,7 +216,7 @@ def test_missing_registration_launch_hint_is_specific_and_not_executed(monkeypat
     from recharge_ai_task import scoped_accessibility as api
     monkeypatch.setattr(api.os, 'readlink', lambda _: '/opt/Codex App/Codex')
     hint=api.accessibility_launch_hint(123)
-    assert "'/opt/Codex App/Codex' --force-renderer-accessibility" in hint
+    assert "'/opt/Codex App/Codex' --force-renderer-accessibility=complete" in hint
     assert 'needs verification after restart' in hint
     bus=api.ApplicationBus.__new__(api.ApplicationBus);bus.owner=None;bus.call=lambda *_:([],)
     with pytest.raises(api.AccessibilityUnavailable) as error:

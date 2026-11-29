@@ -16,7 +16,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, Gdk, Gtk
-from .scoped_accessibility import ApplicationBus, AccessibilityUnavailable, AccessibilityTimeout
+from .scoped_accessibility import ApplicationBus, AccessibilityUnavailable, AccessibilityTimeout, accessibility_launch_hint
 from Xlib import display
 
 ACCESSIBILITY_TIMEOUT_MS = 30_000
@@ -85,12 +85,19 @@ def nodes(node, depth=0):
 
 
 def role_nodes(node, role):
+    roles = (role,) if isinstance(role, str) else tuple(role)
     finder = getattr(node, "find_roles", None)
     if finder is not None:
-        matches = finder((role,))
-        if matches is not None:
+        matches = finder(roles)
+        if matches:
             return matches
-    return (item for item in nodes(node) if item.getRoleName() == role)
+    # Chromium can implement Collection yet return no matches for a frame
+    # whose children contain controls. Empty is not proof of an empty tree.
+    return (item for item in nodes(node) if item.getRoleName() in roles)
+
+
+class ChatContentUnavailable(AccessibilityUnavailable):
+    """The application registered, but its renderer has no native controls yet."""
 
 
 class FocusChanged(RuntimeError):
@@ -217,15 +224,27 @@ def wait_for(check, timeout=CONTROL_WAIT_SECONDS, *, control="native control"):
 
 
 def sidebar_rows(frame):
-    return [node for node in role_nodes(frame, "push button")
+    return [node for node in role_nodes(frame, ("push button", "link", "list item", "tree item", "group"))
             if any("sidebar-item" in value for value in node.getAttributes())]
 
 
 def current_chat_id(pid):
     frame = visible_frame(pid)
-    selected = [row for row in sidebar_rows(frame) if "current:page" in row.getAttributes()]
+    rows = sidebar_rows(frame)
+    selected = [row for row in rows if "current:page" in row.getAttributes()]
     if len(selected) != 1:
-        raise RuntimeError("Could not identify the selected Codex sidebar chat; no Goal action sent")
+        if not rows:
+            documents = list(role_nodes(frame, "document web"))
+            if documents and all(not any(document) for document in documents):
+                raise ChatContentUnavailable(
+                    "Codex desktop is running, but its chat page exposes no accessibility controls. "
+                    "Recharge cannot verify the selected chat or read Resume goal. "
+                    "After checking running chats, fully quit and reopen the desktop with native accessibility enabled. "
+                    + accessibility_launch_hint(pid) + "Restarting Recharge alone cannot enable the running renderer; no Goal action sent")
+        raise RuntimeError(
+            f"Could not identify the selected Codex sidebar chat ({len(rows)} sidebar rows, "
+            f"{len(selected)} marked current). Open the desktop sidebar and the selected chat's project, "
+            "then retry. Canonical chat ID verification is required; no Goal action sent")
     return row_chat_id(pid, selected[0])
 
 
@@ -255,18 +274,35 @@ def row_chat_id(pid, row):
         if not action.queryAction().doAction(0):
             raise RuntimeError("Could not open the selected chat's actions")
         menu = wait_for(lambda: named(frame, "menu", "Chat actions"), control="Chat actions menu")
-        copy = named(menu, "menu item", "Copy")
-        if copy is None or "haspopup:menu" not in copy.getAttributes():
-            raise RuntimeError("Codex does not expose its native Copy submenu")
-        # This is the verified submenu trigger, not a copy-content action.
-        # Native activation avoids depending on the pointer staying over it.
-        active_window(pid)
-        if not copy.queryAction().doAction(0):
-            raise RuntimeError("Codex did not open its native Copy submenu; no Goal action sent")
-        submenu = wait_for(lambda: named(frame, "menu", "Copy"), control="Copy submenu")
-        link = named(submenu, "menu item", "Copy deeplink")
+        link = named(menu, "menu item", "Copy deeplink")
         if link is None:
-            raise RuntimeError("Codex does not expose its Copy deeplink action")
+            copy = named(menu, "menu item", "Copy")
+            if copy is None or "haspopup:menu" not in copy.getAttributes():
+                raise RuntimeError("Codex does not expose its native Copy submenu")
+            # Native activation can acknowledge without expanding the submenu.
+            # Prefer it, then reveal only this verified trigger by hover when
+            # the expected submenu still has not appeared.
+            active_window(pid)
+            if not copy.queryAction().doAction(0):
+                raise RuntimeError("Codex did not open its native Copy submenu; no Goal action sent")
+            submenu = named(frame, "menu", "Copy")
+            appeared_by = time.monotonic() + .3
+            while submenu is None and time.monotonic() < appeared_by:
+                time.sleep(.05)
+                submenu = named(frame, "menu", "Copy")
+            if submenu is None:
+                active_window(pid)
+                if not copy.getState().contains(Atspi.StateType.SHOWING):
+                    raise RuntimeError("The verified Copy submenu trigger disappeared; no Goal action sent")
+                bounds = copy.queryComponent().getExtents(Atspi.CoordType.SCREEN)
+                if bounds.width <= 0 or bounds.height <= 0:
+                    raise RuntimeError("The verified Copy submenu trigger is not visible; no Goal action sent")
+                subprocess.run(["xdotool", "mousemove", str(bounds.x + bounds.width // 2),
+                    str(bounds.y + bounds.height // 2)], check=True, timeout=5)
+                submenu = wait_for(lambda: named(frame, "menu", "Copy"), control="Copy submenu")
+            link = named(submenu, "menu item", "Copy deeplink")
+            if link is None:
+                raise RuntimeError("Codex does not expose its Copy deeplink action")
         clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         clipboard.set_text("recharge-ai-task-verification:" + str(uuid.uuid4()), -1)
         active_window(pid)
@@ -329,15 +365,25 @@ def show_chat(target, pid):
     # active frame and sidebar after loading/project expansion on every pass.
     deadline = time.monotonic() + NAVIGATION_SECONDS
     last_error = "the selected chat has not appeared in the desktop"
+    renderer_error = None
     while time.monotonic() < deadline:
         try:
             frame = visible_frame(pid)
             try:
-                if current_chat_id(pid) == target.id:
+                identity = current_chat_id(pid)
+                renderer_error = None
+                if identity == target.id:
                     return visible_frame(pid)
+            except ChatContentUnavailable as exc:
+                # A newly opened renderer can register before publishing its
+                # contents. Keep the navigation deadline and diagnose only if
+                # the empty renderer persists; never authorize an action here.
+                renderer_error = exc
+                last_error = str(exc)
             except (InterruptedError, AccessibilityUnavailable, AccessibilityTimeout, FocusChanged):
                 raise
             except Exception as exc:
+                renderer_error = None
                 last_error = str(exc)
             candidates = [row for row in sidebar_rows(frame) if _title_candidate(row, target.title)]
             if not candidates and _expand_project(frame, target, pid):
@@ -374,6 +420,8 @@ def show_chat(target, pid):
             last_error = str(exc)
         time.sleep(.05)
     detail = last_error.replace("; no Goal action sent", "")
+    if renderer_error is not None:
+        raise ChatContentUnavailable(f"{detail} (chat controls unavailable after {NAVIGATION_SECONDS:g}s); no Goal action sent")
     raise RuntimeError(f"Could not open the exact selected chat ID {target.id}: {detail}; no Goal action sent")
 
 

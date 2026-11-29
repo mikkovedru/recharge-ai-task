@@ -51,7 +51,7 @@ def accessibility_launch_hint(pid):
     if Path(executable).name.lower() not in ('chatgpt', 'codex'):
         return ''
     return ('Next launch to try: ' + shlex.quote(executable) +
-            ' --force-renderer-accessibility. This workaround still needs verification after restart. ')
+            ' --force-renderer-accessibility=complete. This workaround still needs verification after restart. ')
 
 
 def connection_error(exc, address=""):
