@@ -25,7 +25,7 @@ def status_markup(value, *, goal=False, widget=None):
         allowed = continuation_allowed(value,goal=goal,manual=manual)
         text = "✓ Continue" if allowed else "✕ Skip / unavailable"
         lines.append(f'{label}: <span foreground="{colors[0 if allowed else 1]}">{text}</span>')
-    lines.append("Message-only delivery does not use these status gates. Open ⓘ for the full list.")
+    lines.append("Message-only ignores task/Goal gates; a live desktop connection is still required. Open ⓘ for the full list.")
     return "\n".join(lines)
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 from . import __version__
 from .recovery_rules import valid_status
+from .codex_ipc import desktop_connection_error
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,8 @@ class Target:
     cwd: str = ""
     status: str = ""
     owner_id: str = ""
+    desktop_available: bool | None = None
+    routing_error: str = ""
     task_status: str = "Unavailable"
     goal_status: str = "Unavailable"
     # None marks legacy selections; the GUI persists explicit booleans.
@@ -490,6 +493,7 @@ def discover_targets(provider="codex"):
         if ipc and targets and sys.platform.startswith("linux"):
             try:
                 with DesktopIPC(ipc, timeout=3) as desktop:
+                    targets = [replace(t, desktop_available=True, routing_error="") for t in targets]
                     for index, target in enumerate(targets):
                         try:
                             owner = desktop.owner(target.id)
@@ -519,7 +523,10 @@ def discover_targets(provider="codex"):
                             inventory.warnings.append(f"Live task status unavailable: {exc}")
                             break
             except Exception as exc:
-                inventory.warnings.append(f"Desktop routing: {exc}")
+                detail = str(exc)
+                targets = [replace(t, desktop_available=False, routing_error=detail,
+                    status="Desktop unavailable", task_status="Desktop unavailable") for t in targets]
+                inventory.warnings.append(f"Desktop routing: {detail}")
         # Native goal control from another connection updates shared persisted
         # state without notifying the desktop's cached goal immediately. Read
         # again after snapshots so that cache cannot hide the newer native state.
@@ -530,6 +537,10 @@ def discover_targets(provider="codex"):
                            if target.id in fresh_goals else target for target in targets]
         except (OSError, sqlite3.Error) as exc:
             inventory.warnings.append(f"Latest goal status unavailable: {exc}")
+        if not ipc:
+            detail = desktop_connection_error(FileNotFoundError("No desktop routing socket for this profile"))
+            targets = [replace(t, desktop_available=False, routing_error=detail,
+                status="Desktop unavailable", task_status="Desktop unavailable") for t in targets]
         inventory.targets.extend(targets)
         if records and not ipc:
             inventory.warnings.append(f"Desktop routing unavailable for {home}; saved chats can be opened using their links.")

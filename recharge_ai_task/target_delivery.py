@@ -64,7 +64,7 @@ def _send_thread(target, text):
     if target.provider != "codex":
         raise ValueError("Claude targets require an explicit desktop window")
     if not target.endpoint:
-        raise RuntimeError("Desktop chat routing unavailable; open Codex and refresh targets")
+        raise RuntimeError("Codex desktop connection unavailable. Goal and message cannot be sent. Open selected chat to launch its registered desktop app, then refresh targets")
     with DesktopIPC(target.endpoint, timeout=5) as desktop:
         owner = _owner_for_delivery(desktop, target)
         # Goal activation can have started a turn even when its verification
@@ -103,7 +103,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
             if goal is not None and not goal_allowed(goal["status"], manual=manual):
                 return DeliveryResult(target, True, f"Skipped — goal is {goal['status']}", skipped=True)
             if not target.endpoint:
-                raise RuntimeError("Desktop routing unavailable; open Codex and refresh targets")
+                raise RuntimeError("Codex desktop connection unavailable. Open selected chat to launch its registered desktop app, then refresh targets")
             with DesktopIPC(target.endpoint, timeout=5) as desktop:
                 owner = _owner_for_delivery(desktop, target)
                 snapshot = desktop.status_snapshot(target.id, owner)

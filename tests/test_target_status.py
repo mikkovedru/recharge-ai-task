@@ -243,3 +243,55 @@ def test_future_snapshot_preserves_optional_null_fields_and_known_waiting_flags(
                 "id": "chosen", "hostId": "local", **fields}}}}
     assert desktop.status_snapshot("chosen", "owner") == expected
     assert [value["params"]["following"] for value in sent] == [True, False]
+
+
+@pytest.mark.parametrize("stale_socket", [False, True])
+def test_closed_desktop_does_not_report_unloaded_chat(monkeypatch, tmp_path, stale_socket):
+    from recharge_ai_task import codex_ipc
+    from recharge_ai_task.recipient_readiness import recipient_readiness
+    from recharge_ai_task.config import AppConfig
+    from recharge_ai_task.status_display import status_level
+    monkeypatch.setattr(targets, "discover_homes", lambda: {tmp_path})
+    monkeypatch.setattr(targets, "daemon_socket_directory", lambda: tmp_path / "no-daemons")
+    monkeypatch.setattr(targets, "discover_windows", lambda: [])
+    monkeypatch.setattr(targets, "_saved_threads", lambda _: [{"id": "one", "status": {"type": "notLoaded"}}])
+    listener = None
+    if stale_socket:
+        (tmp_path / "ipc").mkdir()
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(tmp_path / "ipc/ipc.sock"))
+        listener.close()  # An actual leftover socket with no listening process.
+    target, = targets.discover_targets().targets
+    assert target.task_status == "Desktop unavailable"
+    assert target.desktop_available is False
+    assert "not running or still starting" in target.routing_error
+    assert status_level(target.task_status) == "error"
+    for manual in (False, True):
+        readiness = recipient_readiness(target, AppConfig(), {}, "Continue", manual=manual)
+        assert all(action.state == "blocked" and action.issue == "desktop" for action in readiness.actions)
+    endpoint = str(tmp_path / "ipc/ipc.sock")
+    with pytest.raises(RuntimeError, match="Goal and message delivery are unavailable"):
+        with codex_ipc.DesktopIPC(endpoint):
+            pytest.fail("Closed desktop was treated as available")
+
+
+def test_live_unloaded_chat_is_distinct_from_unreachable_desktop(monkeypatch, tmp_path):
+    from recharge_ai_task import codex_ipc
+    from recharge_ai_task.recipient_readiness import recipient_readiness
+    from recharge_ai_task.config import AppConfig
+    (tmp_path / "ipc").mkdir()
+    (tmp_path / "ipc/ipc.sock").touch()
+    monkeypatch.setattr(targets, "discover_homes", lambda: {tmp_path})
+    monkeypatch.setattr(targets, "daemon_socket_directory", lambda: tmp_path / "no-daemons")
+    monkeypatch.setattr(targets, "discover_windows", lambda: [])
+    monkeypatch.setattr(targets, "_saved_threads", lambda _: [{"id": "one", "status": {"type": "notLoaded"}}])
+    class Desktop:
+        def __init__(self, *args, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def owner(self, _): raise RuntimeError("no-client-found")
+    monkeypatch.setattr(codex_ipc, "DesktopIPC", Desktop)
+    target, = targets.discover_targets().targets
+    assert target.desktop_available is True and not target.routing_error
+    assert target.task_status == "Not loaded"
+    assert recipient_readiness(target, AppConfig(), {}, "Continue").ready

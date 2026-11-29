@@ -160,7 +160,8 @@ TASK_STATES = {
     "Waiting for input": ("warning", "The current turn needs your reply. Recharge can send text to the active turn. Answer any structured prompt in Codex."),
     "Idle": ("normal", "No turn is running. A selected message can start a new turn in the chat."),
     "Error": ("error", "The provider reported a turn error, which can follow quota exhaustion. Recharge still attempts a selected message."),
-    "Not loaded": ("normal", "The backend has not loaded this saved chat. Sending still needs a reachable chat in the desktop."),
+    "Not loaded": ("warning", "The saved chat is not loaded in the queried backend. This does not confirm whether the desktop is running; delivery also requires its live router. Open the selected chat and refresh."),
+    "Desktop unavailable": ("error", "Codex desktop cannot be reached for this profile. Neither Goal nor Message can be delivered. Open the selected chat to launch the registered desktop app, wait for it to load, then refresh and retry."),
     "Saved": ("normal", "This provider exposes a saved local session. Recharge checks the session and project before sending."),
     "Unavailable": ("warning", "The current turn state could not be read. Recharge can still attempt a message through a verified destination."),
 }
@@ -225,12 +226,12 @@ def status_tooltip(value, *, goal=False):
     manual = "Continue" if continuation_allowed(value,goal=goal,manual=True) else "Skip / unavailable"
     return (f"{'Goal' if goal else 'Task'} statuses\n{value}: {detail}\n"
             f"Automatic Goal: {automatic}\nSend now Goal: {manual}\n"
-            "Other nonempty new statuses are allowed. Message-only does not use these gates.")
+            "Other nonempty new statuses are allowed. Message-only ignores task/Goal gates; a live desktop connection is still required.")
 
 
 def continuation_allowed(value, *, goal=False, manual=False):
     from .recovery_rules import goal_allowed, task_allowed
-    if value == "Unavailable" or goal and value == "No goal":
+    if value in {"Unavailable", "Desktop unavailable"} or goal and value == "No goal":
         return False
     if goal:
         raw = {"Active":"active", "Paused":"paused", "Blocked":"blocked", "Usage limited":"usageLimited", "Stopped by quota":"usageLimited",

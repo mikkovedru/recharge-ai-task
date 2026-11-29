@@ -92,6 +92,9 @@ def recipient_readiness(target, config, usage, message, *, manual=False, ledger_
         values.update({action: ActionReadiness(action, state, reason, issue) for action in eligible})
         return result([values[action] for action in actions])
 
+    if target.kind == "thread" and target.desktop_available is False:
+        return remaining("blocked", target.routing_error or
+            "Codex desktop unavailable — open the desktop app for this profile and refresh before sending", "desktop")
     if target.kind == "session":
         if not target.endpoint or not target.cwd or not Path(target.endpoint).is_file() or not Path(target.cwd).is_dir():
             return remaining("blocked", "Local chat transcript or project directory is unavailable; refresh", "routing")

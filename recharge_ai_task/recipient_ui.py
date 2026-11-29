@@ -11,7 +11,7 @@ from .resizable_editor import ResizableEditor
 from .delivery_policy import Usage, UsageLedger, effective_limit, effective_message
 from .recipient_readiness import recipient_readiness
 from .recipient_readiness import target_health
-from .status_display import status_colors
+from .status_display import status_colors, DARK_COLORS
 from .status_display import draw_target_border
 
 
@@ -643,6 +643,11 @@ class RecipientPanel(Gtk.Box):
         def summary(readiness):
             if not readiness.actions:
                 return ""
+            if all(action.issue == "desktop" for action in readiness.actions):
+                reason = readiness.actions[0].reason.split(" Connection detail:")[0]
+                # Keep the diagnostic readable over the filled selection too.
+                backing = "#3b0b08" if colors["error"] == DARK_COLORS["error"] else "#fff0ee"
+                return f"<span foreground='{colors['error']}' background='{backing}'>⚠ {GLib.markup_escape_text(reason)}</span>"
             parts = []
             for action in readiness.actions:
                 if action.ready and not action.warning:

@@ -89,6 +89,21 @@ class DeliveryUncertain(RuntimeError):
     """A request may have been accepted; do not automatically repeat it."""
 
 
+def desktop_connection_error(error):
+    """Describe pre-delivery transport failure without guessing chat state."""
+    if isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
+        reason = "Codex desktop is not reachable (not running or still starting)"
+    elif isinstance(error, PermissionError):
+        reason = "Access to the Codex desktop connection was denied"
+    elif isinstance(error, TimeoutError):
+        reason = "Codex desktop connection timed out; the app may still be starting or unresponsive"
+    else:
+        reason = "Codex desktop connection failed"
+    return (f"{reason}. Goal and message delivery are unavailable. "
+            "Open the Codex desktop for this profile (Open selected chat can launch its registered app), "
+            f"then refresh chats/statuses and retry. Connection detail: {error}")
+
+
 class DesktopIPC:
     def __init__(self, endpoint: str, timeout: float = 8):
         self.endpoint = endpoint
@@ -97,18 +112,19 @@ class DesktopIPC:
         self.socket = None
 
     def __enter__(self):
-        info = Path(self.endpoint).stat()
-        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-            raise OSError("Codex IPC endpoint must be a socket owned by the current user")
-        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.socket.settimeout(self.timeout)
         try:
+            info = Path(self.endpoint).stat()
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+                raise OSError("Codex IPC endpoint must be a socket owned by the current user")
+            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.socket.settimeout(self.timeout)
             self.socket.connect(self.endpoint)
             response = self.request("initialize", {"clientType": "recharge-ai-task"})
             self.client_id = response["result"]["clientId"]
-        except Exception:
-            self.socket.close()
-            raise
+        except Exception as exc:
+            if self.socket is not None:
+                self.socket.close()
+            raise RuntimeError(desktop_connection_error(exc)) from exc
         return self
 
     def __exit__(self, *_):

@@ -299,3 +299,29 @@ try:
     assert (settings.get_property('gtk-theme-name'),settings.get_property('gtk-application-prefer-dark-theme'))==os_values
 finally:w.destroy()
 ''')
+
+
+
+def test_unavailable_desktop_has_red_action_explanations_in_light_and_dark():
+    run_gui(r'''
+w=make()
+try:
+    detail="Codex desktop is not reachable (not running or still starting). Goal and message delivery are unavailable. Open selected row, then refresh."
+    offline=replace(b,desktop_available=False,routing_error=detail,task_status='Desktop unavailable',send_goal=True)
+    for theme in ('light','dark'):
+        from recharge_ai_task.theme_ui import apply_color_theme
+        apply_color_theme(theme)
+        w._apply_inventory(Inventory([a,offline]));pump(w)
+        row=w.recipient_panel.rows[b.key]
+        assert not row.manual.ready and not row.automatic.ready
+        assert all(action.state=='blocked' for action in row.manual.actions)
+        assert 'not running or still starting' in row.plan.get_text()
+        assert status_colors(w)['error'] in row.plan.get_label()
+        assert 'Open selected row' in row.indicator.get_tooltip_text()
+        w.resize(1000,820);pump(w)
+        assert row.plan.get_allocated_width()<=w.get_allocated_width()
+    w.resize(1440,980);w.recipient_panel.select_recipient(b.key);pump(w)
+    image=Gdk.pixbuf_get_from_window(w.get_window(),0,0,w.get_allocated_width(),w.get_allocated_height())
+    image.savev('/tmp/2026-11-29_desktop-unavailable.png','png',[],[])
+finally:w.destroy()
+''')

@@ -119,3 +119,12 @@ def test_goal_profile_mismatch_only_blocks_goal():
     actions = preview(replace(T, endpoint='/wrong/ipc.sock'))
     assert actions['goal'].state == 'blocked' and actions['goal'].issue == 'routing'
     assert actions['prompt'].ready
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_desktop_transport_failure_blocks_goal_and_message_independently(manual):
+    target = replace(T, desktop_available=False, routing_error="Codex desktop is not reachable. Open selected row, then refresh.")
+    actions = preview(target, manual=manual)
+    assert set(actions) == {"goal", "prompt"}
+    assert all(a.state == "blocked" and a.issue == "desktop" and "not reachable" in a.reason for a in actions.values())
+    assert not target_health(target, recipient_readiness(target, AppConfig(), {}, "Continue", manual=manual))

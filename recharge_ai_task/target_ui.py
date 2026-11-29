@@ -322,6 +322,7 @@ class TargetPicker(Gtk.Window):
         self.list_toolbar.pack_start(self.copy_button, False, False, 0)
         self.open_button = WrappingButton(label="Open selected row")
         self.open_button.connect("clicked", self.open_row)
+        self.open_button.set_tooltip_text("Open the selected chat in its registered app; this can launch Codex desktop if it is closed. Wait for it to load, then refresh chats/statuses (Space / Enter)")
         self.list_toolbar.pack_start(self.open_button, False, False, 0)
         for button in (self.refresh_button, self.copy_button, self.open_button):
             button.set_valign(Gtk.Align.CENTER)
