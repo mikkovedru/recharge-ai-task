@@ -37,7 +37,7 @@ def test_cli_settings_and_arguments_are_independent(monkeypatch):
     assert cli.main(['run']) == 0
     assert captured[0].opencode_args == ['--session', 'chosen']
     assert captured[0].opencode_path == '/custom/opencode'
-    assert wrapper._continue_prompt(captured[0], True) == 'Continue'
+    assert wrapper._continue_prompt(captured[0], True) == 'Continue, and ping subagents if needed.'
     assert cli.main(['run', '--provider', 'opencode', '--opencode', '/other', '--', '--continue']) == 0
     assert captured[1].opencode_path == '/other' and captured[1].opencode_args == ['--continue']
 
@@ -142,7 +142,7 @@ else:
                              '--opencode', str(binary), '--goal', '--grace', '0'],
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
-    assert receipt.read_text() == ('native retry only' if native_retry else 'Continue')
+    assert receipt.read_text() == ('native retry only' if native_retry else 'Continue, and ping subagents if needed.')
     assert '/goal resume' not in result.stdout + result.stderr
 
 

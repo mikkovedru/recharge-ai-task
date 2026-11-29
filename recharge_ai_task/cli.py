@@ -40,7 +40,7 @@ def _build_run_parser(prog: str = PROG) -> argparse.ArgumentParser:
         dest="continue_prompt",
         default=None,
         metavar="TEXT",
-        help='Text to send after reset (default from config or "Continue")',
+        help='Text to send after reset (default from saved settings)',
     )
     parser.add_argument("--grace", type=int, default=None, metavar="SECONDS")
     parser.add_argument("--enter-presses", type=int, default=1, metavar="N")

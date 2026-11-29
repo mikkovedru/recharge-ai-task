@@ -65,7 +65,7 @@ def test_overview_reports_actual_worker_wait(monkeypatch, snapshot, pending, wak
 
 def test_desktop_watch_sends_after_confirmed_reset(monkeypatch):
     sent, _ = run_snapshots(monkeypatch, [BLOCKED, AVAILABLE, AVAILABLE], goal=True)
-    assert [(target, text) for target, text, _ in sent] == [("a", "Continue")]
+    assert [(target, text) for target, text, _ in sent] == [("a", "Continue, and ping subagents if needed.")]
 
 
 def test_no_signal_while_api_still_reports_exhaustion(monkeypatch):
@@ -102,7 +102,7 @@ def test_failed_target_retries_after_quota_becomes_available(monkeypatch):
     sent, _ = run_snapshots(monkeypatch, [BLOCKED, AVAILABLE, AVAILABLE, AVAILABLE],
         selected=(A, B), outcomes=[(True, True), (False, True), (True, True)], goal=True)
     assert [(target, text) for target, text, _ in sent] == [
-        ("a", "Continue"), ("b", "Continue"), ("b", "Continue")]
+        ("a", "Continue, and ping subagents if needed."), ("b", "Continue, and ping subagents if needed."), ("b", "Continue, and ping subagents if needed.")]
 
 
 def test_uncertain_target_is_not_repeated_after_reset(monkeypatch):
@@ -119,7 +119,7 @@ def test_new_reset_sends_once_again(monkeypatch):
     blocked_again = replace(BLOCKED, primary=RateWindow(100, 300, 200))
     available_again = replace(AVAILABLE, primary=RateWindow(0, 300, 300))
     sent, _ = run_snapshots(monkeypatch, [BLOCKED, AVAILABLE, AVAILABLE, blocked_again, available_again], goal=True)
-    assert [(target, text) for target, text, _ in sent] == [("a", "Continue"), ("a", "Continue")]
+    assert [(target, text) for target, text, _ in sent] == [("a", "Continue, and ping subagents if needed."), ("a", "Continue, and ping subagents if needed.")]
 
 
 def test_grace_period_is_retained_after_api_recovers(monkeypatch):
@@ -164,7 +164,7 @@ def test_each_reset_uses_native_recovery(monkeypatch):
     blocked_again = replace(BLOCKED, primary=RateWindow(100, 300, 200))
     available_again = replace(AVAILABLE, primary=RateWindow(0, 300, 300))
     sent, _ = run_snapshots(monkeypatch, [BLOCKED, AVAILABLE, AVAILABLE, blocked_again, available_again], goal=True, recovery_calls=calls)
-    assert [text for _, text, _ in sent] == ["Continue", "Continue"]
+    assert [text for _, text, _ in sent] == ["Continue, and ping subagents if needed.", "Continue, and ping subagents if needed."]
     assert calls == ["a", "a"]
 
 
@@ -292,7 +292,7 @@ def test_worker_retries_only_message_after_verified_goal_success(monkeypatch):
     monkeypatch.setattr(delivery, 'recover_target', recover)
     monkeypatch.setattr(delivery, '_send_thread', lambda t, text: prompts.append((t.id,text)))
     run_snapshots(monkeypatch, [BLOCKED, AVAILABLE, AVAILABLE], selected=(target,))
-    assert activations == ['a'] and prompts == [('a','Continue')]
+    assert activations == ['a'] and prompts == [('a','Continue, and ping subagents if needed.')]
     usage = UsageLedger().snapshot()
     assert usage[(target.key,'goal')].used == usage[(target.key,'prompt')].used == 1
 

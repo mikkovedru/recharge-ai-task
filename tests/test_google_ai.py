@@ -27,7 +27,7 @@ def test_google_discovery_and_settings(tmp_path, monkeypatch, provider, name):
     assert getattr(captured[0],provider+'_args')==['--model','chosen']
     assert cli.main(['run','--provider',provider,'--','--model','other'])==0
     assert getattr(captured[1],provider+'_args')==['--model','other']
-    assert wrapper._continue_prompt(captured[1],True)=='Continue'
+    assert wrapper._continue_prompt(captured[1],True)=='Continue, and ping subagents if needed.'
     assert PROVIDERS[-1]=='opencode'
 
 
@@ -116,7 +116,7 @@ else:
     executable.chmod(0o755)
     result=subprocess.run([sys.executable,'-m','recharge_ai_task.cli','run','--provider',provider,'--'+provider,str(executable),'--goal','--grace','0'],capture_output=True,text=True,timeout=8)
     assert result.returncode==0,result.stderr
-    assert receipt.read_text()==('native retry only' if native else 'Continue')
+    assert receipt.read_text()==('native retry only' if native else 'Continue, and ping subagents if needed.')
     assert '/goal resume' not in result.stdout+result.stderr
 
 

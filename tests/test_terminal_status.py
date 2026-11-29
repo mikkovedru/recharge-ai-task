@@ -58,7 +58,7 @@ def test_actual_wrapper_publishes_wait_and_continuation_then_cleans_up(tmp_path,
         process.wait(timeout=2)
         assert process.returncode==0,stderr.read_text(encoding='utf-8',errors='replace')
         assert {'waiting','continued'}<=seen,seen
-        assert receipt.read_text()=='Continue'
+        assert receipt.read_text()=='Continue, and ping subagents if needed.'
         assert not live_observations(provider)
     except subprocess.TimeoutExpired:
         pytest.fail('Terminal recovery timed out. States: '+repr(seen)+'\nstdout:\n'+

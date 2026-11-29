@@ -236,7 +236,7 @@ def wait_until(check, timeout=3):
         time.sleep(.01)
 
 
-def test_automatic_restart_coalesces_edits_and_retains_delivery_state(monkeypatch):
+def test_default_edits_keep_worker_and_structural_edits_retain_delivery_state(monkeypatch):
     from recharge_ai_task import tray
     calls, active = [], []
     monkeypatch.setattr(tray, "discover_codex", lambda _: "codex")
@@ -256,11 +256,14 @@ def test_automatic_restart_coalesces_edits_and_retains_delivery_state(monkeypatc
         calls[0].state.delivered.add("already sent")
         for text in ("Draft", "Second", "Final prompt"):
             config = AppConfig.load(); config.continue_prompt = text; config.save()
-            assert app.control("reload")["restarting"]
+            assert not app.control("reload")["restarting"]
         time.sleep(.15)
         assert len(calls) == 1
+        assert calls[0].settings_provider().continue_prompt == "Final prompt"
+        assert "already sent" in calls[0].state.delivered
+        config = AppConfig.load(); config.poll_seconds += 1; config.save()
+        assert app.control("reload")["restarting"]
         wait_until(lambda:len(calls) == 2 and not app.control("status")["restarting"])
-        assert calls[1].continue_prompt == "Final prompt"
         assert calls[1].state is calls[0].state and "already sent" in calls[1].state.delivered
         app.control("stop-watch")
         wait_until(lambda:not app.control("status")["desktop_watch"])
@@ -305,7 +308,7 @@ def test_stop_cancels_restart_while_previous_worker_is_finishing(monkeypatch):
 
 
 @pytest.mark.parametrize("empty_selection", [False, True])
-def test_invalid_saved_draft_suspends_watch_until_valid(monkeypatch, empty_selection):
+def test_invalid_selection_pauses_but_default_drafts_keep_worker_running(monkeypatch, empty_selection):
     from recharge_ai_task import tray
     calls = []
     def watch(cfg, stop):
@@ -323,6 +326,13 @@ def test_invalid_saved_draft_suspends_watch_until_valid(monkeypatch, empty_selec
         if empty_selection: config.desktop_targets = []
         else: config.continue_prompt = " "
         config.save(); app.control("reload")
+        if not empty_selection:
+            assert not app.control("status")["restarting"]
+            assert app.control("status")["desktop_watch"]
+            assert calls[0].settings_provider().continue_prompt == " "
+            config.continue_prompt = "Valid"; config.save(); app.control("reload")
+            assert len(calls) == 1 and calls[0].settings_provider().continue_prompt == "Valid"
+            return
         wait_until(lambda:bool(app.control("status")["watch_pause_reason"]))
         status = app.control("status")
         assert status["watch_requested"] and not status["desktop_watch"] and not status["restarting"]
@@ -405,3 +415,55 @@ def test_manual_quota_check_wakes_the_worker_without_starting_another(monkeypatc
         assert app._watch_thread is worker and worker.is_alive()
     finally:
         app.stop_service()
+
+
+@pytest.mark.parametrize("startup", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_monitoring_choice_survives_exit_and_normal_or_login_launch(monkeypatch, startup, enabled):
+    from recharge_ai_task import tray
+    monkeypatch.setattr(tray, "run_desktop_watch", lambda cfg, stop: stop.wait(5) and 0)
+    target = Target("thread", "saved", "Saved", send_prompt=True, send_goal=False)
+    AppConfig(desktop_targets=[target.to_dict()]).save()
+    first = tray.TrayApp()
+    first.control("start-watch")
+    assert AppConfig.load().monitoring_enabled
+    if not enabled:
+        first.control("stop-watch")
+    first.stop_service(preserve_monitoring=True)
+    if first._watch_thread:
+        first._watch_thread.join(2)
+    assert AppConfig.load().monitoring_enabled is enabled
+    second = tray.TrayApp(launched_at_startup=startup)
+    try:
+        second._restore_monitoring()
+        if enabled:
+            wait_until(lambda: second.control("status")["desktop_watch"])
+            assert AppConfig.load().monitoring_enabled
+        else:
+            assert not second.control("status")["watch_requested"]
+    finally:
+        second.stop_service()
+        if second._watch_thread:
+            second._watch_thread.join(2)
+
+
+def test_saved_on_choice_waits_for_valid_targets_and_can_be_stopped(monkeypatch):
+    from recharge_ai_task import tray
+    monkeypatch.setattr(tray, "run_desktop_watch", lambda cfg, stop: stop.wait(5) and 0)
+    AppConfig(monitoring_enabled=True).save()
+    app = tray.TrayApp()
+    try:
+        app._restore_monitoring()
+        wait_until(lambda: bool(app.control("status")["watch_pause_reason"]))
+        assert AppConfig.load().monitoring_enabled
+        config = AppConfig.load()
+        config.desktop_targets = [Target("thread", "later", "Later").to_dict()]
+        config.save()
+        app.control("reload")
+        wait_until(lambda: app.control("status")["desktop_watch"])
+        app.control("stop-watch")
+        assert not AppConfig.load().monitoring_enabled
+    finally:
+        app.stop_service()
+        if app._watch_thread:
+            app._watch_thread.join(2)

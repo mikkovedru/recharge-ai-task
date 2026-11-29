@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 
 from .autostart import is_autostart_enabled, sync_autostart, set_autostart
-from .config import AppConfig, config_dir
+from .config import AppConfig, config_dir, DEFAULT_CONTINUE_PROMPT
 from .delivery_policy import invalid_messages
 from .i18n import t, terminal_start_label
 from .pty_backend import StopEvent
@@ -134,7 +134,7 @@ class TrayApp:
         args.append("--goal" if goal else "--no-goal")
         if self.config.grace_seconds != 60:
             args.extend(["--grace", str(self.config.grace_seconds)])
-        if self.config.continue_prompt != "Continue":
+        if self.config.continue_prompt != DEFAULT_CONTINUE_PROMPT:
             args.extend(["--continue", self.config.continue_prompt])
         prefix = self.config.provider
         path = getattr(self.config, prefix + "_path")
@@ -178,6 +178,8 @@ class TrayApp:
             self._watch_state.awaiting_initial_block = wait_for_block
             for child in self._watch_state.provider_states.values():
                 child["awaiting_initial_block"] = wait_for_block
+        if not restarting:
+            self._save_monitoring_intent(True)
         self._watch_requested = True
         self._watch_pause_reason = ""
         self._watch_stop = StopEvent()
@@ -186,6 +188,7 @@ class TrayApp:
             muse_path=self.config.muse_path,
             codex_path=self.config.codex_path,
             continue_prompt=self.config.continue_prompt,
+            settings_provider=AppConfig.load,
             goal_mode=self.config.goal_mode,
             grace_seconds=self.config.grace_seconds,
             poll_seconds=self.config.poll_seconds,
@@ -227,15 +230,27 @@ class TrayApp:
         self._watch_pause_reason = ""
 
     def _sync_saved_watch(self, config):
-        from .tray_control import watch_settings
+        from .tray_control import watch_settings, watch_restart_settings
         settings = watch_settings(config)
         with self._lock:
             if not self._watch_requested:
                 return
-            if settings == self._watch_settings and not self._restart_pending and not self._watch_pause_reason:
+            # Default, custom and one-use text share one live delivery source.
+            # A text edit never replaces the worker or resets its quota cycle.
+            structural = watch_restart_settings
+            if structural(settings) == structural(self._watch_settings) and not self._restart_pending and not self._watch_pause_reason:
+                self._watch_settings = settings
                 return
-            if settings == self._queued_watch_settings and (self._restart_pending or self._watch_pause_reason):
-                return
+            if structural(settings) == structural(self._queued_watch_settings) and (self._restart_pending or self._watch_pause_reason):
+                previous = self._queued_watch_settings
+                self._queued_watch_settings = settings
+                if self._restart_pending or settings == previous:
+                    return
+                # A restored request can be waiting on an invalid message.
+                # Valid text resumes that request; ordinary drafts never stop
+                # or replace a worker that is already running.
+                if not config.targets() or invalid_messages(config.targets(), config.continue_prompt, config):
+                    return
             self._restart_revision += 1
             revision = self._restart_revision
             if self._restart_timer is not None:
@@ -243,8 +258,8 @@ class TrayApp:
             self._queued_watch_settings = settings
             self._watch_pause_reason = ""
             self._restart_pending = True
-            # Coalesce checkbox changes and prompt keystrokes. A stopped watch
-            # never starts merely because settings were saved.
+            # Coalesce structural settings. Message edits use the live source;
+            # saving settings never starts a stopped watch.
             self._restart_timer = threading.Timer(.6, self._restart_watch, args=(revision,))
             self._restart_timer.daemon = True
             self._restart_timer.start()
@@ -279,8 +294,25 @@ class TrayApp:
                 self._restart_pending = False
                 self._restart_timer = None
 
-    def stop_service(self, _icon=None, _item=None) -> None:
+    def _save_monitoring_intent(self, enabled):
+        config = AppConfig.load()
+        config.monitoring_enabled = enabled
+        config.save()
+
+    def _restore_monitoring(self):
+        config = AppConfig.load()
+        if not config.monitoring_enabled:
+            return
+        # Invalid or temporarily empty targets pause the saved request. The
+        # normal settings synchronizer resumes it when the settings are valid.
         with self._lock:
+            self._watch_requested = True
+            self._sync_saved_watch(config)
+
+    def stop_service(self, _icon=None, _item=None, *, preserve_monitoring=False) -> None:
+        with self._lock:
+            if not preserve_monitoring:
+                self._save_monitoring_intent(False)
             self._cancel_restart_locked()
             self._watch_stop.set()
             proc = self._proc
@@ -362,7 +394,7 @@ class TrayApp:
             self._icon.update_menu()
 
     def exit_app(self, icon: pystray.Icon, _item=None) -> None:
-        self.stop_service()
+        self.stop_service(preserve_monitoring=True)
         icon.stop()
 
     def _build_menu(self) -> pystray.Menu:
@@ -431,6 +463,7 @@ class TrayApp:
             self._watch_stop.wake()
         elif command == "stop-watch":
             with self._lock:
+                self._save_monitoring_intent(False)
                 self._cancel_restart_locked()
                 self._watch_stop.set()
         elif command == "reload":
@@ -451,7 +484,7 @@ class TrayApp:
             self._watch_error = f"Could not read saved watch settings: {exc}"
         thread = self._watch_thread
         alive = thread is not None and thread.is_alive()
-        return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "opencode_terminal_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True,
+        return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "opencode_terminal_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True,
                 "restarting": self._restart_pending, "watch_requested": self._watch_requested,
                 "watch_pause_reason": self._watch_pause_reason,
                 "stopping": alive and self._watch_stop.is_set(),
@@ -480,11 +513,12 @@ class TrayApp:
                 menu=self._build_menu(),
             )
             _log.info("tray started mode=%s backend=%s", self.config.mode, type(self._icon).__name__)
+            self._restore_monitoring()
             if show_gui:
                 self.open_targets(settings=settings)
             self._icon.run()
         finally:
-            self.stop_service()
+            self.stop_service(preserve_monitoring=True)
             if self._picker is not None and not self._picker.closed:
                 self._picker.destroy()
             if controller:

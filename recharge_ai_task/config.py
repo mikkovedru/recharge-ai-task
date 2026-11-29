@@ -14,6 +14,7 @@ from .desktop_input import DEFAULT_WINDOW_TITLES
 
 Mode = Literal["cli", "desktop"]
 PROVIDER_LABELS = {"codex": "OpenAI Codex", "claude": "Anthropic Claude", "muse": "Meta Muse Code", "gemini": "Google Gemini CLI", "antigravity": "Google Antigravity CLI", "opencode": "OpenCode"}
+DEFAULT_CONTINUE_PROMPT = "Continue, and ping subagents if needed."
 PROVIDERS = tuple(PROVIDER_LABELS)
 PROVIDER_SHORT_NAMES = {"codex": "Codex", "claude": "Claude", "muse": "Muse", "gemini": "Gemini", "antigravity": "Antigravity", "opencode": "OpenCode"}
 TERMINAL_PROVIDERS = ("gemini", "antigravity", "opencode")
@@ -37,7 +38,9 @@ class AppConfig:
     mode: Mode = "cli"
     goal_mode: bool = True
     grace_seconds: int = 60
-    continue_prompt: str = "Continue"
+    continue_prompt: str = DEFAULT_CONTINUE_PROMPT
+    monitoring_enabled: bool = False
+    continue_prompt_version: int = 1
     autostart: bool = False
     codex_path: str | None = None
     codex_args: list[str] | None = None
@@ -70,14 +73,15 @@ class AppConfig:
         if not path.exists():
             return cls()
         data = json.loads(path.read_text(encoding="utf-8"))
-        prompt = str(data.get("continue_prompt", "Continue"))
-        if prompt == LEGACY_CONTINUE_PROMPT:
-            prompt = "Continue"
+        prompt = str(data.get("continue_prompt", DEFAULT_CONTINUE_PROMPT))
+        if prompt == LEGACY_CONTINUE_PROMPT or prompt == "Continue" and not data.get("continue_prompt_version"):
+            prompt = DEFAULT_CONTINUE_PROMPT
         return cls(
             mode=data.get("mode", "cli"),
             goal_mode=bool(data.get("goal_mode", True)),
             grace_seconds=int(data.get("grace_seconds", 60)),
             continue_prompt=prompt,
+            monitoring_enabled=bool(data.get("monitoring_enabled", False)),
             autostart=bool(data.get("autostart", False)),
             codex_path=data.get("codex_path"),
             codex_args=data.get("codex_args"),

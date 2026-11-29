@@ -15,6 +15,10 @@ class LimitReached(RuntimeError):
     pass
 
 
+class EmptyMessageDraft(ValueError):
+    """A temporary draft, including a consumed one-use message's fallback."""
+
+
 def effective_limit(target, action, config):
     override = getattr(target, action + "_limit")
     value = getattr(config, action + "_limit") if override is None else override
@@ -119,7 +123,7 @@ class UsageLedger:
             custom = bool(token and (previous is None or previous[0] == "failed"))
             text = target.custom_prompt if custom else default if token else message
             if not text.strip():
-                raise ValueError("Prompt message cannot be empty")
+                raise EmptyMessageDraft("Prompt message cannot be empty")
             attempt = db.execute("INSERT INTO attempts(target,action,state,created,owner_pid) VALUES (?, 'prompt', 'pending', ?, ?)",
                                  (target.key, time.time(), os.getpid())).lastrowid
             if custom:

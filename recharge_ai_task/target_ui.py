@@ -26,7 +26,7 @@ from .provider_monitor import provider_status
 from .provider_monitor_ui import ProviderMonitor, update_selectable_markup
 from .delivery_policy import invalid_messages, clear_consumed_custom_prompt, effective_limit
 from .config import AppConfig, config_path, PROVIDER_LABELS, PROVIDERS, TERMINAL_PROVIDERS
-from .quota import discover_codex, fetch_quota, quota_from_snapshot, quota_windows, quota_blocked
+from .quota import discover_codex, fetch_quota, quota_from_snapshot, quota_windows
 from .claude import fetch_claude_quota
 from .muse import fetch_muse_quota
 from . import tray_control
@@ -84,7 +84,6 @@ class TargetPicker(Gtk.Window):
         self.autosave_error = ""
         self.apply_error = ""
         self.apply_revision = 0
-        self._auto_start_pending = False
         self._apply_notice = ""
         self._save_notice = ""
         self._runtime_notice = None
@@ -715,15 +714,10 @@ class TargetPicker(Gtk.Window):
         self.update_recipient(target, include=False)
 
     def update_recipient(self, target, *, include=True):
-        first_recipient = not any(any(t.signal_actions()) for t in self.selected.values())
         self.preferences[target.key] = target
         self.targets[target.key] = target
         if include:
             self.selected[target.key] = target
-        if first_recipient and any(target.signal_actions()):
-            self._auto_start_pending = True
-        elif not self.selected:
-            self._auto_start_pending = False
         # Locate by identity. A checkbox change can reorder the source model.
         for row in self.store:
             if row[17] == target.key:
@@ -873,8 +867,8 @@ class TargetPicker(Gtk.Window):
         requested = runtime.get("watch_requested", alive)
         pending_settings = False
         try:
-            pending_settings = alive and runtime.get("watch_settings") != tray_control.watch_settings(
-                saved if saved is not None else AppConfig.load())
+            pending_settings = alive and tray_control.watch_restart_settings(runtime.get("watch_settings")) != tray_control.watch_restart_settings(tray_control.watch_settings(
+                saved if saved is not None else AppConfig.load()))
         except Exception:
             pass
         state = ("Error" if runtime.get("watch_error") else "Stopping" if stopping and not restarting else
@@ -1508,6 +1502,7 @@ class TargetPicker(Gtk.Window):
         # drafts may be saved, but sending/watching validates them separately.
         try:
             config = AppConfig.load()
+            previous_watch = tray_control.watch_restart_settings(tray_control.watch_settings(config))
             self.preferences.update(self.selected)
             config.desktop_targets = [t.to_dict() for t in self.preferences.values()]
             config.recipient_keys = list(self.selected)
@@ -1522,24 +1517,10 @@ class TargetPicker(Gtk.Window):
         self.autosave_error = ""
         self.saved_signature = self._signature(self.selected.values(), config.continue_prompt)
         self._summary()
-        self._reload_saved_settings()
-        if self._auto_start_pending and self.selected:
-            self._auto_start_pending = False
-            if self._can_auto_start_watch():
-                self.toggle_watch(ensure_started=True, wait_for_block=True)
+        live_edit = (self.runtime or {}).get("live_messages") and previous_watch == tray_control.watch_restart_settings(tray_control.watch_settings(config))
+        if not live_edit:
+            self._reload_saved_settings()
         return True
-
-    def _can_auto_start_watch(self):
-        """Only known, current exhaustion can opt a newly added target in."""
-        now = time.time()
-        for provider in {target.provider for target in self.selected.values() if any(target.signal_actions())}:
-            quota = self.quotas.get(provider)
-            checked = self.quota_checked.get(provider)
-            if (quota is None or self.quota_errors.get(provider) or checked is None
-                    or not 0 <= now - checked <= max(10, self.config.poll_seconds * 2)
-                    or not quota_blocked(quota)):
-                return False
-        return any(any(t.signal_actions()) for t in self.selected.values())
 
     def _reload_saved_settings(self):
         self.apply_error = ""
@@ -1593,9 +1574,12 @@ class TargetPicker(Gtk.Window):
         error = runtime.get("watch_error") or runtime.get("watch_pause_reason")
         if error:
             return "error", "Saved, but Desktop watch needs attention: " + error
-        if runtime.get("restarting") or runtime.get("desktop_watch") and runtime.get("watch_settings") != tray_control.watch_settings(config):
+        if runtime.get("restarting") or runtime.get("desktop_watch") and tray_control.watch_restart_settings(runtime.get("watch_settings")) != tray_control.watch_restart_settings(tray_control.watch_settings(config)):
             return "pending", "Saved; waiting for Desktop watch to apply these settings."
-        return "saved", ("Saved and applied by Desktop watch." if runtime.get("desktop_watch") else
+        if runtime.get("desktop_watch") and not runtime.get("live_messages") and runtime.get("watch_settings") != tray_control.watch_settings(config):
+            return "pending", "Saved. Restart the running Recharge tray to apply default and custom message edits without reloading monitoring."
+        return "saved", (("Saved. Desktop watch reads the latest message when delivery starts." if runtime.get("live_messages") else
+                          "Saved and applied by Desktop watch.") if runtime.get("desktop_watch") else
                          "Saved. Desktop watch is off; the custom message is ready for Send now or the next watch start.")
 
     def _messages_ready(self):

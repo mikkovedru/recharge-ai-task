@@ -7,6 +7,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from .config import DEFAULT_CONTINUE_PROMPT
 from .i18n import t
 from .parser import LimitWatcher, resolve_reset_at
 from .pty_backend import StopEvent, forward_stdin, sleep_with_proxy, spawn_pty
@@ -17,7 +18,7 @@ from .quota import discover_codex, fetch_quota, looks_like_codex_cli, exhausted_
 class WrapperConfig:
     codex_path: str | None = None
     codex_args: list[str] | None = None
-    continue_prompt: str = "Continue"
+    continue_prompt: str = DEFAULT_CONTINUE_PROMPT
     goal_mode: bool = False
     grace_seconds: int = 60
     enter_presses: int = 1

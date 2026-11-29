@@ -181,7 +181,7 @@ def test_cli_settings_keep_provider_paths_and_arguments_independent(monkeypatch)
     assert cli.main(['run','--provider','muse']) == 0
     cfg=captured[0]
     assert cfg.muse_path=='/muse' and cfg.muse_args==['resume','--last']
-    assert wrapper._continue_prompt(cfg,True)=='Continue'
+    assert wrapper._continue_prompt(cfg,True)=='Continue, and ping subagents if needed.'
     assert cli.main(['run','--provider','muse','--muse','/other','--','--version'])==0
     assert captured[1].muse_path=='/other' and captured[1].muse_args==['--version']
 
@@ -253,12 +253,12 @@ else:
  print('Usage limit reached',flush=True)
  message=input()
  Path({str(receipt)!r}).write_text(message)
- raise SystemExit(0 if message=='Continue' else 2)
+ raise SystemExit(0 if message=='Continue, and ping subagents if needed.' else 2)
 '''
     binary.write_text(program);binary.chmod(0o755)
     config.AppConfig(poll_seconds=1).save()
     result=subprocess.run([sys.executable,'-m','recharge_ai_task.cli','run','--provider','muse',
                            '--muse',str(binary),'--goal','--grace','1'],capture_output=True,text=True,timeout=15)
     assert result.returncode==0,result.stderr
-    assert receipt.read_text()=='Continue' and int(calls.read_text())>=4
+    assert receipt.read_text()=='Continue, and ping subagents if needed.' and int(calls.read_text())>=4
     assert '/goal resume' not in result.stdout+result.stderr

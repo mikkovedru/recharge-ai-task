@@ -19,3 +19,5 @@ The tray advertises `one_use_messages` support. The GUI refuses to arm one-use m
 ## Verification boundaries
 
 Regression tests cover accepted, failed, skipped and uncertain sends; concurrent threads and independent processes; count resets; stale workers; rearming the same text; newer edits during sending; Goal fallback and post-message Goal failures. GUI checks cover arming, save/apply feedback and returning to the default editor. No live chat messages are required for these tests.
+
+Default/custom text and one-use tokens use the same [live delivery snapshot and restart projection](2026-11-30_live-message-settings.md). Consumption and rearming no longer require a worker reload; pending drafts and concurrent claims retain their recovery cycle.

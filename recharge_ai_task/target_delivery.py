@@ -13,7 +13,7 @@ from .codex_ipc import DesktopIPC, DeliveryUncertain
 from .targets import Target, discover_windows
 from .activity import target_label
 from .recovery_rules import goal_allowed, task_allowed, valid_status, activation_verified
-from .delivery_policy import ActionBudget, LimitReached, UsageLedger, effective_message
+from .delivery_policy import ActionBudget, LimitReached, UsageLedger, effective_message, EmptyMessageDraft
 
 _log = logging.getLogger("recharge-ai-task.delivery")
 
@@ -282,7 +282,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12)
             elif goal and not budget.available("goal"):
                 result = DeliveryResult(target, True, "Skipped — Goal limit reached", skipped=True)
             elif prompt and not message.strip():
-                result = DeliveryResult(target, False, "Prompt message cannot be empty", retryable=False)
+                result = DeliveryResult(target, False, "Prompt message cannot be empty", retryable=True)
             elif goal:
                 try:
                     result = recover_target(target, message, manual=manual, send_prompt=prompt,
@@ -304,7 +304,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12)
                     sent = budget.perform("prompt", lambda: deliver_targets([target], budget.message,
                         enter_presses=enter_presses, key_delay=key_delay)[0])
                 except Exception as exc:
-                    sent = DeliveryResult(target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
+                    sent = DeliveryResult(target, False, str(exc), retryable=isinstance(exc, EmptyMessageDraft), uncertain=isinstance(exc, DeliveryUncertain))
                 result = DeliveryResult(target, result.success and sent.success,
                     f"Goal: {result.detail}; Message: {sent.detail}",
                     result.retryable and sent.retryable, result.skipped and sent.skipped,
@@ -312,7 +312,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12)
             if withheld:
                 result = replace(result, detail=result.detail + "; message limit reached")
         except Exception as exc:
-            result = DeliveryResult(target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
+            result = DeliveryResult(target, False, str(exc), retryable=isinstance(exc, EmptyMessageDraft), uncertain=isinstance(exc, DeliveryUncertain))
         if budget is not None:
             result = replace(result, completed_actions=tuple(sorted(budget.completed)))
             if result.uncertain:

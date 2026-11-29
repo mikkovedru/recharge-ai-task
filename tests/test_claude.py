@@ -254,7 +254,7 @@ def test_claude_desktop_waits_for_all_limits_and_sends_only_claude(monkeypatch):
     state = watch.WatchState()
     config = watch.WatchConfig(provider='claude', desktop_targets=(target, codex), grace_seconds=10, poll_seconds=5, state=state)
     assert watch.run_desktop_watch(config, Stop()) == 0
-    assert sends == [('claude', '42', 'Continue', 125.)]
+    assert sends == [('claude', '42', 'Continue, and ping subagents if needed.', 125.)]
     assert state.progress['quota_snapshot']['plan_type'].startswith('Claude')
 
 
@@ -266,7 +266,7 @@ def test_cli_provider_uses_separate_paths_args_and_prompt(monkeypatch):
     config = captured[0]
     assert config.provider == 'claude' and config.claude_path == '/claude'
     assert config.claude_args == ['--continue']
-    assert wrapper._continue_prompt(config, True) == 'Continue'
+    assert wrapper._continue_prompt(config, True) == 'Continue, and ping subagents if needed.'
     assert cli.main(['run', '--provider', 'claude', '--', '--resume', 'session']) == 0
     assert captured[1].claude_args == ['--resume', 'session']
 
@@ -278,13 +278,13 @@ def test_claude_cli_actual_pty_reset_and_continue(tmp_path):
     script.write_text('print("Usage limit. Try again in 1 second.", flush=True)\n'
                       'text = input()\nprint("RECEIVED:" + text, flush=True)\n'
                       f'from pathlib import Path\nPath({str(receipt)!r}).write_text(text)\n'
-                      'raise SystemExit(0 if text == "Continue" else 2)\n')
+                      'raise SystemExit(0 if text == "Continue, and ping subagents if needed." else 2)\n')
     result = subprocess.run([sys.executable, '-m', 'recharge_ai_task.cli', 'run',
                              '--provider', 'claude', '--claude', sys.executable,
                              '--goal', '--grace', '0', '--', str(script)],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
-    assert receipt.read_text() == 'Continue'
+    assert receipt.read_text() == 'Continue, and ping subagents if needed.'
     assert '/goal resume' not in result.stdout + result.stderr
 
 

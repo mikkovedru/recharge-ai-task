@@ -6,7 +6,9 @@ import logging
 import sys
 import time
 from dataclasses import dataclass, field, replace
+from typing import Callable
 
+from .config import DEFAULT_CONTINUE_PROMPT, AppConfig
 from .desktop_input import DEFAULT_WINDOW_TITLES
 from .targets import Target
 from .activity import target_label
@@ -44,7 +46,7 @@ class WatchState:
 @dataclass
 class WatchConfig:
     codex_path: str | None = None
-    continue_prompt: str = "Continue"
+    continue_prompt: str = DEFAULT_CONTINUE_PROMPT
     goal_mode: bool = False
     grace_seconds: int = 60
     enter_presses: int = 1
@@ -56,6 +58,7 @@ class WatchConfig:
     checkpoint: object = None
     provider: str = "codex"
     muse_path: str | None = None
+    settings_provider: Callable[[], AppConfig] | None = None
 
 
 def _log_status(message: str) -> None:
@@ -286,9 +289,33 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 break
             if target.key in state.delivered:
                 continue
-            state.in_flight = (target.key, target.title, target.project_name)
-            checkpoint()
             try:
+                message = config.continue_prompt
+                delivery_target = target
+                if config.settings_provider:
+                    # One atomic settings read supplies both inherited text and
+                    # the matching target override/token. Routing, actions and
+                    # limits stay with the worker until a structural restart.
+                    saved = config.settings_provider()
+                    latest = next((t for t in saved.targets() if t.key == target.key), None)
+                    if latest is None:
+                        result = DeliveryResult(target, True, "Skipped — target is no longer enabled", skipped=True)
+                        state.delivered.add(target.key)
+                        state.in_flight = None
+                        checkpoint()
+                        continue
+                    delivery_target = replace(target, custom_prompt=latest.custom_prompt,
+                        custom_prompt_once=latest.custom_prompt_once)
+                    message = saved.continue_prompt
+                    from .delivery_policy import invalid_messages
+                    if invalid_messages([remaining_target(delivery_target)], message, saved):
+                        # A draft is temporary, not a completed/nonretryable
+                        # delivery. Retain grace, verified actions and the cycle.
+                        state.in_flight = None
+                        checkpoint()
+                        continue
+                state.in_flight = (target.key, target.title, target.project_name)
+                checkpoint()
                 from .session_catalog import quota_profile_matches
                 if not quota_profile_matches(target):
                     from .activity import record
@@ -296,13 +323,13 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     record(target, "automatic", "signals", "failed", detail)
                     result = DeliveryResult(target, False, detail, retryable=False)
                 elif target.send_goal is not None or target.send_prompt is not None:
-                    result = send_signals([remaining_target(target)], config.continue_prompt,
+                    result = send_signals([remaining_target(delivery_target)], message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
                 elif config.goal_mode and config.provider == "codex":
-                    result = recover_target(target, config.continue_prompt,
+                    result = recover_target(delivery_target, message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)
                 else:
-                    result = deliver_targets([target], config.continue_prompt,
+                    result = deliver_targets([delivery_target], message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
             except Exception as exc:
                 from .activity import record

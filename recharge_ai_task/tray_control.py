@@ -26,6 +26,19 @@ def watch_settings(config):
             "provider_paths": {p: getattr(config, p + "_path") for p in sorted(providers)}}
 
 
+def watch_restart_settings(settings):
+    """Worker identity excludes messages, which are read at delivery time.
+
+    Keep one projection for controller and UI: treating a saved draft as a
+    worker change makes typing stop quota checks or falsely show Reloading.
+    Per-target limits and action/routing settings still require a restart.
+    """
+    result = {key: value for key, value in (settings or {}).items() if key != "signal"}
+    if "recipient_policies" in result:
+        result["recipient_policies"] = [[row[0], row[2], row[3]] for row in result["recipient_policies"]]
+    return result
+
+
 def control_path():
     return config_dir() / "tray-control.sock"
 
