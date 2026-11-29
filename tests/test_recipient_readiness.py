@@ -124,7 +124,15 @@ def test_goal_profile_mismatch_only_blocks_goal():
 @pytest.mark.parametrize("manual", [False, True])
 def test_desktop_transport_failure_blocks_goal_and_message_independently(manual):
     target = replace(T, desktop_available=False, routing_error="Codex desktop is not reachable. Open selected row, then refresh.")
-    actions = preview(target, manual=manual)
+    actions = preview(target, config=AppConfig(launch_codex_desktop=False), manual=manual)
     assert set(actions) == {"goal", "prompt"}
     assert all(a.state == "blocked" and a.issue == "desktop" and "not reachable" in a.reason for a in actions.values())
     assert not target_health(target, recipient_readiness(target, AppConfig(), {}, "Continue", manual=manual))
+
+
+
+def test_missing_desktop_previews_optional_startup_without_claiming_ready():
+    target = replace(T, desktop_available=False)
+    actions = preview(target)
+    assert all(a.state == 'uncertain' and a.issue == 'desktop_start' for a in actions.values())
+    assert all('automatic launch' in a.reason for a in actions.values())

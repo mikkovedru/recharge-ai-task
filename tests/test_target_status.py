@@ -267,7 +267,7 @@ def test_closed_desktop_does_not_report_unloaded_chat(monkeypatch, tmp_path, sta
     assert "not running or still starting" in target.routing_error
     assert status_level(target.task_status) == "error"
     for manual in (False, True):
-        readiness = recipient_readiness(target, AppConfig(), {}, "Continue", manual=manual)
+        readiness = recipient_readiness(target, AppConfig(launch_codex_desktop=False), {}, "Continue", manual=manual)
         assert all(action.state == "blocked" and action.issue == "desktop" for action in readiness.actions)
     endpoint = str(tmp_path / "ipc/ipc.sock")
     with pytest.raises(RuntimeError, match="Goal and message delivery are unavailable"):

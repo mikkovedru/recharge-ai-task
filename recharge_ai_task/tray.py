@@ -299,6 +299,25 @@ class TrayApp:
         config.monitoring_enabled = enabled
         config.save()
 
+    def _launch_saved_desktop(self):
+        config = AppConfig.load()
+        if not config.launch_codex_desktop or sys.platform != "linux":
+            return
+        profiles = {}
+        for target in config.targets():
+            if target.provider == "codex" and target.kind == "thread" and target.instance:
+                profiles.setdefault(target.instance, target)
+        if not profiles:
+            return
+        def launch():
+            from .desktop_router import ensure_router
+            for target in profiles.values():
+                try:
+                    ensure_router(target)
+                except Exception as exc:
+                    _log.warning("Could not start Codex desktop router for saved target %s: %s", target.id, exc)
+        threading.Thread(target=launch, daemon=True).start()
+
     def _restore_monitoring(self):
         config = AppConfig.load()
         if not config.monitoring_enabled:
@@ -513,6 +532,7 @@ class TrayApp:
                 menu=self._build_menu(),
             )
             _log.info("tray started mode=%s backend=%s", self.config.mode, type(self._icon).__name__)
+            self._launch_saved_desktop()
             self._restore_monitoring()
             if show_gui:
                 self.open_targets(settings=settings)

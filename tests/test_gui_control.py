@@ -467,3 +467,18 @@ def test_saved_on_choice_waits_for_valid_targets_and_can_be_stopped(monkeypatch)
         app.stop_service()
         if app._watch_thread:
             app._watch_thread.join(2)
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_startup_router_launch_does_not_enable_monitoring(monkeypatch, tmp_path, enabled):
+    import threading
+    from recharge_ai_task import tray, desktop_router
+    target = Target('thread', 'saved', 'Saved', instance=str(tmp_path), send_prompt=True, send_goal=False)
+    AppConfig(desktop_targets=[target.to_dict()], monitoring_enabled=False, launch_codex_desktop=enabled).save()
+    called = threading.Event()
+    monkeypatch.setattr(desktop_router, 'ensure_router', lambda t: called.set())
+    app = tray.TrayApp()
+    app._launch_saved_desktop()
+    assert called.wait(.2) is enabled
+    assert not app.control('status')['watch_requested']
+    assert not AppConfig.load().monitoring_enabled

@@ -87,6 +87,9 @@ class SettingsDialog(Gtk.Dialog):
         self.theme.set_active_id(config.color_theme)
         self.theme.set_tooltip_text("Preview dark or light colors, or follow the operating system. Save to keep the choice (Alt + Down)")
         self.theme.connect("changed", lambda widget: apply_color_theme(widget.get_active_id()))
+        self.launch_desktop = Gtk.CheckButton(label="Launch Codex desktop router when needed")
+        self.launch_desktop.set_active(config.launch_codex_desktop)
+        self.launch_desktop.set_tooltip_text("Start the registered Codex desktop app when selected chats need a missing router, then wait for this profile. Does not restart a running app or enable monitoring (Space)")
         self.autostart = Gtk.CheckButton(label="Run the tray when I log in")
         self.autostart.set_tooltip_text("Start the tray when you log in; applies when settings are saved (Space)")
         try:
@@ -119,11 +122,13 @@ class SettingsDialog(Gtk.Dialog):
         self.startup_info.set_max_width_chars(35)
         startup_row.pack_start(self.startup_info, True, True, 0)
         grid.attach(startup_row, 0, len(rows), 2, 1)
+        grid.attach(self.launch_desktop, 0, len(rows) + 1, 2, 1)
         self.notes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         for text in (
             "Message text, continuation limits and per-target overrides are in the main window.",
             "Those choices save automatically for future quota recovery; Send now acts immediately.",
-            "Startup launches the tray; Desktop watch starts when the first target is added or you turn it on.",
+            "Startup restores your saved monitoring choice. Adding targets never turns monitoring on.",
+            "Automatic Codex router launch is enabled by default. It starts the desktop app for saved Codex targets or a send; native Goal controls also require accessible chat content.",
             "Claude desktop uses selected windows with an empty, focused composer and a Claude Code login for the same account. Resume goal is Codex-only.",
             "Installed Codex, Claude Code and Muse Code chats appear together. The main list's Provider filter changes visibility only.",
             "Changes to an active watch apply automatically."):
@@ -135,10 +140,10 @@ class SettingsDialog(Gtk.Dialog):
             row.pack_start(bullet, False, False, 0)
             row.pack_start(note, True, True, 0)
             self.notes.pack_start(row, False, False, 0)
-        grid.attach(self.notes, 0, len(rows) + 1, 2, 1)
+        grid.attach(self.notes, 0, len(rows) + 2, 2, 1)
         self.error = Gtk.Label(xalign=0)
         self.error.set_line_wrap(True)
-        grid.attach(self.error, 0, len(rows) + 2, 2, 1)
+        grid.attach(self.error, 0, len(rows) + 3, 2, 1)
         # Measure visible content at the intended width; a fixed square default
         # hid most settings after the provider fields were added. Keep scrolling
         # available when the monitor cannot accommodate the full natural height.
@@ -200,6 +205,7 @@ class SettingsDialog(Gtk.Dialog):
         config.grace_seconds = self.grace.get_value_as_int()
         config.poll_seconds = self.poll.get_value_as_int()
         config.autostart = self.autostart.get_active()
+        config.launch_codex_desktop = self.launch_desktop.get_active()
         config.color_theme = self.theme.get_active_id()
         # Recreate an enabled entry to update its executable/launch marker.
         previous = is_autostart_enabled()

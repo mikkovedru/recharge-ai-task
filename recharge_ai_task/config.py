@@ -40,6 +40,7 @@ class AppConfig:
     grace_seconds: int = 60
     continue_prompt: str = DEFAULT_CONTINUE_PROMPT
     monitoring_enabled: bool = False
+    launch_codex_desktop: bool = True
     continue_prompt_version: int = 1
     autostart: bool = False
     codex_path: str | None = None
@@ -82,6 +83,7 @@ class AppConfig:
             grace_seconds=int(data.get("grace_seconds", 60)),
             continue_prompt=prompt,
             monitoring_enabled=bool(data.get("monitoring_enabled", False)),
+            launch_codex_desktop=bool(data.get("launch_codex_desktop", True)),
             autostart=bool(data.get("autostart", False)),
             codex_path=data.get("codex_path"),
             codex_args=data.get("codex_args"),

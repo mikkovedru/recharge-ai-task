@@ -304,6 +304,7 @@ finally:w.destroy()
 
 def test_unavailable_desktop_has_red_action_explanations_in_light_and_dark():
     run_gui(r'''
+config=AppConfig.load();config.launch_codex_desktop=False;config.save()
 w=make()
 try:
     detail="Codex desktop is not reachable (not running or still starting). Goal and message delivery are unavailable. Open selected row, then refresh."
@@ -323,5 +324,32 @@ try:
     w.resize(1440,980);w.recipient_panel.select_recipient(b.key);pump(w)
     image=Gdk.pixbuf_get_from_window(w.get_window(),0,0,w.get_allocated_width(),w.get_allocated_height())
     image.savev('/tmp/2026-11-29_desktop-unavailable.png','png',[],[])
+finally:w.destroy()
+''')
+
+
+
+def test_desktop_router_setting_is_default_on_and_persists_without_changing_watch():
+    run_gui(r'''
+w=make()
+try:
+    assert AppConfig.load().launch_codex_desktop
+    dialog=settings_ui.SettingsDialog(w);pump(w)
+    assert dialog.launch_desktop.get_active()
+    assert 'Does not restart a running app' in dialog.launch_desktop.get_tooltip_text()
+    click(dialog.launch_desktop,dialog)
+    assert not dialog.launch_desktop.get_active()
+    dialog.save_settings();dialog.destroy();pump(w)
+    assert not AppConfig.load().launch_codex_desktop
+    assert not runtime['desktop_watch']
+    assert not {'start-watch','start-watch-blocked'}.intersection(commands)
+    dialog=settings_ui.SettingsDialog(w);pump(w)
+    assert not dialog.launch_desktop.get_active()
+    dialog.launch_desktop.grab_focus()
+    subprocess.run(['xdotool','key','space'],check=True,timeout=5);pump(dialog)
+    assert dialog.launch_desktop.get_active()
+    dialog.save_settings();dialog.destroy();pump(w)
+    assert AppConfig.load().launch_codex_desktop
+    w.resize(1000,820);pump(w)
 finally:w.destroy()
 ''')

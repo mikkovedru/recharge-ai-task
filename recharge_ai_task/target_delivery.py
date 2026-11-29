@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 from dataclasses import dataclass, replace
+from contextlib import contextmanager
 
 from .codex_ipc import DesktopIPC, DeliveryUncertain
 from .targets import Target, discover_windows
@@ -60,12 +61,36 @@ def _owner_for_delivery(desktop, target):
             time.sleep(.3)
 
 
+@contextmanager
+def _desktop_connection(target):
+    """Only definite pre-connection failures may trigger an optional launch."""
+    endpoint = target.endpoint
+    if not endpoint:
+        if not target.instance or sys.platform != "linux":
+            raise RuntimeError("Codex desktop connection unavailable. Open the desktop app for this profile, then refresh targets")
+        from .desktop_router import ensure_router
+        endpoint = ensure_router(target)
+    desktop = DesktopIPC(endpoint, timeout=5)
+    try:
+        connection = desktop.__enter__()
+    except RuntimeError as exc:
+        if (sys.platform != "linux" or not target.instance or
+                not isinstance(exc.__cause__, (FileNotFoundError, ConnectionRefusedError))):
+            raise
+        from .desktop_router import ensure_router
+        endpoint = ensure_router(target)
+        desktop = DesktopIPC(endpoint, timeout=5)
+        connection = desktop.__enter__()
+    try:
+        yield connection
+    finally:
+        desktop.__exit__(None, None, None)
+
+
 def _send_thread(target, text):
     if target.provider != "codex":
         raise ValueError("Claude targets require an explicit desktop window")
-    if not target.endpoint:
-        raise RuntimeError("Codex desktop connection unavailable. Goal and message cannot be sent. Open selected chat to launch its registered desktop app, then refresh targets")
-    with DesktopIPC(target.endpoint, timeout=5) as desktop:
+    with _desktop_connection(target) as desktop:
         owner = _owner_for_delivery(desktop, target)
         # Goal activation can have started a turn even when its verification
         # failed. Status lookup is advisory for the independent message choice.
@@ -92,7 +117,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
     def perform(action, operation):
         return operation() if actions is None else actions.perform(action, operation)
     try:
-        if not target.instance or Path(target.endpoint).resolve() != (Path(target.instance) / "ipc/ipc.sock").resolve():
+        if not target.instance or target.endpoint and Path(target.endpoint).resolve() != (Path(target.instance) / "ipc/ipc.sock").resolve():
             raise ValueError("Desktop endpoint does not match the selected Codex profile")
         if send_prompt and not text.strip():
             raise ValueError("Signal text cannot be empty")
@@ -102,9 +127,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                 return DeliveryResult(target, True, "Skipped — chat has no goal", skipped=True)
             if goal is not None and not goal_allowed(goal["status"], manual=manual):
                 return DeliveryResult(target, True, f"Skipped — goal is {goal['status']}", skipped=True)
-            if not target.endpoint:
-                raise RuntimeError("Codex desktop connection unavailable. Open selected chat to launch its registered desktop app, then refresh targets")
-            with DesktopIPC(target.endpoint, timeout=5) as desktop:
+            with _desktop_connection(target) as desktop:
                 owner = _owner_for_delivery(desktop, target)
                 snapshot = desktop.status_snapshot(target.id, owner)
                 task = snapshot.get("task")

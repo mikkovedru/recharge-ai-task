@@ -93,6 +93,8 @@ def recipient_readiness(target, config, usage, message, *, manual=False, ledger_
         return result([values[action] for action in actions])
 
     if target.kind == "thread" and target.desktop_available is False:
+        if config.launch_codex_desktop and target.instance and Path(target.instance).is_absolute():
+            return remaining("uncertain", "Codex desktop is not reachable; automatic launch will be attempted before delivery. Goal also needs native accessibility in the desktop.", "desktop_start")
         return remaining("blocked", target.routing_error or
             "Codex desktop unavailable — open the desktop app for this profile and refresh before sending", "desktop")
     if target.kind == "session":
