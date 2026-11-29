@@ -38,8 +38,12 @@ try:
     w.table.emit('row-activated',path,w.title_column);pump(w)
     assert b.key in p.rows and not any(w.selected[b.key].signal_actions())
     assert w.selected[b.key].custom_prompt=='Custom <tag> & text'
+    path=next(r.path for r in w.filtered if r[17]==b.key)
     w.table.emit('row-activated',path,w.title_column);pump(w)
-    assert len(p.rows)==2
+    assert b.key not in p.rows and len(p.rows)==1
+    path=next(r.path for r in w.filtered if r[17]==b.key)
+    w.table.emit('row-activated',path,w.title_column);pump(w)
+    assert b.key in p.rows and len(p.rows)==2
     p.rows[a.key].remove.clicked();pump(w)
     assert a.key not in p.rows and a.key not in w.selected
     assert not AppConfig.load().targets() and not w.send_button.get_sensitive()
@@ -133,5 +137,34 @@ try:
         for button in (w.send_button,p.reset_all,p.reset):
             x,y=pos(button,p.editor_scroller)
             assert x>=0 and x+button.get_allocated_width()<=p.editor_scroller.get_allocated_width()
+finally:w.destroy()
+''')
+
+
+
+def test_main_list_pointer_double_click_and_enter_toggle_membership():
+    run_gui(r'''
+w=make()
+try:
+    w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
+    xid=str(w.get_window().get_xid())
+    subprocess.run(['xdotool','windowactivate','--sync',xid],check=True,timeout=5)
+    def activate_pointer():
+        path=next(r.path for r in w.filtered if r[17]==b.key)
+        area=w.table.get_cell_area(path,w.title_column)
+        x,y=w.table.convert_bin_window_to_widget_coords(area.x+30,area.y+area.height//2)
+        x,y=w.table.translate_coordinates(w,x,y)
+        subprocess.run(['xdotool','mousemove','--window',xid,str(x),str(y),'click','--repeat','2','--delay','90','1'],check=True,timeout=5)
+        pump(w)
+    activate_pointer()
+    assert b.key not in w.selected
+    assert not any(w.preferences[b.key].signal_actions())
+    activate_pointer()
+    assert b.key in w.selected and not any(w.selected[b.key].signal_actions())
+    path=next(r.path for r in w.filtered if r[17]==b.key)
+    w.table.set_cursor(path,w.title_column,False);w.table.grab_focus();pump(w)
+    subprocess.run(['xdotool','key','Return'],check=True,timeout=5);pump(w)
+    assert b.key not in w.selected
+    assert not {'start-watch','start-watch-blocked'}.intersection(commands)
 finally:w.destroy()
 ''')

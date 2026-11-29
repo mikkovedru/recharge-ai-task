@@ -529,7 +529,7 @@ class TargetPicker(Gtk.Window):
             return True
         membership = ("Passive target — Goal and Message are off." if row[18] and not (row[0] or row[12]) else
                       "Target — actions are enabled." if row[18] else "Not in Targets & actions.")
-        tooltip.set_text(f"{row[1]}\n{membership}\nMessage status: {message_status_label(row[10])}\nGoal: {row[11]}\nLast active: {row[14]}\nID: {row[4]}\nPID: {row[5] or '—'}\nInstance: {row[6]}\n{row[7]}\nProject: {row[13] or '—'}\nProject path: {row[8]}\nDesktop client: {row[9]}\nDouble-click or Enter to add this item to Targets & actions. Action checkboxes stay unchanged.")
+        tooltip.set_text(f"{row[1]}\n{membership}\nMessage status: {message_status_label(row[10])}\nGoal: {row[11]}\nLast active: {row[14]}\nID: {row[4]}\nPID: {row[5] or '—'}\nInstance: {row[6]}\n{row[7]}\nProject: {row[13] or '—'}\nProject path: {row[8]}\nDesktop client: {row[9]}\nDouble-click or Enter to add or remove this item in Targets & actions. Removing turns its actions off.")
         table.set_tooltip_row(tooltip, path)
         return True
 
@@ -704,8 +704,11 @@ class TargetPicker(Gtk.Window):
         if not self.busy:
             row = self.filtered[path]
             target = self.targets[row[17]]
-            self.update_recipient(replace(target, send_prompt=row[0], send_goal=row[12]))
-            self.recipient_panel.select_recipient(target.key)
+            if target.key in self.selected:
+                self.remove_recipient(target.key)
+            else:
+                self.update_recipient(replace(target, send_prompt=row[0], send_goal=row[12]))
+                self.recipient_panel.select_recipient(target.key)
 
     def remove_recipient(self, key):
         if self.busy or key not in self.selected:
