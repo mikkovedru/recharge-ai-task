@@ -808,7 +808,8 @@ class RecipientPanel(Gtk.Box):
         self.prompt_limit.set_value(target.prompt_limit, enabled=target.send_prompt and not preview)
         self.goal_limit.set_value(target.goal_limit, enabled=target.send_goal and not preview)
         for kind, button in self.goal_limit.modes.items():
-            button.set_sensitive(not preview and (target.kind == "thread" or kind == "off"))
+            button.set_sensitive(not preview and (target.kind == "thread" or
+                target.kind == "new_chat" and bool(target.new_chat.get("goal")) or kind == "off"))
         self.custom.set_active(target.custom_prompt is not None)
         self.once.set_active(bool(target.custom_prompt_once))
         self.once.set_sensitive(target.custom_prompt is not None)

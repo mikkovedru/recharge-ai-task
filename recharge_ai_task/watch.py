@@ -258,6 +258,17 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             state.wake_at = checked_at + config.grace_seconds
             status("Quota is available now; the recovery grace period starts from this check.")
 
+        # A first chat can start without an observed exhaustion. Existing
+        # recipients stay out of this startup-only cycle.
+        from .queued_chats import needs_start
+        queued = {target.key for target in targets if needs_start(target)}
+        if queued and not state.pending:
+            state.pending = True
+            state.delivered = {target.key for target in targets} - queued
+            state.recovered_at = checked_at
+            state.wake_at = checked_at + config.grace_seconds
+            status("Quota is available; queued new chats will start after the grace period.")
+
         if not state.startup_checked and not state.pending:
             state.startup_checked = True
             goal_targets = [t for t in targets if t.signal_actions(config.goal_mode)[1]]
@@ -322,6 +333,10 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     detail = "This saved chat belongs to another provider profile; its quota was not checked. Restore that profile or choose a currently discovered chat."
                     record(target, "automatic", "signals", "failed", detail)
                     result = DeliveryResult(target, False, detail, retryable=False)
+                elif target.new_chat is not None:
+                    from .queued_chats import execute
+                    result = execute(remaining_target(delivery_target), message, still_enabled=lambda: not stop.is_set(),
+                                     startup_only=target.key in queued)
                 elif target.send_goal is not None or target.send_prompt is not None:
                     result = send_signals([remaining_target(delivery_target)], message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)[0]

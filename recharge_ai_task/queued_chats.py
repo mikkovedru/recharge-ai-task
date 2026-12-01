@@ -1,0 +1,189 @@
+"""Durable new-chat tasks executed only by a quota-checked monitor worker."""
+from contextlib import closing
+from dataclasses import asdict, replace
+import json
+import os
+import sqlite3
+import time
+import uuid
+
+from .config import AppConfig, config_dir, TERMINAL_PROVIDERS
+from .codex_ipc import DeliveryUncertain
+from .targets import Target
+
+
+def _db():
+    db = sqlite3.connect(config_dir() / "new-chats.sqlite", timeout=5)
+    db.execute("CREATE TABLE IF NOT EXISTS tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER)")
+    return db
+
+
+def snapshot(key):
+    with closing(_db()) as db:
+        row = db.execute("SELECT phase,actual,completed,detail,owner FROM tasks WHERE key=?", (key,)).fetchone()
+    return (dict(phase=row[0], actual=json.loads(row[1]) if row[1] else None,
+                 completed=json.loads(row[2]), detail=row[3], owner=row[4]) if row else None)
+
+
+def _update(key, *, phase, actual=None, completed=(), detail="", owner=None):
+    with closing(_db()) as db, db:
+        db.execute("UPDATE tasks SET phase=?,actual=COALESCE(?,actual),completed=?,detail=?,owner=? WHERE key=?",
+                   (phase, json.dumps(actual.to_dict()) if actual else None, json.dumps(sorted(completed)), detail, owner, key))
+
+
+def queue_chat(request):
+    """Save instructions and panel membership without contacting a provider."""
+    from .new_chat import NewChatResult
+    from .targets import codex_home
+    request.validate()
+    profile = request.profile
+    if request.provider == "codex":
+        profile = profile or str(codex_home().resolve())
+    elif request.provider == "claude":
+        from .claude import claude_home
+        profile = str(claude_home())
+    elif request.provider == "muse":
+        from .session_catalog import muse_home
+        profile = str(muse_home())
+    identity = str(uuid.uuid4())
+    title = (request.message or request.goal).strip().splitlines()[0][:80]
+    target = Target("new_chat", identity, title, provider=request.provider, cwd=request.cwd, instance=profile,
+        new_chat=asdict(request), send_prompt=bool(request.message), send_goal=bool(request.goal),
+        custom_prompt=request.message or None, custom_prompt_once=identity if request.message else "",
+        project_name=request.project_name,
+        task_status="Queued", goal_status="Queued" if request.goal else "No goal", last_active_at=time.time(),
+        status="Queued — waiting for monitoring and available quota")
+    with closing(_db()) as db, db:
+        db.execute("INSERT INTO tasks(key,phase) VALUES (?,'queued')", (target.key,))
+    config = AppConfig.load()
+    keys = [t.key for t in config.chosen_targets()]
+    config.desktop_targets = [*(config.desktop_targets or []), target.to_dict()]
+    config.recipient_keys = [*keys, target.key]
+    config.mode = "desktop"
+    config.save()
+    return NewChatResult("New chat queued in Targets & actions. It will be created only while monitoring is on, after quota is verified and the grace period has passed.", target)
+
+
+def hydrate(target):
+    row = snapshot(target.key)
+    if row is None:
+        return replace(target, task_status="Needs attention", status="New-chat checkpoint is missing; creation blocked")
+    if row["owner"]:
+        from .delivery_policy import UsageLedger
+        if not UsageLedger._owner_alive(row["owner"]):
+            _update(target.key, phase="uncertain", completed=row["completed"], detail="Worker stopped during startup; inspect before retrying")
+            row = snapshot(target.key)
+    if row["actual"]:
+        actual = Target.from_dict(row["actual"]).with_preferences(target)
+        actual = replace(actual, tracking_key=target.key, new_chat=target.new_chat)
+    else:
+        actual = target
+    phase = row["phase"]
+    if phase == "started":
+        return actual
+    status = {"queued": "Queued — waiting for monitoring and available quota", "creating": "Creating chat",
+              "created": "Chat created — waiting for startup delivery", "uncertain": "Needs attention — startup unconfirmed",
+              "launched": "Terminal launched — prompt acceptance unconfirmed"}.get(phase, phase)
+    if target.provider in TERMINAL_PROVIDERS and phase == "queued":
+        status = "Queued — verified quota unavailable for this provider"
+    return replace(actual, task_status="Queued" if phase == "queued" else "Needs attention" if phase in {"uncertain", "launched"} else "Starting",
+                   status=status + (": " + row["detail"] if row["detail"] else ""),
+                   goal_status="Queued" if target.send_goal and phase == "queued" else actual.goal_status)
+
+
+def needs_start(target):
+    if target.new_chat is None:
+        return False
+    row = snapshot(target.key)
+    return bool(row and row["phase"] in {"queued", "created"})
+
+
+def execute(target, default_message, *, still_enabled=lambda: True, startup_only=False):
+    """Called by monitoring after its fresh quota/grace checks; never by Send now."""
+    from .new_chat import NewChatRequest, start_chat
+    from .target_delivery import DeliveryResult, send_signals
+    from .delivery_policy import ActionBudget, UsageLedger, effective_message
+    from .activity import record
+    if not still_enabled():
+        return DeliveryResult(target, False, "Monitoring stopped before delivery", retryable=True)
+    row = snapshot(target.key)
+    if row is None or row["phase"] in {"uncertain", "launched"}:
+        return DeliveryResult(target, False, (row or {}).get("detail") or "New-chat startup requires inspection", retryable=False, uncertain=True)
+    if row["phase"] == "started":
+        if startup_only:
+            return DeliveryResult(target, True, "This new chat has already started", skipped=True)
+        return send_signals([replace(hydrate(target), new_chat=None)], default_message)[0]
+    # Claim and retain any previous native identity across crashes/restarts.
+    with closing(_db()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT phase,owner FROM tasks WHERE key=?", (target.key,)).fetchone()
+        if current[0] != row["phase"]:
+            return DeliveryResult(target, True, "Startup state changed; another worker handled this task", skipped=True)
+        if current[0] == "creating" or current[1]:
+            from .delivery_policy import UsageLedger
+            if not UsageLedger._owner_alive(current[1]):
+                db.execute("UPDATE tasks SET phase='uncertain',detail='Worker stopped during startup; inspect before retrying' WHERE key=?", (target.key,))
+            return DeliveryResult(target, False, "Another startup is in progress or stopped without confirmation; inspect this task", retryable=False, uncertain=True)
+        db.execute("UPDATE tasks SET owner=? WHERE key=?", (os.getpid(), target.key))
+    completed = set(row["completed"])
+    actual = Target.from_dict(row["actual"]) if row["actual"] else None
+    phase = "created" if actual else "queued"
+    try:
+        settings = AppConfig.load()
+        prompt, goal = target.signal_actions()
+        prompt, goal = prompt and "prompt" not in completed, goal and "goal" not in completed
+        if not prompt and not goal:
+            return DeliveryResult(target, True, "No initial actions enabled", skipped=True)
+        message = effective_message(target, default_message) if prompt else ""
+        budget = ActionBudget(UsageLedger(), target, settings, source="automatic", message=message, default_message=default_message)
+        if any(not budget.available(action) for action, enabled in (("prompt", prompt), ("goal", goal)) if enabled):
+            return DeliveryResult(target, True, "Waiting for initial action allowances", skipped=True)
+        request = NewChatRequest(**target.new_chat)
+        request = replace(request, message=message, goal=request.goal if goal else "")
+        if not actual:
+            if not still_enabled():
+                return DeliveryResult(target, False, "Monitoring stopped before new-chat creation", retryable=True)
+            phase = "creating"
+            _update(target.key, phase=phase, completed=completed, owner=os.getpid())
+            def allocated(created):
+                nonlocal actual
+                actual = created
+                _update(target.key, phase="creating", actual=created, completed=completed, owner=os.getpid())
+            if target.provider == "codex":
+                created = start_chat(request, send_initial=False, allocated=allocated)
+                actual = created.target
+                phase = "created"
+                _update(target.key, phase=phase, actual=actual, completed=completed, owner=os.getpid())
+            else:
+                def launch():
+                    result = start_chat(request)
+                    raise DeliveryUncertain(result.detail)
+                try:
+                    budget.perform("prompt", launch)
+                except DeliveryUncertain as exc:
+                    phase = "launched"
+                    _update(target.key, phase=phase, completed=completed, detail=str(exc), owner=os.getpid())
+                    return DeliveryResult(target, False, str(exc), retryable=False, uncertain=True)
+        if not still_enabled():
+            return DeliveryResult(target, False, "Monitoring stopped; created chat retained without sending", retryable=True)
+        routed = replace(actual.with_preferences(target), tracking_key=target.key, new_chat=None,
+                         send_prompt=prompt, send_goal=goal)
+        result = send_signals([routed], default_message, initial_goal=goal)[0]
+        completed.update(result.completed_actions)
+        phase = "uncertain" if result.uncertain else "started" if all(
+            action in completed for action, enabled in zip(("prompt", "goal"), target.signal_actions()) if enabled) else "created"
+        if getattr(result, "terminal_state", "") == "complete":
+            phase = "started"  # Completed work needs no outstanding initial signal.
+        _update(target.key, phase=phase, actual=actual, completed=completed, detail=result.detail, owner=os.getpid())
+        return replace(result, target=hydrate(target))
+    except Exception as exc:
+        uncertain = phase == "creating" or isinstance(exc, DeliveryUncertain) or getattr(exc, "attempted", False)
+        phase = "uncertain" if uncertain else phase
+        if getattr(exc, "target", None):
+            actual = exc.target
+        _update(target.key, phase=phase, actual=actual, completed=completed, detail=str(exc), owner=os.getpid())
+        record(target, "automatic", "startup", "uncertain" if uncertain else "failed", str(exc))
+        return DeliveryResult(target, False, str(exc), retryable=not uncertain, uncertain=uncertain)
+    finally:
+        with closing(_db()) as db, db:
+            db.execute("UPDATE tasks SET owner=NULL WHERE key=? AND owner=?", (target.key, os.getpid()))

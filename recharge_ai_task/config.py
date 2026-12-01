@@ -134,7 +134,11 @@ class AppConfig:
         from .delivery_policy import clear_consumed_custom_prompt
         result = []
         for value in self.desktop_targets or []:
-            target = clear_consumed_custom_prompt(Target.from_dict(value))
+            target = Target.from_dict(value)
+            if target.new_chat is not None:
+                from .queued_chats import hydrate
+                target = hydrate(target)
+            target = clear_consumed_custom_prompt(target)
             prompt, goal = target.signal_actions(self.goal_mode)
             result.append(replace(target, send_prompt=prompt, send_goal=goal))
         return result

@@ -17,14 +17,16 @@ class NativeGoals:
     """Use an existing same-user daemon sharing the selected Codex profile.
 
     Goal reads operate on shared persisted state even for unloaded threads.
-    No thread/start, thread/resume, objective or budget override is ever sent.
+    Recovery methods never start threads or override objectives or budgets.
+    Explicit creation uses this connection in new_chat and projects instead.
     Activation uses the desktop owner, including its UI and continuation loop.
     """
-    def __init__(self, home):
+    def __init__(self, home, *, experimental=False):
         if not home:
             raise RuntimeError("Native goal control needs a chat with a Codex profile")
         self.home = Path(home).resolve()
         self.server = None
+        self.experimental = experimental
 
     def __enter__(self):
         if not sys.platform.startswith("linux"):
@@ -35,7 +37,7 @@ class NativeGoals:
                 info = endpoint.stat()
                 if info.st_uid != os.getuid() or not stat.S_ISSOCK(info.st_mode):
                     continue
-                server = AppServer(str(endpoint))
+                server = AppServer(str(endpoint), **({"experimental": True} if self.experimental else {}))
                 server.__enter__()
             except Exception:
                 continue
@@ -43,7 +45,7 @@ class NativeGoals:
                 self.server = server
                 return self
             server.__exit__()
-        raise RuntimeError("Native goal control unavailable for this profile; start its Codex daemon and retry")
+        raise RuntimeError("Codex shared daemon unavailable for this profile; open Codex or start its daemon and retry")
 
     def __exit__(self, *args):
         self.server.__exit__(*args)

@@ -45,6 +45,8 @@ class Target:
     prompt_limit: int | None = None
     goal_limit: int | None = None
     provider: str = "codex"
+    new_chat: dict | None = None
+    tracking_key: str = ""
 
     def with_preferences(self, saved):
         return self if saved is None else replace(self, **{field: getattr(saved, field) for field in
@@ -57,6 +59,8 @@ class Target:
 
     @property
     def key(self):
+        if self.tracking_key:
+            return self.tracking_key
         identity = [self.kind, self.instance, self.id]
         if self.provider != "codex":
             identity.insert(0, self.provider)
@@ -166,9 +170,10 @@ def _daemon_control_peer(connection):
 
 
 class AppServer:
-    """Read metadata from an existing daemon. Never launch a second server."""
-    def __init__(self, path):
+    """Connect to an existing daemon. Never launch a second server."""
+    def __init__(self, path, *, experimental=False):
         self.path = path
+        self.experimental = experimental
         self.counter = 0
         self.connection = None
 
@@ -185,7 +190,10 @@ class AppServer:
                 raise DaemonControlSocket("Codex daemon management socket")
             self.connection = websocket.create_connection("ws://localhost/", socket=sock,
                 timeout=4, suppress_origin=True)
-            init = self.call("initialize", {"clientInfo": {"name": "recharge-ai-task", "version": __version__}})
+            params = {"clientInfo": {"name": "recharge-ai-task", "version": __version__}}
+            if self.experimental:
+                params["capabilities"] = {"experimentalApi": True}
+            init = self.call("initialize", params)
             self.home = Path(init["codexHome"])
             self.connection.send(json.dumps({"method": "initialized"}))
         except Exception:

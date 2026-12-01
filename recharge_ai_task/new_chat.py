@@ -1,0 +1,185 @@
+"""Create fresh native chats without inheriting saved resume arguments."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from urllib.parse import quote
+import uuid
+
+from .config import AppConfig, PROVIDERS, PROVIDER_LABELS
+from .targets import Target, codex_home
+
+
+@dataclass(frozen=True)
+class NewChatRequest:
+    provider: str
+    cwd: str
+    message: str = ""
+    goal: str = ""
+    profile: str = ""
+    project_id: str = ""
+    legacy_project: bool = False
+    project_name: str = ""
+
+    def validate(self):
+        if self.provider not in PROVIDERS:
+            raise ValueError("Choose a supported provider")
+        if not self.cwd.strip() or not Path(self.cwd).expanduser().is_dir():
+            raise ValueError("Choose an existing project folder")
+        if not (self.message.strip() or self.goal.strip()):
+            raise ValueError("Enter a message or goal")
+        if self.message and not self.message.strip() or self.goal and not self.goal.strip():
+            raise ValueError("Message and Goal text cannot be blank")
+        if "\0" in self.message + self.goal + self.cwd + self.profile + self.project_id:
+            raise ValueError("Chat text and paths cannot contain NUL characters")
+        if self.goal and self.provider != "codex":
+            raise ValueError("This provider has no supported native Goal feature; choose Message")
+        if self.project_id and self.provider != "codex":
+            raise ValueError("Native project identities are currently supported only for Codex")
+        if self.provider == "codex" and self.profile and not Path(self.profile).expanduser().is_dir():
+            raise ValueError("Choose an existing Codex profile folder")
+
+
+@dataclass(frozen=True)
+class NewChatResult:
+    detail: str
+    target: Target | None = None
+
+
+class NewChatError(RuntimeError):
+    def __init__(self, detail, *, target=None, attempted=False):
+        super().__init__(detail)
+        self.target = target
+        self.attempted = attempted
+
+
+def terminal_command(request, config):
+    """Use explicit fresh-session arguments, keeping native permissions intact."""
+    provider, message = request.provider, request.message
+    if provider == "codex":
+        from .quota import discover_codex
+        return [discover_codex(config.codex_path), "--", message]
+    if provider == "claude":
+        from .claude import discover_claude
+        return [discover_claude(config.claude_path), "--session-id", str(uuid.uuid4()), "--", message]
+    if provider == "muse":
+        from .muse import discover_muse
+        return [discover_muse(config.muse_path), "--", message]
+    if provider in ("gemini", "antigravity"):
+        from .google_ai import discover_google_cli
+        return [discover_google_cli(provider, getattr(config, provider + "_path")), "-i=" + message]
+    if provider == "opencode":
+        from .opencode import discover_opencode
+        return [discover_opencode(config.opencode_path), "--prompt=" + message]
+    raise ValueError("Unsupported provider")
+
+
+def _launch_terminal(args, cwd, env):
+    if sys.platform == "win32":
+        return subprocess.Popen(args, cwd=cwd, env=env, creationflags=0x00000010)
+    for name, flags in (("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--"]),
+                        ("konsole", ["-e"]), ("xterm", ["-e"])):
+        terminal = shutil.which(name)
+        if terminal:
+            return subprocess.Popen([terminal, *flags, *args], cwd=cwd, env=env,
+                                    start_new_session=True)
+    raise RuntimeError("Install a terminal emulator to start a new chat")
+
+
+def _create_codex(request, cwd, *, send_initial=True, allocated=None):
+    from .codex_creation import CreationServer
+    from .target_delivery import recover_target
+    home = str(Path(request.profile).expanduser().resolve() if request.profile else codex_home().resolve())
+    target = None
+    # A disposable owner must fully exit before desktop resume. Disconnecting
+    # from the shared daemon leaves its writer alive and blocks the desktop.
+    with CreationServer(home) as server:
+        project = None
+        if request.project_id:
+            from .projects import resolve_project
+            project = resolve_project(server, request.project_id, home, legacy=request.legacy_project)
+        try:
+            params = {"cwd": cwd}
+            if project:
+                params["projectId"] = project.id
+            record = server.call("thread/start", params)["thread"]
+            identity = record["id"]
+            if not isinstance(identity, str) or not identity or record.get("cwd") != cwd:
+                raise ValueError("Codex returned an invalid new chat identity or project")
+            target = Target("thread", identity, record.get("name") or record.get("title") or "New chat",
+                instance=home, endpoint=str(Path(home) / "ipc/ipc.sock"), cwd=cwd,
+                project_name=project.name if project else "", deeplink="codex://threads/" + quote(identity, safe=""),
+                send_prompt=False, send_goal=False)
+            if allocated:
+                allocated(target)
+            if project and record.get("projectId") != project.id:
+                raise ValueError("Codex did not assign the new chat to the selected project")
+            if request.goal:
+                server.call("thread/goal/set", {"threadId": identity, "objective": request.goal,
+                                                       "status": "paused", "origin": "user"})
+                goal = server.get(identity)
+                if goal is None or goal.get("objective") != request.goal or goal.get("status") != "paused":
+                    raise ValueError("Codex did not confirm the requested paused goal")
+                # Empty message-only threads are lazy and have no rollout yet.
+                # Goal creation must persist one before desktop navigation.
+            else:
+                title = request.message.strip().splitlines()[0][:80]
+                server.call("thread/name/set", {"threadId": identity, "name": title})
+                target = replace(target, title=title)
+            if not record.get("path") or not Path(record["path"]).is_file():
+                raise ValueError("Codex has not persisted the new chat for desktop navigation")
+        except Exception as exc:
+            raise NewChatError(f"Chat creation may be partial: {exc}. Check Codex before starting another chat.",
+                               target=target, attempted=True) from exc
+    try:
+        if not send_initial:
+            return NewChatResult("Chat created; creation writer released before delivery.", target)
+        if request.goal:
+            result = recover_target(target, request.message, manual=True, require_goal=True,
+                                    send_prompt=bool(request.message))
+            if not result.success or result.skipped:
+                raise RuntimeError(result.detail)
+            detail = "Created chat; native Goal activation verified" + (" and message accepted." if request.message else ".")
+        else:
+            from .target_delivery import _send_thread
+            _send_thread(target, request.message)
+            detail = "Created chat in the selected project; message accepted by Codex desktop."
+        return NewChatResult(detail, target)
+    except Exception as exc:
+        raise NewChatError(f"Chat {target.id} was created, but startup was not fully confirmed: {exc}. "
+                           "Open this chat to inspect it before sending again.", target=target, attempted=True) from exc
+
+
+def start_chat(request, *, send_initial=True, allocated=None):
+    request.validate()
+    cwd = str(Path(request.cwd).expanduser().resolve())
+    if request.provider == "codex":
+        return _create_codex(request, cwd, send_initial=send_initial, allocated=allocated)
+    args = terminal_command(request, AppConfig.load())
+    env = dict(os.environ)
+    if request.provider == "codex":
+        env["CODEX_HOME"] = str(Path(request.profile).expanduser().resolve() if request.profile else codex_home().resolve())
+    if getattr(sys, "frozen", False) and sys.platform == "win32":
+        cli = Path(sys.executable).with_name("recharge-ai-task-cli.exe")
+        if not cli.is_file():
+            raise FileNotFoundError(f"Missing companion CLI executable: {cli}")
+        command = [str(cli)]
+    elif getattr(sys, "frozen", False):
+        from .desktop_launch import desktop_command
+        command = desktop_command()
+    else:
+        command = [sys.executable, "-m", "recharge_ai_task"]
+        # A development checkout also works when the terminal starts elsewhere.
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent) + os.pathsep + env.get("PYTHONPATH", "")
+    wrapped = [*command, "run", "--provider", request.provider, "--no-goal",
+               "--" + request.provider, args[0], "--", *args[1:]]
+    try:
+        _launch_terminal(wrapped, cwd, env)
+    except OSError as exc:
+        raise NewChatError(f"Could not launch the terminal: {exc}") from exc
+    return NewChatResult(f"Launched a new {PROVIDER_LABELS[request.provider]} terminal with quota recovery in {cwd}. "
+                         "Check that terminal for prompt acceptance, sign-in or project trust requests.")

@@ -115,7 +115,7 @@ def check():
         assert AppConfig.load().continue_prompt == view_settings.continue_prompt
         # The toolbar immediately follows the list: Refresh, status, Copy.
         toolbar = window.list_toolbar
-        assert toolbar.get_children() == [window.refresh_button, window.toolbar_spacer, window.copy_button, window.open_button]
+        assert toolbar.get_children() == [window.refresh_button, window.new_chat_button, window.toolbar_spacer, window.copy_button, window.open_button]
         siblings = toolbar.get_parent().get_children()
         assert siblings[siblings.index(toolbar)-1] is window.inventory_status
         assert siblings[siblings.index(toolbar)-2] is window.table.get_parent()

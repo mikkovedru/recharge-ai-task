@@ -8,6 +8,8 @@ Codex keys retain their existing three-part identity. Other targets prepend the 
 
 Claude Code 2.1.301 stores main sessions in `projects/*/UUID.jsonl`. Muse Code 1.4.13 stores main sessions in `sessions/YYYY/MM/DD/UUID/session.jsonl`. The catalog reads bounded head/tail samples and caches by inode, size and mtime; it ignores partial JSON records, nested subagents and escaping symlinks. Project paths come from native metadata instead of guessed directory decoding. These internal log formats can change; unknown metadata is skipped instead of inventing chat identity. Large tool-output records can obscure sampled metadata; missing project metadata keeps a session out of the inventory.
 
+New-chat launch paths, native Goal creation and empty-thread persistence constraints are documented in [New chat creation](2026-12-01_new-chat-creation.md).
+
 ## Native continuation
 
 Local sessions use native exact-session resume commands in their original project and provider profile. The sender validates the transcript identity immediately before launch. Same-user process checks block identified active sessions and unidentified interactive processes in the same project. An advisory session lock also prevents concurrent Recharge processes from launching the same target; on Linux the child inherits that lock until it exits.

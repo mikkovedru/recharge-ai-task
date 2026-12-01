@@ -1,0 +1,166 @@
+"""Queued chat lifecycle tests; no external provider is contacted."""
+from dataclasses import replace
+
+import pytest
+
+from recharge_ai_task import new_chat, queued_chats, target_delivery
+from recharge_ai_task.config import AppConfig
+from recharge_ai_task.new_chat import NewChatRequest, NewChatResult
+from recharge_ai_task.target_delivery import DeliveryResult
+from recharge_ai_task.targets import Target
+
+
+@pytest.fixture
+def queued(tmp_path, monkeypatch):
+    monkeypatch.setenv('RECHARGE_AI_TASK_CONFIG_DIR', str(tmp_path / 'settings'))
+    profile = tmp_path / 'codex'
+    profile.mkdir()
+    work = tmp_path / 'project'
+    work.mkdir()
+    def no_provider(*args, **kwargs):
+        pytest.fail('A queued chat must not contact a provider before execution')
+    monkeypatch.setattr(new_chat, 'start_chat', no_provider)
+    request = NewChatRequest('codex', str(work), 'Initial instructions', 'Finish the work', str(profile),
+                             project_name='Project')
+    return queued_chats.queue_chat(request).target
+
+
+def test_queuing_persists_selected_task_while_monitoring_is_off(queued):
+    config = AppConfig.load()
+    assert not config.monitoring_enabled
+    assert queued.kind == 'new_chat'
+    assert queued.key in config.recipient_keys
+    assert queued.key in {target.key for target in config.chosen_targets()}
+    restored = next(target for target in config.all_targets() if target.key == queued.key)
+    assert restored.new_chat == queued.new_chat
+    assert restored.custom_prompt == 'Initial instructions'
+    assert restored.signal_actions() == (True, True)
+    assert queued_chats.snapshot(queued.key)['phase'] == 'queued'
+
+
+def _stub_creation(monkeypatch, queued):
+    calls = []
+    actual = Target('thread', 'native-id', 'Created', instance=queued.instance, cwd=queued.cwd,
+                    provider='codex', project_name='Project')
+    def create(request, *, send_initial, allocated):
+        assert not send_initial
+        calls.append(request)
+        allocated(actual)
+        return NewChatResult('Created', actual)
+    monkeypatch.setattr(new_chat, 'start_chat', create)
+    return actual, calls
+
+
+def test_quota_checked_execution_creates_once_and_preserves_tracking_key(queued, monkeypatch):
+    actual, calls = _stub_creation(monkeypatch, queued)
+    deliveries = []
+    def send(targets, message, **kwargs):
+        routed = targets[0]
+        deliveries.append((routed, message, kwargs))
+        return [DeliveryResult(routed, True, 'accepted', completed_actions=('prompt', 'goal'))]
+    monkeypatch.setattr(target_delivery, 'send_signals', send)
+    result = queued_chats.execute(queued, 'fallback', still_enabled=lambda: True)
+    assert result.success and len(calls) == 1 and len(deliveries) == 1
+    assert deliveries[0][0].id == actual.id
+    assert deliveries[0][0].key == queued.key
+    assert deliveries[0][0].new_chat is None
+    assert deliveries[0][2]['initial_goal'] is True
+    state = queued_chats.snapshot(queued.key)
+    assert state['phase'] == 'started'
+    assert set(state['completed']) == {'prompt', 'goal'}
+    restored = queued_chats.hydrate(queued)
+    assert restored.id == actual.id and restored.key == queued.key
+    assert restored.new_chat == queued.new_chat
+    assert not queued_chats.needs_start(restored)
+    queued_chats.execute(restored, 'next message')
+    assert len(calls) == 1  # Existing chat is reused, not created again.
+
+
+def test_manual_send_does_not_create_queued_chat(queued, monkeypatch):
+    monkeypatch.setattr(target_delivery, 'deliver_targets', lambda *args, **kwargs: pytest.fail('Delivered an uncreated chat'))
+    result = target_delivery.send_signals([queued], 'fallback', manual=True)[0]
+    assert result.skipped
+    assert queued_chats.snapshot(queued.key)['phase'] == 'queued'
+
+
+@pytest.mark.parametrize('limited_action', ['prompt', 'goal'])
+def test_zero_allowance_does_not_create_chat(queued, limited_action):
+    target = replace(queued, **{limited_action + '_limit': 0})
+    result = queued_chats.execute(target, 'fallback')
+    assert result.skipped
+    assert queued_chats.snapshot(target.key)['phase'] == 'queued'
+
+
+def test_stopped_before_creation_does_not_create(queued):
+    result = queued_chats.execute(queued, 'fallback', still_enabled=lambda: False)
+    assert not result.success and result.retryable
+    row = queued_chats.snapshot(queued.key)
+    assert row['phase'] == 'queued' and row['actual'] is None and row['owner'] is None
+
+
+def test_stop_after_creation_retains_chat_without_sending(queued, monkeypatch):
+    actual, calls = _stub_creation(monkeypatch, queued)
+    monkeypatch.setattr(target_delivery, 'send_signals', lambda *args, **kwargs: pytest.fail('Sent after monitoring stopped'))
+    states = iter([True, True, False])
+    result = queued_chats.execute(queued, 'fallback', still_enabled=lambda: next(states))
+    assert not result.success and result.retryable and len(calls) == 1
+    row = queued_chats.snapshot(queued.key)
+    assert row['phase'] == 'created' and row['actual']['id'] == actual.id and row['owner'] is None
+    assert queued_chats.hydrate(queued).key == queued.key
+
+
+def test_interrupted_creation_is_blocked_without_retry(queued, monkeypatch):
+    queued_chats._update(queued.key, phase='creating', owner=99999999)
+    monkeypatch.setattr('recharge_ai_task.delivery_policy.UsageLedger._owner_alive', lambda owner: False)
+    result = queued_chats.execute(queued, 'fallback')
+    assert not result.success and result.uncertain and not result.retryable
+    assert queued_chats.snapshot(queued.key)['phase'] == 'uncertain'
+    again = queued_chats.execute(queued, 'fallback')
+    assert again.uncertain and not again.retryable
+
+
+def test_uncertain_delivery_blocks_duplicate_creation_or_send(queued, monkeypatch):
+    _, calls = _stub_creation(monkeypatch, queued)
+    deliveries = []
+    def uncertain(targets, *args, **kwargs):
+        deliveries.append(targets[0])
+        return [DeliveryResult(targets[0], False, 'Unknown result', retryable=False, uncertain=True)]
+    monkeypatch.setattr(target_delivery, 'send_signals', uncertain)
+    first = queued_chats.execute(queued, 'fallback')
+    second = queued_chats.execute(queued, 'fallback')
+    assert first.uncertain and second.uncertain
+    assert len(calls) == len(deliveries) == 1
+    assert queued_chats.snapshot(queued.key)['phase'] == 'uncertain'
+
+
+def test_restart_after_stop_sends_to_retained_chat_without_recreating(queued, monkeypatch):
+    actual, calls = _stub_creation(monkeypatch, queued)
+    state = iter([True, True, False])
+    queued_chats.execute(queued, 'fallback', still_enabled=lambda: next(state))
+    delivered = []
+    def send(targets, message, **kwargs):
+        delivered.append(targets[0])
+        return [DeliveryResult(targets[0], True, 'accepted', completed_actions=('prompt', 'goal'))]
+    monkeypatch.setattr(target_delivery, 'send_signals', send)
+    result = queued_chats.execute(queued, 'fallback', still_enabled=lambda: True)
+    assert result.success and len(calls) == 1 and len(delivered) == 1
+    assert delivered[0].id == actual.id and delivered[0].key == queued.key
+
+
+def test_confirmed_action_is_not_repeated_after_partial_delivery(queued, monkeypatch):
+    _, calls = _stub_creation(monkeypatch, queued)
+    delivered = []
+    def send(targets, message, **kwargs):
+        target = targets[0]
+        delivered.append(target.signal_actions())
+        if len(delivered) == 1:
+            return [DeliveryResult(target, False, 'Goal verified, message rejected',
+                                   completed_actions=('goal',))]
+        return [DeliveryResult(target, True, 'Message accepted', completed_actions=('prompt',))]
+    monkeypatch.setattr(target_delivery, 'send_signals', send)
+    first = queued_chats.execute(queued, 'fallback')
+    assert not first.success and queued_chats.snapshot(queued.key)['phase'] == 'created'
+    second = queued_chats.execute(queued, 'fallback')
+    assert second.success and queued_chats.snapshot(queued.key)['phase'] == 'started'
+    assert delivered == [(True, True), (True, False)]
+    assert len(calls) == 1

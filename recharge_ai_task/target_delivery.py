@@ -31,6 +31,14 @@ class DeliveryResult:
 
 
 def open_target(target):
+    if target.new_chat is not None:
+        from .queued_chats import hydrate, snapshot
+        phase = (snapshot(target.key) or {}).get("phase")
+        if phase in {"queued", "creating"}:
+            raise ValueError("This chat is queued or still being created; wait for its creation writer to close")
+        target = hydrate(target)
+        if target.kind == "new_chat":
+            raise ValueError("This chat is queued and has not been created yet; enable monitoring and wait for quota")
     if target.kind == "session":
         from .session_delivery import open_session
         return open_session(target)
@@ -276,7 +284,7 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12):
     return results
 
 
-def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12):
+def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12, initial_goal=False):
     """Honor each target's actions, overrides and persistent allowances."""
     from .config import AppConfig
     from .activity import record
@@ -292,6 +300,13 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12)
         if target.key in seen:
             continue
         seen.add(target.key)
+        if target.new_chat is not None:
+            from .queued_chats import snapshot
+            queued = snapshot(target.key)
+            if not queued or queued["phase"] != "started":
+                results.append(DeliveryResult(target, True,
+                    "New chats start only through monitoring after quota verification", skipped=True))
+                continue
         prompt, goal = target.signal_actions()
         message = effective_message(target, text)
         budget = None
@@ -308,7 +323,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12)
                 result = DeliveryResult(target, False, "Prompt message cannot be empty", retryable=True)
             elif goal:
                 try:
-                    result = recover_target(target, message, manual=manual, send_prompt=prompt,
+                    result = recover_target(target, message, manual=manual or initial_goal, send_prompt=prompt,
                         require_goal=True, enter_presses=enter_presses, key_delay=key_delay, actions=budget)
                 except Exception as exc:
                     result = DeliveryResult(target, False, str(exc), uncertain=isinstance(exc, DeliveryUncertain),

@@ -317,6 +317,12 @@ class TargetPicker(Gtk.Window):
         self.copy_button = WrappingButton(label="Copy link / ID")
         self.copy_button.connect("clicked", self.copy_row)
         self.list_toolbar.pack_start(self.refresh_button, False, False, 0)
+        self.new_chat_button = WrappingButton(label="New chat…")
+        self.new_chat_button.set_image(Gtk.Image.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON))
+        self.new_chat_button.set_always_show_image(True)
+        self.new_chat_button.set_tooltip_text("Start a fresh chat with a message, native Goal, or both in any project and provider (Ctrl+N)")
+        self.new_chat_button.connect("clicked", self.new_chat)
+        self.list_toolbar.pack_start(self.new_chat_button, False, False, 0)
         self.toolbar_spacer = Gtk.Box()
         self.list_toolbar.pack_start(self.toolbar_spacer, True, True, 0)
         self.list_toolbar.pack_start(self.copy_button, False, False, 0)
@@ -324,9 +330,9 @@ class TargetPicker(Gtk.Window):
         self.open_button.connect("clicked", self.open_row)
         self.open_button.set_tooltip_text("Open the selected chat in its registered app; this can launch Codex desktop if it is closed. Wait for it to load, then refresh chats/statuses (Space / Enter)")
         self.list_toolbar.pack_start(self.open_button, False, False, 0)
-        for button in (self.refresh_button, self.copy_button, self.open_button):
+        for button in (self.refresh_button, self.new_chat_button, self.copy_button, self.open_button):
             button.set_valign(Gtk.Align.CENTER)
-        self.buttons.extend((self.refresh_button, self.copy_button, self.open_button))
+        self.buttons.extend((self.refresh_button, self.new_chat_button, self.copy_button, self.open_button))
         box.pack_start(self.list_toolbar, False, False, 0)
         prompt = Gtk.Box(spacing=8)
         prompt_label = Gtk.Label(label="Default message:", valign=Gtk.Align.START)
@@ -454,6 +460,8 @@ class TargetPicker(Gtk.Window):
         group=Gtk.AccelGroup()
         self.add_accel_group(group)
         self.accelerators=group
+        self.new_chat_button.add_accelerator("clicked", group, Gdk.KEY_n,
+            Gdk.ModifierType.CONTROL_MASK, Gtk.AccelFlags.VISIBLE)
         self.providers_button.add_accelerator("clicked", group, Gdk.KEY_r,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK, Gtk.AccelFlags.VISIBLE)
         for button,key,modifiers,tip in (
@@ -684,7 +692,7 @@ class TargetPicker(Gtk.Window):
 
     @staticmethod
     def _goal_cell(_column, renderer, model, iterator, _data):
-        available = model[iterator][2] == "thread"
+        available = model[iterator][2] in ("thread", "new_chat") and model[iterator][16] == "codex"
         renderer.set_property("activatable", available)
         renderer.set_property("sensitive", available)
 
@@ -693,7 +701,7 @@ class TargetPicker(Gtk.Window):
             return
         row = self.filtered[path]
         target = self.targets[row[17]]
-        if action == "send_goal" and target.kind != "thread":
+        if action == "send_goal" and target.kind != "thread" and not (target.kind == "new_chat" and target.new_chat.get("goal")):
             self._message("Resume goal needs a chat ID. Window targets support Send message only.", "warning")
             return
         prompt, goal = row[0], row[12]
@@ -1276,9 +1284,28 @@ class TargetPicker(Gtk.Window):
         if providers != self.active_providers:
             self.active_providers = providers
             self.refresh_quota()
+        # A created task keeps its accounting identity even after removal from
+        # the recipient panel and later re-selection from the main chat list.
+        for key, saved in list(self.preferences.items()):
+            if saved.new_chat is None:
+                continue
+            from .queued_chats import hydrate
+            saved = hydrate(saved)
+            native_key = replace(saved, tracking_key="").key
+            discovered = live.pop(native_key, None)
+            if discovered:
+                saved = replace(discovered.with_preferences(saved), tracking_key=key, new_chat=saved.new_chat)
+            if discovered or saved.kind == "new_chat" or key in self.selected:
+                live[key] = saved
+            self.preferences[key] = saved
         live = {t.key: t.with_preferences(self.preferences.get(t.key)) for t in inventory.targets}
         for key, saved in list(self.selected.items()):
-            self.selected[key] = live.get(key, replace(saved, task_status="Unavailable", goal_status="Unavailable")).with_preferences(saved)
+            if saved.new_chat is not None:
+                saved = live.get(key, self.preferences[key])
+                self.selected[key] = saved
+                self.preferences[key] = saved
+            else:
+                self.selected[key] = live.get(key, replace(saved, task_status="Unavailable", goal_status="Unavailable")).with_preferences(saved)
         targets = {**live, **{k: t for k, t in self.selected.items() if k not in live}}
         self.targets = dict(targets)
         # Update existing rows in place so refresh preserves focus and scrolling.
@@ -1293,7 +1320,7 @@ class TargetPicker(Gtk.Window):
         for key, target in targets.items():
             choice = self.selected.get(key)
             values = [choice.send_prompt if choice else False, target.title, target.kind,
-                target.status if key in live else "Unavailable — saved selection",
+                target.status if key in live or target.new_chat is not None else "Unavailable — saved selection",
                 target.id, str(target.pid or ""), target.instance, target.deeplink, target.cwd,
                 target.owner_id, target.task_status, target.goal_status, choice.send_goal if choice else False, target.project_name,
                 datetime.fromtimestamp(target.last_active_at).astimezone().strftime("%Y-%m-%d, %H:%M:%S") if target.last_active_at else "Unknown",
@@ -1491,6 +1518,35 @@ class TargetPicker(Gtk.Window):
             self._work(lambda: open_target(target), lambda _: self._message("Chat opened. Refresh to update the list.", provider=target.provider), provider=target.provider)
         except Exception as exc:
             self._message(str(exc), "error")
+
+    def new_chat(self, *_):
+        from .new_chat_ui import NewChatDialog
+        existing = getattr(self, "new_chat_dialog", None)
+        if existing is not None and not existing.closed:
+            existing.present()
+            return
+        provider = self.provider_filter.get_active_id()
+        if provider == "all":
+            provider = self.config.provider
+        cwd, profile = "", ""
+        try:
+            target = self._row_target()
+            cwd = target.cwd
+            if target.provider == "codex" and target.kind == "thread":
+                profile = target.instance
+        except ValueError:
+            pass
+        def created(result, error):
+            if self.closed:
+                return
+            self._message(str(error) if error else result.detail, "error" if error else "normal",
+            if result and result.target is not None:
+                self.update_recipient(result.target)
+                self.recipient_panel.select_recipient(result.target.key)
+                          provider=self.new_chat_dialog.provider.get_active_id())
+            self.refresh()
+        self.new_chat_dialog = NewChatDialog(self, targets=list(self.targets.values()), provider=provider,
+                                            cwd=cwd, profile=profile, on_created=created)
 
     def copy_row(self, *_):
         try:

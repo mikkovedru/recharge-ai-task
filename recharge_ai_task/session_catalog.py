@@ -147,7 +147,10 @@ def validate_session(target):
 
 def quota_profile_matches(target):
     """Automatic Code delivery must use the profile whose quota was observed."""
-    if target.kind != "session":
+    if target.new_chat is not None and target.provider == "codex":
+        from .targets import codex_home
+        return bool(target.instance) and Path(target.instance).resolve() == codex_home().resolve()
+    if target.kind != "session" and target.new_chat is None:
         return True
     if target.provider == "claude":
         from .claude import claude_home

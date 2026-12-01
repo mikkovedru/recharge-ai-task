@@ -47,6 +47,15 @@ def target_health(target, readiness):
 def recipient_readiness(target, config, usage, message, *, manual=False, ledger_error=""):
     """Preview each action independently; Goal handling never gates a message."""
     prompt, goal = target.signal_actions()
+    if target.new_chat is not None:
+        from .queued_chats import snapshot
+        queued = snapshot(target.key)
+        if not queued or queued["phase"] != "started":
+            phase = (queued or {}).get("phase", "missing")
+            issue = "uncertain" if phase in {"uncertain", "missing", "launched"} else "queued"
+            reason = target.status if issue == "uncertain" else "Queued new chat — creation and instructions require monitoring, verified quota and the grace period; Send now does not start it"
+            return RecipientReadiness(tuple(ActionReadiness(action, "uncertain" if issue == "uncertain" else "passive", reason, issue)
+                for action, enabled in (("goal", goal), ("prompt", prompt)) if enabled))
     prompt_limit = effective_limit(target, "prompt", config) if prompt else 0
     empty_message = prompt and not message.strip() and (prompt_limit is None or
         usage.get((target.key, "prompt"), Usage()).used < prompt_limit)
