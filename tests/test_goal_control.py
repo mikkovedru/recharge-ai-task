@@ -516,11 +516,11 @@ def test_goal_activation_precedes_prompt(monkeypatch):
     assert result.success and state["sent"] == ["Custom"]
 
 
-def test_goal_failure_still_sends_selected_message(monkeypatch):
+def test_unavailable_task_blocks_goal_and_message_until_loaded(monkeypatch):
     state = install_recovery(monkeypatch, status="paused", task=None)
     result = delivery.send_signals([replace(TARGET, send_prompt=True, send_goal=True)], "Custom", manual=True)[0]
-    assert not result.success and state["sent"] == ["Custom"]
-    assert result.completed_actions == ("prompt",)
+    assert not result.success and state["sent"] == []
+    assert result.completed_actions == ()
 
 
 @pytest.mark.parametrize("prompt", [False, True])
@@ -702,7 +702,7 @@ def test_definite_pre_click_goal_failure_stays_retryable_and_not_uncertain(monke
     assert state['sent']==[] and state['steered']==[]
     assert not UsageLedger().snapshot()
     events=ActivityLog().read()
-    assert [e['status'] for e in events]==['attempting','failed','failed']*2
+    assert [e['status'] for e in events if e['action'] not in {'decision','status'}]==['attempting','failed','failed']*2
     assert all(e['project_name']=='A project' for e in events)
 
 
@@ -721,7 +721,7 @@ def test_acknowledged_goal_with_failed_state_read_remains_uncertain(monkeypatch)
     result=delivery.send_signals([target],'Continue')[0]
     assert not result.success and result.uncertain and not result.retryable
     assert UsageLedger().snapshot()[(target.key,'goal')].uncertain==1
-    assert [e['status'] for e in ActivityLog().read()]==['attempting','accepted','uncertain','uncertain']
+    assert [e['status'] for e in ActivityLog().read() if e['action'] not in {'decision','status'}]==['attempting','accepted','uncertain','uncertain']
     assert state['sent']==[]
 
 

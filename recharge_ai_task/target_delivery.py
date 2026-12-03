@@ -28,6 +28,14 @@ class DeliveryResult:
     skipped: bool = False
     completed_actions: tuple[str, ...] = ()
     uncertain: bool = False
+    terminal_state: str = ""
+
+
+class DeliverySkipped(RuntimeError):
+    """A verified live state excludes this signal, without consuming allowance."""
+    def __init__(self, detail, *, terminal_state=""):
+        super().__init__(detail)
+        self.terminal_state = terminal_state
 
 
 def open_target(target):
@@ -95,17 +103,24 @@ def _desktop_connection(target):
         desktop.__exit__(None, None, None)
 
 
-def _send_thread(target, text):
+def _send_thread(target, text, *, manual=False, initial_goal=False):
     if target.provider != "codex":
         raise ValueError("Claude targets require an explicit desktop window")
     with _desktop_connection(target) as desktop:
         owner = _owner_for_delivery(desktop, target)
-        # Goal activation can have started a turn even when its verification
-        # failed. Status lookup is advisory for the independent message choice.
-        try:
-            task = desktop.status_snapshot(target.id, owner).get("task")
-        except Exception:
-            task = None
+        from .delivery_status import load_status, log_decision
+        source = "manual" if manual else "automatic"
+        owner, snapshot = load_status(desktop, target, owner, open_chat=open_target,
+                                      find_owner=desktop.owner, source=source)
+        task = snapshot["task"]
+        protected = not manual and snapshot.get("goal") in {"complete", "blocked", "budgetLimited", "budget_limited"}
+        paused = not manual and not initial_goal and snapshot.get("goal") == "paused"
+        running = not manual and not initial_goal and not task_allowed(task["type"])
+        if protected or paused or running:
+            reason = "skip automatic message: " + (f"Goal is {snapshot.get('goal')}" if protected or paused else "task is already running/waiting")
+            log_decision(target, snapshot, reason, source=source, status="skipped")
+            raise DeliverySkipped(reason, terminal_state="complete" if snapshot.get("goal") == "complete" else "")
+        log_decision(target, snapshot, "steer the active turn" if task.get("type") == "active" else "send the message", source=source)
         if isinstance(task, dict) and task.get("type") == "active":
             desktop.steer(target.id, text, owner)
         else:
@@ -131,22 +146,34 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
             raise ValueError("Signal text cannot be empty")
         with NativeGoals(target.instance) as goals:
             goal = goals.get(target.id)
-            if require_goal and goal is None:
-                return DeliveryResult(target, True, "Skipped — chat has no goal", skipped=True)
-            if goal is not None and not goal_allowed(goal["status"], manual=manual):
-                return DeliveryResult(target, True, f"Skipped — goal is {goal['status']}", skipped=True)
             with _desktop_connection(target) as desktop:
                 owner = _owner_for_delivery(desktop, target)
-                snapshot = desktop.status_snapshot(target.id, owner)
+                from .delivery_status import load_status, log_decision
+                source = actions.source if actions is not None else "manual" if manual else "automatic"
+                owner, snapshot = load_status(desktop, target, owner, open_chat=open_target,
+                                              find_owner=desktop.owner, source=source)
+                log_decision(target, snapshot, "evaluate native Goal recovery using verified live status", source=source)
+                if snapshot.get("goal") == "complete":
+                    log_decision(target, snapshot, "skip Goal: work is complete", source=source, status="skipped")
+                    return DeliveryResult(target, True, "Skipped — goal is complete", skipped=True, terminal_state="complete")
+                if snapshot.get("goal") is not None and not goal_allowed(snapshot["goal"], manual=manual):
+                    log_decision(target, snapshot, "skip Goal: live Goal is protected or intentionally paused", source=source, status="skipped")
+                    return DeliveryResult(target, True, f"Skipped — live goal is {snapshot['goal']}", skipped=True)
+                if require_goal and goal is None:
+                    return DeliveryResult(target, True, "Skipped — chat has no goal", skipped=True)
+                if goal is not None and not goal_allowed(goal["status"], manual=manual):
+                    return DeliveryResult(target, True, f"Skipped — goal is {goal['status']}", skipped=True)
                 task = snapshot.get("task")
                 if not isinstance(task, dict) or not valid_status(task.get("type")):
                     raise RuntimeError("Current task status is unavailable; no signal sent")
                 if not task_allowed(task["type"], manual=manual):
+                    log_decision(target, snapshot, "skip Goal: task is running or waiting for input", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — task is already running or waiting for input", skipped=True)
                 if goal is None and snapshot.get("goal") == "complete":
                     return DeliveryResult(target, True, "Skipped — goal is complete", skipped=True)
                 resumed = False
                 if not manual and snapshot.get("goal") == "paused":
+                    log_decision(target, snapshot, "skip Goal: intentional pause", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — desktop goal is paused", skipped=True)
                 if goal is not None and (goal["status"] != "active"
                         or manual and snapshot.get("goal") in {"paused", "usageLimited"}):
@@ -166,7 +193,13 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                             or fresh.get("objective") != goal.get("objective")):
                         return DeliveryResult(target, True, "Skipped — goal changed before recovery", skipped=True)
                 if goal is not None:
-                    snapshot = desktop.status_snapshot(target.id, owner)
+                    owner, snapshot = load_status(desktop, target, owner, open_chat=open_target,
+                                                  find_owner=desktop.owner, source=source)
+                    if snapshot.get("goal") == "complete":
+                        if actions is not None:
+                            actions.confirm_goal()
+                        log_decision(target, snapshot, "Goal completed during recovery; do not send another automatic message", source=source, status="skipped")
+                        return DeliveryResult(target, True, "Goal completed during recovery; no further automatic message sent", terminal_state="complete")
                     if not activation_verified(snapshot.get("goal")):
                         raise DeliveryUncertain("Native Goal activation was not visible in the desktop; no prompt sent")
                     task = snapshot.get("task")
@@ -175,6 +208,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                 if goal is not None and actions is not None:
                     actions.confirm_goal()
                 if send_prompt:
+                    log_decision(target, snapshot, "send message after native Goal verification", source=source, action="decision")
                     if goal is not None and task["type"] == "active":
                         perform("prompt", lambda: desktop.steer(target.id, actions.message if actions is not None else text, owner))
                     else:
@@ -253,7 +287,7 @@ def _send_window(target, text, enter_presses, key_delay):
             raise DeliveryUncertain("Window input may have been entered; check its composer before retrying manually") from exc
 
 
-def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12):
+def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=False, initial_goal=False):
     if not text.strip():
         raise ValueError("Signal text cannot be empty")
     results = []
@@ -264,7 +298,10 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12):
         seen.add(target.key)
         try:
             if target.kind == "thread":
-                _send_thread(target, text)
+                if manual or initial_goal:
+                    _send_thread(target, text, manual=manual, initial_goal=initial_goal)
+                else:
+                    _send_thread(target, text)
             elif target.kind == "session":
                 from .session_delivery import continue_session
                 detail = continue_session(target, text)
@@ -275,6 +312,8 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12):
             else:
                 raise ValueError(f"Unsupported target kind: {target.kind}")
             result = DeliveryResult(target, True, "Signal accepted")
+        except DeliverySkipped as exc:
+            result = DeliveryResult(target, True, "Skipped — live status: " + str(exc), skipped=True, terminal_state=exc.terminal_state)
         except DeliveryUncertain as exc:
             result = DeliveryResult(target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
         except Exception as exc:
@@ -334,19 +373,19 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                     budget.mark_uncertain("goal", result.detail)
             else:
                 result = budget.perform("prompt", lambda: deliver_targets([target], budget.message,
-                    enter_presses=enter_presses, key_delay=key_delay)[0])
+                    enter_presses=enter_presses, key_delay=key_delay, manual=manual, initial_goal=initial_goal)[0])
             if goal and prompt and "prompt" not in budget.attempted:
                 # Goal handling has finished, including skips, failures and unknown
                 # acknowledgements. Never repeat a message already attempted there.
                 try:
                     sent = budget.perform("prompt", lambda: deliver_targets([target], budget.message,
-                        enter_presses=enter_presses, key_delay=key_delay)[0])
+                        enter_presses=enter_presses, key_delay=key_delay, manual=manual, initial_goal=initial_goal)[0])
                 except Exception as exc:
                     sent = DeliveryResult(target, False, str(exc), retryable=isinstance(exc, EmptyMessageDraft), uncertain=isinstance(exc, DeliveryUncertain))
                 result = DeliveryResult(target, result.success and sent.success,
                     f"Goal: {result.detail}; Message: {sent.detail}",
                     result.retryable and sent.retryable, result.skipped and sent.skipped,
-                    uncertain=result.uncertain or sent.uncertain)
+                    uncertain=result.uncertain or sent.uncertain, terminal_state=sent.terminal_state or result.terminal_state)
             if withheld:
                 result = replace(result, detail=result.detail + "; message limit reached")
         except Exception as exc:

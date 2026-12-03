@@ -23,7 +23,7 @@ def test_defaults_and_per_recipient_overrides():
 def test_custom_message_limits_restart_and_independent_recipients(monkeypatch):
     AppConfig(prompt_limit=1).save()
     sent=[]
-    monkeypatch.setattr(delivery,'_send_thread',lambda target,text:sent.append((target.id,text)))
+    monkeypatch.setattr(delivery,'_send_thread',lambda target,text,**kwargs:sent.append((target.id,text)))
     custom=replace(T,custom_prompt='Custom\nmessage')
     assert delivery.send_signals([custom],'Default',manual=True)[0].success
     assert delivery.send_signals([custom],'Default')[0].skipped
@@ -70,7 +70,7 @@ def test_goal_cap_allows_message_and_prompt_cap_allows_goal(monkeypatch):
     target=replace(T,send_goal=True)
     monkeypatch.setattr(delivery,'recover_target',lambda *args,**kw:pytest.fail('Goal exceeded limit'))
     sent=[]
-    monkeypatch.setattr(delivery,'_send_thread',lambda t,text:sent.append(text))
+    monkeypatch.setattr(delivery,'_send_thread',lambda t,text,**kwargs:sent.append(text))
     result=delivery.send_signals([target],'Continue',manual=True)[0]
     assert result.success and not result.skipped and sent==['Continue']
     AppConfig(prompt_limit=0,goal_limit=1).save()
@@ -98,7 +98,7 @@ def test_goal_success_survives_prompt_failure_without_repeating_goal(monkeypatch
     usage=UsageLedger().snapshot()
     assert usage[(target.key,'goal')].used==1 and (target.key,'prompt') not in usage
     sent=[]
-    monkeypatch.setattr(delivery,'_send_thread',lambda t,text:sent.append(text))
+    monkeypatch.setattr(delivery,'_send_thread',lambda t,text,**kwargs:sent.append(text))
     result=delivery.send_signals([target],'Continue',manual=True)[0]
     assert result.success and sent==['Continue']
 
@@ -112,7 +112,7 @@ def test_goal_no_op_is_not_counted(monkeypatch):
 def test_confirmed_send_with_accounting_failure_never_retries(monkeypatch):
     ledger=UsageLedger()
     budget=ActionBudget(ledger,T,AppConfig(prompt_limit=1))
-    monkeypatch.setattr(ledger,'finish',lambda *args:(_ for _ in ()).throw(OSError('disk full')))
+    monkeypatch.setattr(ledger,'finish',lambda *args,**kwargs:(_ for _ in ()).throw(OSError('disk full')))
     with pytest.raises(DeliveryUncertain):budget.perform('prompt',lambda:None)
     assert ledger.snapshot()[(T.key,'prompt')]==Usage(1,1)
 
@@ -131,7 +131,7 @@ def test_interrupted_attempt_stays_used_until_deliberate_reset():
 
 def test_allowance_storage_failure_sends_nothing(monkeypatch):
     monkeypatch.setattr(delivery,'UsageLedger',lambda:(_ for _ in ()).throw(OSError('read-only')))
-    monkeypatch.setattr(delivery,'_send_thread',lambda *args:pytest.fail('Bypassed allowance storage'))
+    monkeypatch.setattr(delivery,'_send_thread',lambda *args,**kwargs:pytest.fail('Bypassed allowance storage'))
     result=delivery.send_signals([T],'Continue',manual=True)[0]
     assert not result.success and not result.retryable and 'allowances' in result.detail
 
@@ -151,7 +151,7 @@ def test_plan_explains_manual_and_automatic_status_rules(manual,goal_status,task
 
 
 def test_empty_custom_message_does_not_fall_back_to_default(monkeypatch):
-    monkeypatch.setattr(delivery,'_send_thread',lambda *args:pytest.fail('Empty custom message was sent'))
+    monkeypatch.setattr(delivery,'_send_thread',lambda *args,**kwargs:pytest.fail('Empty custom message was sent'))
     result=delivery.send_signals([replace(T,custom_prompt='')],'Default',manual=True)[0]
     assert not result.success and not UsageLedger().snapshot()
 
@@ -159,7 +159,7 @@ def test_empty_custom_message_does_not_fall_back_to_default(monkeypatch):
 def test_uncertain_send_and_storage_failure_stay_non_retryable(monkeypatch):
     ledger=UsageLedger()
     budget=ActionBudget(ledger,T,AppConfig(prompt_limit=1))
-    monkeypatch.setattr(ledger,'finish',lambda *args:(_ for _ in ()).throw(OSError('disk full')))
+    monkeypatch.setattr(ledger,'finish',lambda *args,**kwargs:(_ for _ in ()).throw(OSError('disk full')))
     def uncertain():raise DeliveryUncertain('Lost acknowledgement')
     with pytest.raises(DeliveryUncertain):budget.perform('prompt',uncertain)
     assert ledger.usage(T.key,'prompt')==Usage(1,1)
@@ -177,7 +177,7 @@ def test_empty_ineligible_message_does_not_block_goal_or_watch():
 @pytest.mark.parametrize('manual',[False,True])
 def test_message_only_is_not_suppressed_by_error_labels(monkeypatch,manual):
     sent=[]
-    monkeypatch.setattr(delivery,'_send_thread',lambda target,text:sent.append(text))
+    monkeypatch.setattr(delivery,'_send_thread',lambda target,text,**kwargs:sent.append(text))
     target=replace(T,task_status='Error',goal_status='Error')
     assert delivery.send_signals([target],'Continue',manual=manual)[0].success
     assert sent==['Continue']
@@ -200,7 +200,7 @@ def test_message_attempt_follows_every_goal_outcome(monkeypatch, manual, outcome
         return delivery.DeliveryResult(t, outcome in {'accepted', 'skipped'}, 'Goal ' + outcome,
             skipped=outcome == 'skipped', uncertain=outcome == 'uncertain', retryable=outcome != 'uncertain')
     monkeypatch.setattr(delivery, 'recover_target', recover)
-    monkeypatch.setattr(delivery, '_send_thread', lambda t, text: order.append('message'))
+    monkeypatch.setattr(delivery, '_send_thread', lambda t, text, **kwargs: order.append('message'))
     result = delivery.send_signals([target], 'Continue', manual=manual)[0]
     assert order == ['goal', 'message']
     assert 'prompt' in result.completed_actions
@@ -217,7 +217,7 @@ def test_uncertain_goal_does_not_make_rejected_message_uncertain(monkeypatch):
         budget.perform('goal', lambda: None)
         return delivery.DeliveryResult(t, False, 'Goal unconfirmed', retryable=False, uncertain=True)
     monkeypatch.setattr(delivery, 'recover_target', recover)
-    monkeypatch.setattr(delivery, '_send_thread', lambda *a: (_ for _ in ()).throw(RuntimeError('Message rejected')))
+    monkeypatch.setattr(delivery, '_send_thread', lambda *a, **kwargs: (_ for _ in ()).throw(RuntimeError('Message rejected')))
     result = delivery.send_signals([target], 'Continue')[0]
     assert not result.success and result.uncertain
     assert UsageLedger().usage(target.key, 'goal') == Usage(1, 1)

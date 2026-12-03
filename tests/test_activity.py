@@ -9,7 +9,7 @@ T = Target('thread','private-id','Chat title', send_prompt=True, send_goal=False
 
 
 def test_history_records_actual_message_attempt_and_acceptance(monkeypatch):
-    monkeypatch.setattr(delivery,'_send_thread',lambda *_:None)
+    monkeypatch.setattr(delivery,'_send_thread',lambda *_,**kwargs:None)
     result = delivery.send_signals([T],'Default',manual=True)[0]
     events = ActivityLog().read()
     assert result.completed_actions == ('prompt',)

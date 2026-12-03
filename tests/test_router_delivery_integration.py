@@ -23,7 +23,7 @@ def test_refused_router_launches_before_exact_owner_message(monkeypatch, tmp_pat
         def owner(self, thread):
             assert thread == 'chosen'
             return 'exact-owner'
-        def status_snapshot(self, thread, owner): return {'task': {'type': 'idle'}}
+        def status_snapshot(self, thread, owner): return {'task': {'type': 'idle'}, 'goal': None, 'goal_available': True}
         def send(self, thread, message, owner): sent.append((thread, message, owner))
     monkeypatch.setattr(delivery, 'DesktopIPC', Desktop)
     monkeypatch.setattr(desktop_router, 'ensure_router', lambda t: opened.append(t.key) or endpoint)
@@ -56,7 +56,7 @@ def test_uncertain_message_never_launches_or_replays(monkeypatch, tmp_path):
         def __enter__(self): return self
         def __exit__(self, *args): pass
         def owner(self, thread): return 'owner'
-        def status_snapshot(self, *args): return {'task': {'type': 'idle'}}
+        def status_snapshot(self, *args): return {'task': {'type': 'idle'}, 'goal': None, 'goal_available': True}
         def send(self, *args):
             sent.append(True)
             raise DeliveryUncertain('acknowledgement lost')

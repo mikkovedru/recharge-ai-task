@@ -18,7 +18,7 @@ def setup(monkeypatch, target=T):
     AppConfig(continue_prompt='Default',desktop_targets=[target.to_dict()]).save()
     UsageLedger()
     sent=[]
-    monkeypatch.setattr(delivery,'_send_thread',lambda target,text:sent.append(text))
+    monkeypatch.setattr(delivery,'_send_thread',lambda target,text,**kwargs:sent.append(text))
     return sent
 
 
