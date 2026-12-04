@@ -38,6 +38,7 @@ class Target:
     send_prompt: bool | None = None
     send_goal: bool | None = None
     project_name: str = ""
+    workspace_name: str = ""
     last_active_at: float | None = None
     custom_prompt: str | None = None
     custom_prompt_once: str = ""
@@ -494,7 +495,15 @@ def discover_targets(provider="codex"):
         except (OSError, sqlite3.Error, ValueError) as exc:
             project_names = {}
             inventory.warnings.append(f"Project names unavailable: {exc}")
-        targets = [replace(_thread_target(r, home, ipc), project_name=project_names.get(r["id"], "")) for r in records]
+        try:
+            from .project_context import saved_workspace_names, workspace_name
+            roots = saved_workspace_names(home)
+            workspaces = {cwd: workspace_name(cwd, roots) for cwd in {r.get("cwd", "") for r in records}}
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            workspaces = {}
+            inventory.warnings.append(f"Workspace names unavailable: {exc}")
+        targets = [replace(_thread_target(r, home, ipc), project_name=project_names.get(r["id"], ""),
+                           workspace_name=workspaces.get(r.get("cwd", ""), "")) for r in records]
         if goals is not None:
             targets = [replace(t, goal_status=goal_status(goals[t.id]) if t.id in goals else "No goal")
                        for t in targets]

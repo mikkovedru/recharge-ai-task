@@ -13,6 +13,7 @@ from .recipient_readiness import recipient_readiness
 from .recipient_readiness import target_health
 from .status_display import status_colors, DARK_COLORS
 from .status_display import draw_target_border
+from .project_context import target_caption, context_detail
 
 
 class ActionFlowBoxChild(Gtk.FlowBoxChild):
@@ -493,10 +494,10 @@ class RecipientPanel(Gtk.Box):
                     self.list.add(row)
                     self.rows[key] = row
                     row.show_all()
-                caption = " · ".join(part for part in (target.project_name, target.title) if part)
+                caption = target_caption(target)
                 row.title.set_markup("<b>" + GLib.markup_escape_text(caption) + "</b>")
-                row.title.set_tooltip_text(caption)
-                row.set_tooltip_text("\n".join(part for part in (caption, target.cwd, target.instance) if part))
+                row.title.set_tooltip_text(caption + "\n" + context_detail(target))
+                row.set_tooltip_text("\n".join(part for part in (caption, context_detail(target), target.cwd, target.instance) if part))
                 prompt, goal = target.signal_actions()
                 row.passive_badge.set_visible(not (prompt or goal))
                 context = row.get_style_context()
@@ -937,8 +938,8 @@ class RecipientPanel(Gtk.Box):
         scope = "all stored targets (including hidden and removed targets with counts)" if all_recipients else "the selected targets only"
         lines = [f"Reset Goal and Message counts for {len(keys)} target(s): {scope}."]
         for key in sorted(keys):
-            target = self.picker.preferences.get(key)
-            name = " · ".join(part for part in (target.project_name, target.title, target.instance) if part) if target else key
+            target = self.picker.selected.get(key) or self.picker.targets.get(key) or self.picker.preferences.get(key)
+            name = " · ".join(part for part in (target_caption(target), target.instance) if part) if target else key
             lines.append(name + (f" (ID: {target.id})" if target else ""))
             for action, label in (("goal", "Goal"), ("prompt", "Message")):
                 old = usage.get((key, action), Usage())
