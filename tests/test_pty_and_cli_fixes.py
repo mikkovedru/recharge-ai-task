@@ -158,3 +158,14 @@ def test_send_thread_reports_actual_provider_name():
     target = Target("thread", "id-1", "Title", provider="antigravity")
     with pytest.raises(ValueError, match="Antigravity"):
         target_delivery._send_thread(target, "Continue")
+
+
+@pytest.mark.parametrize("subcommand", ["run", "watch", "quota", "targets", "configure"])
+def test_subcommand_help_does_not_create_config_dir(monkeypatch, subcommand):
+    def forbidden():
+        raise PermissionError("read-only config dir")
+    monkeypatch.setattr(cli, "config_path", forbidden)
+    monkeypatch.setattr(cli, "_load_user_config", forbidden)
+    with pytest.raises(SystemExit) as exc:
+        cli.main([subcommand, "--help"])
+    assert exc.value.code == 0

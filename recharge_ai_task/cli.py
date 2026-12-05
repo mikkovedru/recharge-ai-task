@@ -136,8 +136,16 @@ def _cmd_configure(argv: list[str]) -> int:
     return 0
 
 
+def _requests_help(argv: list[str]) -> bool:
+    for arg in argv:
+        if arg == "--":
+            return False
+        if arg in {"-h", "--help"}:
+            return True
+    return False
+
+
 def _cmd_watch(argv: list[str]) -> int:
-    user = _load_user_config()
     parser = argparse.ArgumentParser(prog=f"{PROG} watch", description=t("help.desktop_mode"))
     parser.add_argument("--desktop", action="store_true", default=True)
     parser.add_argument("--codex", metavar="PATH")
@@ -151,6 +159,7 @@ def _cmd_watch(argv: list[str]) -> int:
     parser.add_argument("--grace", type=int, default=None)
     parser.add_argument("--continue", dest="continue_prompt", default=None)
     ns = parser.parse_args(argv)
+    user = _load_user_config()
 
     recipients = user.targets(None if ns.provider == "all" else ns.provider)
     if ns.goal is not None:
@@ -230,9 +239,9 @@ def _cmd_targets(argv):
 
 
 def _cmd_run(argv: list[str]) -> int:
-    user = _load_user_config()
     parser = _build_run_parser(f"{PROG} run")
     ns = parser.parse_args(argv)
+    user = _load_user_config()
 
     config = WrapperConfig(
         provider=ns.provider or user.provider,
@@ -297,15 +306,15 @@ Use recharge-ai-task --uninstall for Debian package removal (Linux)."""
         return launch(argv[1:], tray=argv[0] == "tray")
 
     if (
-        not config_path().exists()
+        not _requests_help(argv)
         and sys.stdin.isatty()
         and (not argv or argv[0] not in {"configure", "quota", "targets", "help", "-h", "--help"})
+        and not config_path().exists()
     ):
         run_configure()
 
-    user = _load_user_config()
-
     if not argv:
+        user = _load_user_config()
         if user.mode == "desktop":
             return _cmd_watch([])
         return _cmd_run([])
@@ -318,12 +327,14 @@ Use recharge-ai-task --uninstall for Debian package removal (Linux)."""
         parser.add_argument("--codex", metavar="PATH")
         parser.add_argument("--muse", metavar="PATH")
         parser.add_argument("--antigravity", metavar="PATH")
-        parser.add_argument("--provider", choices=PROVIDERS, default=user.provider)
+        parser.add_argument("--provider", choices=PROVIDERS, default=None)
         ns = parser.parse_args(tail)
-        path = (ns.muse or user.muse_path if ns.provider == "muse" else
-                ns.antigravity or user.antigravity_path if ns.provider == "antigravity" else
+        user = _load_user_config()
+        provider = ns.provider or user.provider
+        path = (ns.muse or user.muse_path if provider == "muse" else
+                ns.antigravity or user.antigravity_path if provider == "antigravity" else
                 ns.codex or user.codex_path)
-        return _cmd_quota(path, ns.provider)
+        return _cmd_quota(path, provider)
 
     if head == "configure":
         return _cmd_configure(tail)
