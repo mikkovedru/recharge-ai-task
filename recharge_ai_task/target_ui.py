@@ -931,7 +931,6 @@ class TargetPicker(Gtk.Window):
         self.monitoring_palette = palette
         self.monitoring_css.load_from_data(f"""
             frame.target-watch-frame > border {{ border: none; box-shadow: none; }}
-            frame.target-watch-frame > border {{ border: none; box-shadow: none; }}
             frame.monitoring-card > border {{ border: 2px solid; border-radius: 4px; }}
             frame.monitoring-card.watch-on > border {{ border-color: {BORDER_COLORS['success']}; }}
             frame.monitoring-card.watch-off > border {{ border-color: {BORDER_COLORS['error']}; }}
@@ -1082,7 +1081,7 @@ class TargetPicker(Gtk.Window):
         def show(value):
             self.runtime = value
             self._render_runtime()
-            self._message("Muse Code CLI launched in a terminal." if command == "start-cli" else
+            self._message(f"{PROVIDER_LABELS.get(self.config.provider, self.config.provider)} launched in a terminal." if command == "start-cli" else
                           "Desktop watch is stopping." if value.get("stopping") else "Desktop watch started." if value.get("desktop_watch") else "Desktop watch is off.")
         self._work(control, show)
 

@@ -90,13 +90,15 @@ def _cmd_configure(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog=f"{PROG} configure")
     parser.add_argument("--mode", choices=["cli", "desktop"])
     parser.add_argument("--provider", choices=PROVIDERS)
+    parser.add_argument("--codex", dest="codex_path", metavar="PATH")
     parser.add_argument("--claude", dest="claude_path", metavar="PATH")
     parser.add_argument("--muse", dest="muse_path", metavar="PATH")
     parser.add_argument("--gemini", dest="gemini_path", metavar="PATH")
     parser.add_argument("--antigravity", dest="antigravity_path", metavar="PATH")
     parser.add_argument("--opencode", dest="opencode_path", metavar="PATH")
-    parser.add_argument("--goal", action="store_true")
-    parser.add_argument("--no-goal", action="store_true")
+    goal = parser.add_mutually_exclusive_group()
+    goal.add_argument("--goal", action="store_true")
+    goal.add_argument("--no-goal", action="store_true")
     parser.add_argument("--grace", type=int)
     parser.add_argument("--continue", dest="continue_prompt")
     ns = parser.parse_args(argv)
@@ -104,6 +106,8 @@ def _cmd_configure(argv: list[str]) -> int:
     overrides = {}
     if ns.provider:
         overrides["provider"] = ns.provider
+    if ns.codex_path:
+        overrides["codex_path"] = ns.codex_path
     if ns.claude_path:
         overrides["claude_path"] = ns.claude_path
     if ns.muse_path:

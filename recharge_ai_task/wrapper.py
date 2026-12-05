@@ -243,8 +243,13 @@ def run_wrapper(config: WrapperConfig) -> int:
     try:
         pty = spawn_pty(argv, (rows, cols))
     except FileNotFoundError:
-        _log(f"[recharge-ai-task] {t('cli.not_found')}")
+        _log(f"[recharge-ai-task] Executable not found: {codex}")
         return 1
+
+    restore_resize = lambda: None
+    if sys.platform != "win32" and hasattr(pty, "resize"):
+        from .pty_unix import install_resize_handler
+        restore_resize = install_resize_handler(pty)
 
     if config.provider in ("gemini", "antigravity"):
         from .google_ai import GoogleLimitWatcher
@@ -390,13 +395,16 @@ def run_wrapper(config: WrapperConfig) -> int:
             time.sleep(0.2)
     except KeyboardInterrupt:
         stop.set()
-
-    stop.set()
-    reader_thread.join(timeout=2)
-    stdin_thread.join(timeout=1)
-
-    if observation:
-        observation.close()
+    finally:
+        stop.set()
+        restore_resize()
+        reader_thread.join(timeout=2)
+        stdin_thread.join(timeout=1)
+        if observation:
+            observation.close()
+        close = getattr(pty, "close", None)
+        if close is not None:
+            close()
     try:
         return pty.exitstatus or 0
     except Exception:

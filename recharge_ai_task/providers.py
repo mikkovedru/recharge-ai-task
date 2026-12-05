@@ -8,6 +8,13 @@ from .config import AppConfig, PROVIDERS, TERMINAL_PROVIDERS
 from .targets import Inventory, discover_targets, codex_home, discover_windows
 
 
+def _gemini_data_present():
+    root = Path.home() / ".gemini"
+    # Antigravity also stores its state under ~/.gemini/antigravity*, so the
+    # shared parent directory alone does not mean Gemini CLI is installed.
+    return any((root / marker).exists() for marker in ("settings.json", "oauth_creds.json", "google_accounts.json", "tmp"))
+
+
 def installed_providers(config=None):
     config = config or AppConfig.load()
     from .quota import discover_codex
@@ -18,7 +25,7 @@ def installed_providers(config=None):
     from .google_ai import discover_google_cli
     roots = {"codex": codex_home(), "claude": claude_home(), "muse": muse_home(), "opencode": Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "opencode"}
     discover = {"codex": discover_codex, "claude": discover_claude, "muse": discover_muse, "opencode": discover_opencode}
-    roots.update(gemini=Path.home()/".gemini", antigravity=Path.home()/".gemini/antigravity-cli")
+    roots.update(antigravity=Path.home() / ".gemini/antigravity-cli")
     discover.update(gemini=lambda path: discover_google_cli("gemini", path),
                     antigravity=lambda path: discover_google_cli("antigravity", path))
     result = {}
@@ -27,7 +34,7 @@ def installed_providers(config=None):
             executable = discover[provider](getattr(config, provider + "_path"))
         except Exception:
             executable = None
-        present = bool(executable or roots[provider].is_dir())
+        present = bool(executable or (_gemini_data_present() if provider == "gemini" else roots[provider].is_dir()))
         if not present and provider not in ("muse", *TERMINAL_PROVIDERS):
             try:
                 present = bool(discover_windows(provider))

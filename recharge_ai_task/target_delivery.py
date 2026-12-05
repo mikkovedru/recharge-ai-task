@@ -105,7 +105,7 @@ def _desktop_connection(target):
 
 def _send_thread(target, text, *, manual=False, initial_goal=False):
     if target.provider != "codex":
-        raise ValueError("Claude targets require an explicit desktop window")
+        raise ValueError(f"{target.provider.title()} targets do not support Codex thread delivery")
     with _desktop_connection(target) as desktop:
         owner = _owner_for_delivery(desktop, target)
         from .delivery_status import load_status, log_decision
