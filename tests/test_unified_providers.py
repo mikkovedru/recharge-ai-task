@@ -84,7 +84,17 @@ def test_large_tool_logs_do_not_require_scanning_whole_transcript(tmp_path):
     assert catalog.read_session(path,'claude',target.instance).title=='Latest name'
 
 
-def test_installed_detection_includes_native_apps_and_local_data(tmp_path, monkeypatch):
+@pytest.fixture
+def no_google_installation(tmp_path, monkeypatch):
+    """Keep machine-local Google profiles and launchers out of detection fixtures."""
+    from recharge_ai_task import google_ai
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path / 'home')
+    def missing(*_):
+        raise FileNotFoundError('not installed in fixture')
+    monkeypatch.setattr(google_ai, 'discover_google_cli', missing)
+
+
+def test_installed_detection_includes_native_apps_and_local_data(tmp_path, monkeypatch, no_google_installation):
     monkeypatch.setattr(providers,'codex_home',lambda:tmp_path/'codex')
     monkeypatch.setattr(claude,'claude_home',lambda:tmp_path/'claude')
     monkeypatch.setattr(catalog,'muse_home',lambda:tmp_path/'muse')
@@ -306,7 +316,7 @@ def test_nested_checkpoint_recovers_provider_identity_and_no_duplicate_send(tmp_
     assert events[-1][0].key==target.key and events[-1][1][2]=='uncertain'
 
 
-def test_unavailable_display_does_not_hide_installed_cli_data(tmp_path,monkeypatch):
+def test_unavailable_display_does_not_hide_installed_cli_data(tmp_path,monkeypatch,no_google_installation):
     monkeypatch.setattr(providers,'codex_home',lambda:tmp_path/'codex')
     monkeypatch.setattr(claude,'claude_home',lambda:tmp_path/'claude')
     monkeypatch.setattr(catalog,'muse_home',lambda:tmp_path/'muse')
