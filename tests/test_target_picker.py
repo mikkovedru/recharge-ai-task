@@ -217,9 +217,15 @@ def check():
             assert info.get_image().get_icon_name()[0] == "dialog-information-symbolic"
             assert "F1" not in info.get_tooltip_text() and "Enter" in info.get_tooltip_text()
             info._build()
-            assert len(info.badges) == (2*(len(states)+1) if index == 11 else 0)
+            assert len(info.badges) == (2*(len(states)+1) if index == 11 else 2*len(message_status_rows()))
             if index == 10:
                 assert len(info.expanders) == len(message_status_rows())
+                grid = info.expanders[0].get_parent()
+                assert grid.get_child_at(1,0).get_text() == 'Automatic Message'
+                assert grid.get_child_at(2,0).get_text() == 'Send now Message'
+                info._recolor()
+                assert any(label.get_text() == 'Load & verify' for label,_ in info.badges)
+                assert any(label.get_text() == 'Skip active turn' for label,_ in info.badges)
             renderer = column.get_cells()[0]
             original = window.store[0][index]
             for value in states:
@@ -246,6 +252,7 @@ def check():
                     assert renderer.get_property("text") == message_status_label(value)
                     assert message_status_label(value) in tooltip.text and "Message status" in tooltip.text
                     assert "Automatic Goal" not in tooltip.text and "Send now Goal" not in tooltip.text
+                    assert 'Automatic Message' in tooltip.text and 'Send now Message' in tooltip.text
                 else:
                     assert value in tooltip.text and "Goal statuses" in tooltip.text
             window.store[0][index] = original

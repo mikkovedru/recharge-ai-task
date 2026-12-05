@@ -3,7 +3,7 @@ from html import escape
 from gi.repository import Gdk, GLib, Gtk
 from .status_display import (
     GOAL_STATES, MESSAGE_STATUS_NOTE, continuation_allowed, message_status_rows,
-    status_rows, status_colors, status_tooltip,
+    status_rows, status_colors, message_status_label, message_status_detail, message_delivery_rule,
 )
 
 
@@ -14,8 +14,14 @@ def badge_colors(widget):
 
 def status_markup(value, *, goal=False, widget=None):
     if not goal:
-        title, status, detail = status_tooltip(value).split("\n", 2)
-        return f"<b>{escape(title)} · {escape(status)}</b>\n{escape(detail)}"
+        lines = [f"<b>Message status · {escape(message_status_label(value))}</b>",
+                 escape(message_status_detail(value))]
+        colors = status_colors(widget) if widget is not None else {"success": "#137333", "error": "#b3261e", "warning": "#8a4b00"}
+        for label, manual in (("Automatic Message", False), ("Send now Message", True)):
+            text, level = message_delivery_rule(value, manual=manual)
+            lines.append(f'{label}: <span foreground="{colors[level]}">{escape(text)}</span>')
+        lines.append(escape(MESSAGE_STATUS_NOTE))
+        return "\n".join(lines)
     if value == "Usage limited":
         value = "Stopped by quota"
     colors = badge_colors(widget) if widget is not None else ("#137333","#b3261e")
@@ -25,7 +31,7 @@ def status_markup(value, *, goal=False, widget=None):
         allowed = continuation_allowed(value,goal=goal,manual=manual)
         text = "✓ Continue" if allowed else "✕ Skip / unavailable"
         lines.append(f'{label}: <span foreground="{colors[0 if allowed else 1]}">{text}</span>')
-    lines.append("Message-only ignores task/Goal gates; a live desktop connection is still required. Open ⓘ for the full list.")
+    lines.append("Automatic messages also check live task and Goal state. Open ⓘ for the full list.")
     return "\n".join(lines)
 
 
@@ -170,8 +176,13 @@ class StatusInfoButton(Gtk.Button):
     def _recolor(self,*_):
         colors = badge_colors(self)
         for label,allowed in self.badges:
-            text = "✓ Continue" if allowed else "✕ Skip"
-            label.set_markup(f'<span foreground="{colors[0 if allowed else 1]}">{text}</span>')
+            if isinstance(allowed, tuple):
+                text, level = allowed
+                color = status_colors(self)[level]
+            else:
+                text = "✓ Continue" if allowed else "✕ Skip"
+                color = colors[0 if allowed else 1]
+            label.set_markup(f'<span foreground="{color}">{escape(text)}</span>')
     def _build(self):
         self.popover = Gtk.Popover.new(self)
         self.popover.set_position(Gtk.PositionType.BOTTOM)
@@ -191,13 +202,14 @@ class StatusInfoButton(Gtk.Button):
         scroll.set_min_content_height(160)
         scroll.set_max_content_height(380)
         grid = Gtk.Grid(column_spacing=12,row_spacing=10)
-        if self.goal:
-            for column,text in enumerate(("Status","Automatic Goal","Send now Goal")):
-                label=Gtk.Label(xalign=0)
-                label.set_markup("<b>"+text+"</b>")
-                grid.attach(label,column,0,1,1)
+        action = "Goal" if self.goal else "Message"
+        for column,text in enumerate(("Status",f"Automatic {action}",f"Send now {action}")):
+            label=Gtk.Label(xalign=0)
+            label.set_markup("<b>"+text+"</b>")
+            grid.attach(label,column,0,1,1)
         rows = ([(value, detail, (automatic, manual)) for value, automatic, manual, detail in status_rows(goal=True)]
-                if self.goal else [(value, detail, ()) for value, detail in message_status_rows()])
+                if self.goal else [(value, detail, (message_delivery_rule(value), message_delivery_rule(value, manual=True)))
+                                   for value, detail in message_status_rows()])
         for index,(value,detail,eligibility) in enumerate(rows,1):
             expander=Gtk.Expander(label="<b>"+escape(value)+"</b>")
             expander.set_use_markup(True)

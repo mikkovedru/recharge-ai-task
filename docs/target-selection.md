@@ -156,25 +156,25 @@ These limits apply to the selected desktop targets. The separate interactive PTY
 
 ## Does status affect sending?
 
-Checking an action saves a choice. **Send now** attempts it immediately; **Desktop watch** waits for quota recovery and its grace period (or a selected quota-stopped Goal at startup). A checked box is not a promise of delivery.
+Checking an action saves a choice. **Send now** attempts it immediately for existing chats; **Desktop watch** waits for quota recovery and its grace period (or a selected quota-stopped Goal at startup). Queued new chats start only with monitoring enabled and verified quota; Send now cannot bypass that gate. A checked box is not a promise of delivery.
 
 | Selected action | Behavior |
 | --- | --- |
-| Send message only | Attempts the effective message regardless of cached task/goal status, subject to its allowance. Codex may reject a busy chat or unavailable quota/routing. Window targets also require verified focus. |
+| Send message only | Codex first verifies live task and Goal state, loading the exact chat if necessary. Automatic messages skip active/waiting turns and paused, blocked, budget-limited or completed Goals. Send now can steer a known active turn and override those automatic exclusions. Unreadable state blocks both modes. Message allowances and routing checks still apply; window targets require verified focus. |
 | Resume goal only | Requires a fixed chat ID and live Goal/task verification. Automatic recovery skips paused, blocked, budget-limited and completed goals and running/waiting tasks. Manual sending may resume a paused goal, including during an active task. A Goal already active needs no activation and consumes no Goal allowance. |
-| Both | Attempts Goal first, then attempts the message after Goal handling finishes, including when Goal is skipped, fails or is unconfirmed. A known active turn receives the message through steering. Goal/task status verification failures do not gate the message; routing and the message allowance still apply. The result retains any Goal failure even when the message succeeds, and completed messages are not replayed during a Goal retry. |
+| Both | Attempts Goal first, then independently verifies whether the message can be sent. A Goal activation failure or exhausted Goal allowance does not consume the Message allowance, but live completion, protected state and verification failures can still withhold the message. Send now can steer a known active turn. The result retains any Goal failure even when the message succeeds, and completed messages are not replayed during a Goal retry. |
 
 When neither action is selected, nothing is sent. Status changes can invalidate a preview before delivery; the result log reports accepted, skipped and failed actions. The sender never removes a Goal's budget, changes its objective or sends an empty user message to imitate native Goal continuation.
 
 
-Task **Error** does not suppress chosen messages or resumable Goal actions. Explicit Goal error states are also eligible for native activation, including startup recovery once quota is available. Identity, budget and activation verification still apply; intentional pauses and completed goals keep their usual handling.
+Task **Error** alone does not suppress chosen messages or resumable Goal actions. Explicit Goal error states are also eligible for native activation, including startup recovery once quota is available. Identity, budget and live status verification still apply; intentional pauses and completed goals keep their usual handling.
 
 Unrecognized nonempty task and Goal statuses are allowed by default. Only known exclusions (such as intentional pauses during automatic recovery, blocked or completed goals) suppress their actions. Missing/unreadable state is a verification failure, and chat identity, send limits and native acknowledgement still apply.
 
 
 ## Status help and keyboard controls
 
-Hover over ⓘ beside **Message status**, or focus its button and press Enter or Space, to read what each activity state means for sending. **Goal status** has separate help showing **Automatic Goal** and **Send now Goal** eligibility. Automatic Goal recovery also checks for an active turn. Both delivery actions verify the destination and the applicable allowance.
+Hover over ⓘ beside **Message status**, or focus its button and press Enter or Space, for separate **Automatic Message** and **Send now Message** columns. Active turns show an automatic skip; unloaded or unreadable states require loading and verification. These columns describe the activity state, while live Goal state, routing, quota and allowances can still prevent delivery. **Goal status** has separate help showing **Automatic Goal** and **Send now Goal** eligibility. Automatic Goal recovery also checks for an active turn. See [verified chat state before delivery](../doc/investigations/2026-12-04_verified-chat-state-before-delivery.md) for loading, completion protection and decision logging.
 
 The list uses text and symbols alongside color and adapts to light/dark themes. Use Up/Down or PageUp/PageDown to scroll; Enter on Close or Escape dismisses it. Target lists and their selected overrides have visible grouping borders.
 

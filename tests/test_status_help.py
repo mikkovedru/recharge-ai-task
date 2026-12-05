@@ -7,6 +7,23 @@ import pytest
 from recharge_ai_task.status_display import continuation_allowed,status_rows,COLORS,DARK_COLORS
 
 
+@pytest.mark.parametrize('status', ['Active', 'Running', 'Waiting for approval', 'Waiting for input',
+                                   'Waiting for approval / Waiting for input', 'Turn in progress'])
+def test_message_help_distinguishes_automatic_active_skip_from_manual_verification(status):
+    from recharge_ai_task.status_display import message_delivery_rule
+    assert message_delivery_rule(status) == ('Skip active turn', 'error')
+    assert message_delivery_rule(status, manual=True) == ('Verify & send', 'success')
+
+
+@pytest.mark.parametrize('status', ['Not loaded', 'Chat not loaded', 'Unavailable', 'Status unavailable',
+                                   'Other / new statuses', 'futureStatus', 'Desktop unavailable'])
+def test_message_help_never_promises_delivery_for_unverified_states(status):
+    from recharge_ai_task.status_display import message_delivery_rule
+    for manual in (False, True):
+        text, level = message_delivery_rule(status, manual=manual)
+        assert level in {'warning', 'error'} and text != 'Verify & send'
+
+
 @pytest.mark.parametrize('goal',[False,True])
 def test_unknown_and_error_statuses_are_allowed_in_the_info_list(goal):
     assert continuation_allowed('futureStatus',goal=goal)
@@ -106,6 +123,23 @@ pump()
 button._scroll_keys(button,SimpleNamespace(keyval=Gdk.KEY_Page_Down))
 assert button.rules_scroll.get_vadjustment().get_value()>0
 button.close_button.clicked();pump()
+message=w.status_info[10]
+root_x,root_y=message.translate_coordinates(w,0,0)
+event=SimpleNamespace(x_root=wx+root_x+3,y_root=wy+root_y+3)
+message._header_motion(message,event);pump()
+assert message.popover.get_visible()
+grid=message.expanders[0].get_parent()
+assert grid.get_child_at(1,0).get_text()=='Automatic Message'
+assert grid.get_child_at(2,0).get_text()=='Send now Message'
+assert any(label.get_text()=='Load & verify' for label,_ in message.badges)
+assert any(label.get_text()=='Skip active turn' for label,_ in message.badges)
+message.open();pump()
+assert w.get_focus() is message.close_button
+w.resize(1120,820);pump()
+message.open();pump()
+assert message.popover.get_allocated_width()<=w.get_allocated_width()
+assert w.get_focus() is message.close_button
+message.close_button.clicked();pump()
 d=SettingsDialog(w)
 assert d.get_default_widget() is d.get_widget_for_response(Gtk.ResponseType.OK)
 cancel=d.get_widget_for_response(Gtk.ResponseType.CANCEL)

@@ -154,16 +154,16 @@ def send_schedule_summary(runtime, now, grace_seconds=0):
 
 
 TASK_STATES = {
-    "Active": ("success", "Codex is processing a turn. A selected message is added to that turn when it is still active at delivery."),
-    "Running": ("success", "Codex is processing a turn. A selected message is added to that turn when it is still active at delivery."),
-    "Waiting for approval": ("warning", "The current turn needs approval. Recharge can send text to the active turn. Review the approval in Codex."),
-    "Waiting for input": ("warning", "The current turn needs your reply. Recharge can send text to the active turn. Answer any structured prompt in Codex."),
+    "Active": ("success", "Codex is processing a turn. Automatic messages skip active turns. Send now can add text after live verification."),
+    "Running": ("success", "Codex is processing a turn. Automatic messages skip active turns. Send now can add text after live verification."),
+    "Waiting for approval": ("warning", "The current turn needs approval. Automatic messages skip active turns. Review the approval in Codex; Send now can add text after live verification."),
+    "Waiting for input": ("warning", "The current turn needs your reply. Automatic messages skip active turns. Answer any structured prompt in Codex; Send now can add text after live verification."),
     "Idle": ("normal", "No turn is running. A selected message can start a new turn in the chat."),
     "Error": ("error", "The provider reported a turn error, which can follow quota exhaustion. Recharge still attempts a selected message."),
-    "Not loaded": ("warning", "The saved chat is not loaded in the queried backend. This does not confirm whether the desktop is running; delivery also requires its live router. Open the selected chat and refresh."),
+    "Not loaded": ("warning", "The saved chat is not loaded in the queried backend. Recharge first opens the exact chat and reads its live task and Goal state. If verification fails, no signal is sent."),
     "Desktop unavailable": ("error", "Codex desktop cannot be reached for this profile. Neither Goal nor Message can be delivered. Open the selected chat to launch the registered desktop app, wait for it to load, then refresh and retry."),
     "Saved": ("normal", "This provider exposes a saved local session. Recharge checks the session and project before sending."),
-    "Unavailable": ("warning", "The current turn state could not be read. Recharge can still attempt a message through a verified destination."),
+    "Unavailable": ("warning", "The current turn state could not be read. Recharge loads and verifies Codex chat state before deciding; unreadable state blocks delivery."),
 }
 MESSAGE_LABELS = {
     "Active": "Turn in progress", "Running": "Turn in progress",
@@ -171,10 +171,11 @@ MESSAGE_LABELS = {
     "Idle": "No active turn", "Error": "Turn error", "Not loaded": "Chat not loaded",
     "Saved": "Saved session", "Unavailable": "Status unavailable",
 }
-UNKNOWN_MESSAGE_STATUS = "The provider reported a status this version does not recognize. Recharge checks the current destination when sending."
+UNKNOWN_MESSAGE_STATUS = "The provider reported a status this version does not recognize. Recharge verifies live state before deciding; unreadable state blocks delivery."
 MESSAGE_STATUS_NOTE = (
-    "Message status describes chat activity. Send message and Send now use the same destination checks and allowance. "
-    "Automatic sends also wait for quota recovery."
+    "These columns describe the displayed activity state, not permission to send. Codex delivery verifies live task and Goal state first. "
+    "Automatic messages also skip paused, complete, blocked or budget-limited Goals and wait for quota recovery. "
+    "Both modes check the destination and allowance. Queued new chats require monitoring and verified quota, including for Send now."
 )
 
 
@@ -190,6 +191,21 @@ def message_status_detail(value):
 def message_status_rows():
     rows = {message_status_label(value): detail for value, (_level, detail) in TASK_STATES.items()}
     return [*rows.items(), ("Other / new statuses", UNKNOWN_MESSAGE_STATUS)]
+
+
+def message_delivery_rule(value, *, manual=False):
+    """Explain one activity column without bypassing live Goal verification."""
+    if value == "Desktop unavailable":
+        return "Needs desktop", "error"
+    if value in {"Not loaded", "Chat not loaded", "Unavailable", "Status unavailable", "Other / new statuses"}:
+        return "Load & verify", "warning"
+    parts = value.split(" / ")
+    if not manual and any(part in {"Active", "Running", "Waiting for approval", "Waiting for input",
+                                   "Turn in progress", "Approval needed", "Reply needed"} for part in parts):
+        return "Skip active turn", "error"
+    if any(part not in {*TASK_STATES, *MESSAGE_LABELS.values()} for part in parts):
+        return "Verify status", "warning"
+    return "Verify & send", "success"
 
 
 GOAL_STATES = {
@@ -217,7 +233,10 @@ def status_level(value, *, goal=False):
 
 def status_tooltip(value, *, goal=False):
     if not goal:
-        return f"Message status\n{message_status_label(value)}\n{message_status_detail(value)}\n{MESSAGE_STATUS_NOTE}"
+        automatic = message_delivery_rule(value)[0]
+        manual = message_delivery_rule(value, manual=True)[0]
+        return (f"Message status\n{message_status_label(value)}\n{message_status_detail(value)}\n"
+                f"Automatic Message: {automatic}\nSend now Message: {manual}\n{MESSAGE_STATUS_NOTE}")
     if goal and value == "Usage limited":
         value = "Stopped by quota"
     states = GOAL_STATES if goal else TASK_STATES
