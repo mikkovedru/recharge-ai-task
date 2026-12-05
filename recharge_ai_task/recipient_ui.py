@@ -633,6 +633,7 @@ class RecipientPanel(Gtk.Box):
 
     def _readiness(self, row):
         colors = status_colors(self)
+        goal_status = self.picker.selected[row.key].goal_status
         def caption(action):
             name = "Message" if action.action == "prompt" else "Goal"
             reason = action.reason
@@ -653,7 +654,10 @@ class RecipientPanel(Gtk.Box):
                     continue
                 text = GLib.markup_escape_text(action.warning or caption(action))
                 if action.state in {"blocked", "uncertain", "passive"}:
-                    color = colors["error" if action.state == "blocked" else "warning"]
+                    goal_issue = action.action == "goal" and action.issue in {"goal_status", "task_status"}
+                    failed_goal = goal_issue and (action.state == "uncertain" or
+                        action.issue == "goal_status" and goal_status not in {"Active", "Paused"})
+                    color = colors["error" if action.state == "blocked" or failed_goal else "warning"]
                     text = f"<span foreground='{color}'>⚠ {text}</span>"
                 parts.append(text)
             return " · ".join(parts)

@@ -3,7 +3,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .delivery_policy import Usage, effective_limit
-from .status_display import continuation_allowed
+from .status_display import GOAL_STATES, TASK_STATES, continuation_allowed
+from .recovery_rules import GOAL_PROTECTED
 
 
 @dataclass(frozen=True)
@@ -29,23 +30,39 @@ class RecipientReadiness:
 
 
 def target_health(target, readiness):
-    """A running Goal is healthy even though it needs no activation now."""
-    if not readiness.actions:
-        return False
-    for action in readiness.actions:
-        if action.warning:
-            return False
-        if action.ready:
-            continue
-        running = (target.goal_status == "Active" and target.task_status in {"Running", "Idle", "Waiting for input"}
-                   and action.issue in {"goal_status", "task_status"})
-        if not running:
-            return False
-    return True
+    """One eligible action keeps the target healthy; each action retains its issue."""
+    running_goal = target.goal_status == "Active" and target.task_status in {"Running", "Idle", "Waiting for input"}
+    return any(not action.warning and (action.ready or
+               running_goal and action.action == "goal" and action.issue in {"goal_status", "task_status"})
+               for action in readiness.actions)
+
+
+def _message_readiness(target, *, manual):
+    """Preview the Codex sender's gates without treating cached state as verified."""
+    ready = "Ready to send message"
+    if target.kind == "thread" and target.provider == "codex":
+        ready = "Ready to verify live state and send message"
+        task, goal = target.task_status, target.goal_status
+        task_parts = task.split(" / ") if isinstance(task, str) else []
+        unreadable = {"Not loaded", "Unavailable", "Desktop unavailable", "Saved"}
+        if not task_parts or any(part not in {*TASK_STATES, "systemError"} or part in unreadable
+                                 for part in task_parts):
+            return ActionReadiness("prompt", "uncertain",
+                "Message status is not loaded or recognized; load and verify live task and Goal state before deciding", "task_status")
+        if goal not in {*GOAL_STATES, "Usage limited", "systemError"} or goal == "Unavailable":
+            return ActionReadiness("prompt", "uncertain",
+                "Goal status is unavailable or unrecognized; load and verify live task and Goal state before deciding", "goal_status")
+        if not manual and goal in {*GOAL_PROTECTED, "Complete", "Blocked", "Budget limited", "Paused"}:
+            return ActionReadiness("prompt", "passive",
+                f"Goal {goal.lower()} — automatic Message skipped; Send now may send after live verification", "goal_status")
+        if not manual and not continuation_allowed(task):
+            return ActionReadiness("prompt", "passive",
+                f"Task {task.lower()} — automatic Message skipped; Send now may steer after live verification", "task_status")
+    return ActionReadiness("prompt", "ready", ready)
 
 
 def recipient_readiness(target, config, usage, message, *, manual=False, ledger_error=""):
-    """Preview each action independently; Goal handling never gates a message."""
+    """Preview action allowances independently while respecting sender state gates."""
     prompt, goal = target.signal_actions()
     if target.new_chat is not None:
         from .queued_chats import snapshot
@@ -142,5 +159,5 @@ def recipient_readiness(target, config, usage, message, *, manual=False, ledger_
         else:
             values["goal"] = ActionReadiness("goal", "ready", "Ready to verify/resume Goal")
     if prompt and "prompt" not in values:
-        values["prompt"] = ActionReadiness("prompt", "ready", "Ready to send message")
+        values["prompt"] = _message_readiness(target, manual=manual)
     return result([values[action] for action in actions])

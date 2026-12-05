@@ -23,9 +23,12 @@ def preview(target=T, config=None, usage=None, message='Continue', **kwargs):
     ({'goal_status':'Active','task_status':'Running'},True),
     ({'goal_status':'Active','task_status':'Idle'},True),
     ({'goal_status':'Paused'},False),
-    ({'goal_limit':0},False),
+    ({'goal_limit':0},True),
+    ({'send_prompt':False,'goal_limit':0},False),
+    ({'send_prompt':False,'goal_status':'Paused'},False),
     ({'endpoint':''},False),
     ({'goal_status':'Unavailable'},False),
+    ({'send_prompt':False,'goal_status':'Unavailable'},False),
 ])
 def test_target_health_distinguishes_running_from_blocked(changes,healthy):
     target=replace(T,**changes)
@@ -33,18 +36,24 @@ def test_target_health_distinguishes_running_from_blocked(changes,healthy):
     assert target_health(target,readiness)==healthy
 
 
-@pytest.mark.parametrize('status', ['Paused', 'Blocked', 'Budget limited', 'Complete', 'No goal'])
-def test_skipped_goal_keeps_independent_message_eligible(status):
+@pytest.mark.parametrize('status', ['Paused', 'Blocked', 'Budget limited', 'Complete'])
+def test_protected_goal_skips_automatic_message_but_allows_explicit_manual_message(status):
     actions = preview(replace(T, goal_status=status))
     assert actions['goal'].state == 'passive'
-    assert actions['prompt'].ready
+    assert actions['prompt'].state == 'passive' and actions['prompt'].issue == 'goal_status'
+    assert preview(replace(T, send_goal=False, goal_status=status), manual=True)['prompt'].ready
+
+
+def test_chat_without_goal_can_receive_a_message():
+    actions = preview(replace(T, goal_status='No goal'))
+    assert actions['goal'].state == 'passive' and actions['prompt'].ready
 
 
 @pytest.mark.parametrize('task', ['Running', 'Waiting for input', 'Waiting for approval', 'Waiting for approval / Waiting for input'])
 def test_running_goal_is_automatic_only_gate(task):
     target = replace(T, task_status=task)
     automatic, manual = preview(target), preview(target, manual=True)
-    assert automatic['goal'].state == 'passive' and automatic['prompt'].ready
+    assert automatic['goal'].state == automatic['prompt'].state == 'passive'
     assert manual['goal'].ready and manual['prompt'].ready
 
 
@@ -55,16 +64,44 @@ def test_paused_goal_can_resume_manually():
 
 
 @pytest.mark.parametrize('field', ['task_status', 'goal_status'])
-def test_unreadable_goal_status_does_not_withhold_message(field):
-    actions = preview(replace(T, **{field: 'Unavailable'}))
-    assert actions['goal'].state == 'uncertain' and actions['goal'].issue == field
-    assert actions['prompt'].ready
-    assert preview(replace(T, send_goal=False, **{field: 'Unavailable'}))['prompt'].ready
+@pytest.mark.parametrize('manual', [False, True])
+def test_unreadable_status_requires_verification_for_both_actions(field, manual):
+    actions = preview(replace(T, **{field: 'Unavailable'}), manual=manual)
+    assert all(action.state == 'uncertain' and action.issue == field for action in actions.values())
+    assert preview(replace(T, send_goal=False, **{field: 'Unavailable'}), manual=manual)['prompt'].state == 'uncertain'
 
 
-@pytest.mark.parametrize('status', ['Error', 'systemError', 'Future status'])
-def test_errors_and_new_statuses_still_allow_recovery(status):
+@pytest.mark.parametrize('status', ['Error', 'systemError'])
+def test_error_statuses_still_allow_recovery(status):
     assert all(a.ready for a in preview(replace(T, task_status=status, goal_status=status)).values())
+
+
+@pytest.mark.parametrize('manual', [False, True])
+@pytest.mark.parametrize('field,value', [('task_status','Not loaded'), ('task_status','notLoaded'),
+                                      ('task_status','Future status'), ('task_status','unknown'),
+                                      ('task_status',''), ('goal_status','Future status'), ('goal_status','')])
+def test_unloaded_or_unrecognized_cached_status_requires_live_message_verification(field, value, manual):
+    target = replace(T, send_goal=False, **{field: value})
+    action = preview(target, manual=manual)['prompt']
+    assert action.state == 'uncertain' and action.issue == field
+    assert not target_health(target, recipient_readiness(target, AppConfig(), {}, 'Continue', manual=manual))
+
+
+def test_new_nonempty_goal_status_can_be_recovered_but_message_needs_live_verification():
+    actions = preview(replace(T, goal_status='Future status'))
+    assert actions['goal'].ready and actions['prompt'].state == 'uncertain'
+
+
+@pytest.mark.parametrize('manual', [False, True])
+@pytest.mark.parametrize('provider,kind', [('codex','window'), ('claude','window'),
+                                         ('claude','session'), ('muse','session'), ('gemini','session'),
+                                         ('antigravity','session'), ('opencode','session')])
+def test_session_and_window_messages_keep_provider_specific_readiness(tmp_path, provider, kind, manual):
+    transcript = tmp_path / 'chat.json'
+    transcript.write_text('{}')
+    target = replace(T, provider=provider, kind=kind, endpoint=str(transcript), cwd=str(tmp_path), pid=10,
+                     send_goal=False, task_status='Saved', goal_status='Unavailable')
+    assert preview(target, manual=manual)['prompt'].ready
 
 
 def test_goal_limit_does_not_withhold_message():

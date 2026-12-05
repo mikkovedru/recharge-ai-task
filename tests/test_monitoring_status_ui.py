@@ -198,7 +198,9 @@ try:
         surface.write_to_png('/tmp/2026-11-06_monitoring-'+('dark' if dark else 'light')+'.png')
     dialog=settings_ui.SettingsDialog(w);pump(w)
     try:
-        assert len(dialog.notes.get_children())==6
+        notes=[row.get_children()[1].get_text() for row in dialog.notes.get_children()]
+        assert any('Automatic Codex router launch' in note for note in notes)
+        assert any('Adding targets never turns monitoring on' in note for note in notes)
         assert all(row.get_children()[0].get_text()=='•' for row in dialog.notes.get_children())
         assert not dialog.autostart.get_active()
         assert dialog.startup_info.get_text()=='(This tray started at login: Yes)'
@@ -351,5 +353,25 @@ try:
     dialog.save_settings();dialog.destroy();pump(w)
     assert AppConfig.load().launch_codex_desktop
     w.resize(1000,820);pump(w)
+finally:w.destroy()
+''')
+
+
+def test_goal_limit_has_red_details_and_ready_message_keeps_green_row():
+    run_gui(r'''
+mixed=replace(b,send_goal=True,goal_limit=0)
+config=AppConfig.load();config.desktop_targets=[a.to_dict(),mixed.to_dict()];config.save()
+target_ui.discover_targets=lambda:Inventory([a,mixed])
+runtime.update(desktop_watch=True,watch_settings=tray_control.watch_settings(config))
+w=make();p=w.recipient_panel
+try:
+    row=p.rows[b.key]
+    assert row.health_level=='success'
+    assert {action.action: action.ready for action in row.automatic.actions}=={'goal':False,'prompt':True}
+    red=status_colors(p)['error']
+    assert f"foreground='{red}'>⚠ Goal limit reached" in row.plan.get_label()
+    assert 'Message ready' in row.explanation.get_text()
+    p.select_recipient(b.key);p.prompt_limit.off.clicked();pump(w)
+    assert row.health_level=='error'
 finally:w.destroy()
 ''')

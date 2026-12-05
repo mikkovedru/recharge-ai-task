@@ -294,4 +294,6 @@ def test_live_unloaded_chat_is_distinct_from_unreachable_desktop(monkeypatch, tm
     target, = targets.discover_targets().targets
     assert target.desktop_available is True and not target.routing_error
     assert target.task_status == "Not loaded"
-    assert recipient_readiness(target, AppConfig(), {}, "Continue").ready
+    action, = recipient_readiness(target, AppConfig(), {}, "Continue").actions
+    assert action.state == "uncertain" and action.issue == "task_status"
+    assert "load and verify" in action.reason
