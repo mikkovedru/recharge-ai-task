@@ -23,7 +23,7 @@ a=Target('thread','private-chat-id-a','Same title',instance='one',task_status='I
 b=replace(a,id='private-chat-id-b',instance='two')
 target_ui.discover_targets=lambda:Inventory([a,b])
 sent=[]
-target_delivery._send_thread=lambda t,text:sent.append((t.key,text))
+target_delivery._send_thread=lambda t,text,**kwargs:sent.append((t.key,text))
 AppConfig(desktop_targets=[a.to_dict(),b.to_dict()],continue_prompt='Default message').save()
 def pump(w):
     until=time.monotonic()+.3
@@ -61,7 +61,7 @@ for row in p.rows.values():
     for label in (row.title,row.provider,row.plan,row.allowance):
         assert not label.get_selectable()
         assert 'private-chat-id' not in label.get_text()
-    assert row.preview.get_selectable()  # Expanded messages can be copied.
+    assert not row.preview.get_selectable()
     assert 'private-chat-id' not in row.get_tooltip_text()
 # Duplicate titles are selected by stable profile/chat identity, even after sort.
 w.table_layout.sort('id', True)

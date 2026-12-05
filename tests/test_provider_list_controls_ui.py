@@ -99,3 +99,28 @@ try:
     assert len(w.selected)==2
 finally:w.destroy()
 ''')
+
+
+def test_click_expanded_message_selects_the_row():
+    run_gui(r'''
+b=replace(b,custom_prompt='Preview first line\n'+'Another line ' * 75)
+config=AppConfig.load();config.desktop_targets=[a.to_dict(),b.to_dict()];config.save()
+target_ui.discover_targets=lambda:Inventory([a,b])
+w=make();p=w.recipient_panel
+try:
+    p.select_recipient(b.key)
+    row=p.rows[b.key]
+    click(row.preview_toggle,w)
+    assert row.preview.get_visible() and not row.preview.get_selectable()
+    p.select_recipient(a.key);pump(w)
+    x,y=pos(row.preview,w)
+    xid=str(w.get_window().get_xid())
+    subprocess.run(['xdotool','mousemove','--window',xid,str(x+14),str(y+5),'click','1'],check=True)
+    pump(w)
+    assert p.selected_key==b.key and p.list.get_selected_rows()==[row]
+    assert not row.preview.get_selection_bounds()[0]
+    p.select_recipient(a.key);pump(w)
+    click(row.preview_toggle,w)
+    assert not row.expanded and p.selected_key==a.key
+finally:w.destroy()
+''')

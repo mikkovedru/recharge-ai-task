@@ -34,6 +34,8 @@ The lower target editor also previews a focused main-list chat outside Targets &
 
 Fixed limits use the same GTK number editor for global and per-target Goal and Message allowances. The first activation of a numeric button selects and saves its displayed limit. Activating that selected button again opens the editor, so choosing a known limit does not require opening and dismissing a popover. Typed numbers and plus or minus changes remain drafts while the popover is open. Enter or clicking outside commits the fixed limit. Escape closes the popover and restores the original value and mode. Dashboard refreshes preserve the draft while those saved settings match. Changing the target or receiving a different saved setting discards the old draft before loading the new state.
 
+Expanded message previews are nonselectable labels, just like titles and allowance summaries. Pointer events reach the containing target row, while its buttons retain their own actions. The lower message editor remains the place to copy or edit text. This prevents a message preview from intercepting the click intended to select its target.
+
 Compatibility names such as `recipient_keys`, `pending_recipients`, `selected_recipients` and `recipient_policies` remain in saved settings and tray IPC, alongside existing Python interfaces, so older profiles and running tray versions remain readable. Visible captions, accessibility names, messages and maintained documentation call them targets. Quota adapters and JSON snapshots continue to store `used_percent`, while display values are clamped percentages left: yellow at 15% or less and red at zero. Last-active timestamps display a comma between date and time and continue sorting numerically.
 
 ## Required visual review gate

@@ -457,7 +457,6 @@ class RecipientPanel(Gtk.Box):
                     row.preview_toggle.connect("clicked", self._toggle_preview, row)
                     row.allowance_box.pack_end(row.preview_toggle, False, False, 0)
                     row.allowance_box.connect("size-allocate", self._queue_preview, row)
-                    row.preview.set_selectable(True)
                     row.preview.set_max_width_chars(-1)
                     row.preview.set_width_chars(1)
                     row.preview.set_no_show_all(True)
