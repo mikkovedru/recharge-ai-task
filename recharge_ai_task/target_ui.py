@@ -1284,6 +1284,7 @@ class TargetPicker(Gtk.Window):
         if providers != self.active_providers:
             self.active_providers = providers
             self.refresh_quota()
+        live = {t.key: t.with_preferences(self.preferences.get(t.key)) for t in inventory.targets}
         # A created task keeps its accounting identity even after removal from
         # the recipient panel and later re-selection from the main chat list.
         for key, saved in list(self.preferences.items()):
@@ -1298,7 +1299,6 @@ class TargetPicker(Gtk.Window):
             if discovered or saved.kind == "new_chat" or key in self.selected:
                 live[key] = saved
             self.preferences[key] = saved
-        live = {t.key: t.with_preferences(self.preferences.get(t.key)) for t in inventory.targets}
         for key, saved in list(self.selected.items()):
             if saved.new_chat is not None:
                 saved = live.get(key, self.preferences[key])
@@ -1540,10 +1540,10 @@ class TargetPicker(Gtk.Window):
             if self.closed:
                 return
             self._message(str(error) if error else result.detail, "error" if error else "normal",
+                          provider=self.new_chat_dialog.provider.get_active_id())
             if result and result.target is not None:
                 self.update_recipient(result.target)
                 self.recipient_panel.select_recipient(result.target.key)
-                          provider=self.new_chat_dialog.provider.get_active_id())
             self.refresh()
         self.new_chat_dialog = NewChatDialog(self, targets=list(self.targets.values()), provider=provider,
                                             cwd=cwd, profile=profile, on_created=created)

@@ -45,3 +45,9 @@ The writer-conflict regression was reproduced with isolated Codex 0.172.0 proces
 Related integration design: [Unified providers](2026-11-07_unified-provider-chats.md). Native contracts: [Codex Goal guide](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex), [Codex Python client](https://github.com/openai/codex/blob/main/sdk/python/src/openai_codex/client.py), [Gemini configuration](https://geminicli.com/docs/reference/configuration/), [Antigravity CLI reference](https://antigravity.google/docs/cli/reference).
 
 Live state loading, completion protection and decision logging are documented in [Verified chat state before delivery](../investigations/2026-12-04_verified-chat-state-before-delivery.md).
+
+## Dashboard integrity
+
+Inventory refresh builds the live chat map before reconciling queued targets with discovered chats. Reconciliation replaces the native identity with the retained tracking key, so refreshing or removing and re-adding a created chat keeps one row and its action accounting. Initializing the map afterward both reads an unbound local and discards those aliases.
+
+The 2026-12-05 cleanup found this initialization fix and a callback syntax fix present only as unstaged edits beside unrelated rollback fragments. Both defects were committed in `481081c`; the working tree had hidden them. The standard test suite now parses every application and build-script Python source without importing optional GUI dependencies. Native new-chat tests also reject callback tracebacks, since GTK can print an exception while allowing the process to exit successfully. These checks complement the queued-target refresh and removal/re-addition interaction test.

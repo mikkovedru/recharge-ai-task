@@ -25,6 +25,7 @@ new_chat_ui.queue_chat=launch
 ''' + body], capture_output=True, text=True, timeout=40)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'CRITICAL' not in result.stderr, result.stderr
+    assert 'Traceback' not in result.stderr, result.stderr
 
 
 def test_modes_provider_switches_validation_and_no_monitoring_side_effects():
