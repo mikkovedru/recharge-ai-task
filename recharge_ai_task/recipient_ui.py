@@ -44,7 +44,7 @@ class LimitControl(Gtk.Box):
         self.unlimited.get_accessible().set_name("Unlimited")
         self._size_infinity(self.unlimited)
         self.unlimited.set_tooltip_text("Use an unlimited allowance for this target (Enter / Space)")
-        self.limited.set_tooltip_text("Use a fixed allowance; click to edit its number (Enter / Space)")
+        self.limited.set_tooltip_text("Select the displayed fixed allowance. Activate it again to edit (Enter / Space)")
         self.last_value = None
         self.modes = {}
         if off:
@@ -77,7 +77,7 @@ class LimitControl(Gtk.Box):
     def _mode(self, kind, changed):
         if self.updating:
             return
-        if kind == "limited":
+        if kind == self.mode == "limited":
             self._select(self.mode)
             self.number_before_edit = self.number.get_value_as_int()
             self.number.set_text(str(self.number_before_edit))
@@ -102,13 +102,12 @@ class LimitControl(Gtk.Box):
         if self.number_before_edit is None:
             return
         previous = self.value()
-        was_limited = self.mode == "limited"
         self.number.update()
         self.number_before_edit = None
         self._select("limited")
         self.last_value = self.value()
         self.limited.set_label(str(self.last_value))
-        if not was_limited or self.last_value != previous:
+        if self.last_value != previous:
             changed()
 
     def dismiss_number_editor(self):

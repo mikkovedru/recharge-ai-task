@@ -16,6 +16,7 @@ w=make();p=w.recipient_panel
 try:
     w.set_accept_focus(True)
     w.set_focus_on_map(True)
+    pump(w)
     xid=str(w.get_window().get_xid())
     subprocess.run(['xdotool','windowactivate','--sync',xid],check=True,timeout=5)
     p.select_recipient(a.key);pump(w)
@@ -34,7 +35,11 @@ try:
             settings=config if target_key is None else next(t for t in config.chosen_targets() if t.key==target_key)
             return getattr(settings,field)
 
-        control.limited.clicked();pump(w)
+        shown=int(control.limited.get_label())
+        click(control.limited,w)
+        assert control.limited.get_active() and saved()==shown
+        assert not control.number_popover.get_visible()
+        control.limited.grab_focus();key('space')
         assert w.get_focus() is control.number
         previous=saved()
         key('ctrl+a',*str(number))
