@@ -78,6 +78,7 @@ python -m pip install -e ".[windows,tray,dev]"
 Build on the target OS; PyInstaller does not cross-compile. Windows EXEs include file/product version resources and icons, but are unsigned. Signing and a Windows installer can be added after native validation; unsigned downloads may trigger Windows reputation warnings.
 
 Built executables go in `dist/`; uploadable packages go in `dist/release/`. Packaging uses an explicit input list, excluding unrelated files and previous builds. Build scripts remove only obsolete generated launchers.
+
 ## Verify before publishing
 
 The GUI was tested on Linux Mint 22.3 “Zena” Cinnamon, the [latest stable Linux Mint release](https://linuxmint.com/download.php) as of 2026-11-10. This is the confirmed test environment; Debian and Ubuntu GUI sessions remain separate verification targets.

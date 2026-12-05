@@ -14,12 +14,12 @@ Use **Recharge AI-task** program to automatically reset tasks according to your 
 
 **Recharge AI-task** is a user-friendly program for demanding AI users, made for both GUI mouse-clickers and for CLI automation-wizards.
 
--  Supported AI providers:
-  1. **OpenAI Codex**,
+- Supported AI providers:
+  1. **OpenAI Codex**
   2. **Claude Code**
   3. **Meta (Facebook) Muse Code**
-  4. **Google Gemini CLI**, **Google Antigravity CLI**
-  5. **OpenCode** (a lot of different AI models, Qwen, Deepseek, etc) in wrapped interactive terminals.
+  4. **Google Antigravity** (desktop windows, saved `agy` CLI conversations, quota via `agy usage --json`, and wrapped `agy` terminals)
+  5. **Google Gemini CLI** and **OpenCode** (Qwen, DeepSeek, and other configured models) in wrapped interactive terminals.
 
 - **Linux** (dashboard, a system tray, and CLI terminal commands) and **Windows** (tray, CLI).
 - User-friendly. Power-user-friendly. Polished.
@@ -93,12 +93,12 @@ After updating from an older build, launch `/usr/bin/recharge-ai-task` once. It 
 
 ## Choose targets and start monitoring
 
-1. Open your AI app and sign in. For Codex quota checks, install and sign in to [Codex CLI](https://github.com/openai/codex) with the corresponding account. Claude Code uses its subscription login. Muse Code requires a subscription and a working `muse usage --json` command (integration tested with 1.4.13).
+1. Open your AI app and sign in. For Codex quota checks, install and sign in to [Codex CLI](https://github.com/openai/codex) with the corresponding account. Claude Code uses its subscription login. Muse Code requires a subscription and a working `muse usage --json` command (integration tested with 1.4.13). Google Antigravity uses `agy usage --json` for quota checks (live-tested with `agy 1.5.25`).
 2. Open Recharge AI-task. Select the chats to receive recovery signals and enable **Send message**, **Resume goal** (Codex only), or both in **Targets & actions**. With both enabled, Goal handling finishes first, then the message is attempted even if Goal activation fails or is unconfirmed. Each action uses its own allowance.
 3. Review each target's message, grace period and signal allowances, then start monitoring. Provider filters change visibility; hidden targets retain their plans.
 4. Recharge waits for exhausted quota to become usable, waits the grace period (60 seconds by default), and checks again before sending the selected actions. Monitor progress and failures in the provider status and activity log.
 
-Local Claude Code and Muse Code sessions can be resumed by their exact session ID. An already active session is not taken over. Use a wrapped terminal for an interactive session that should keep running. Muse consumer app/browser chats are not supported targets.
+Local Claude Code, Muse Code, and Antigravity CLI (`agy`) sessions can be resumed by their exact session/conversation ID. An already active session is not taken over. Use a wrapped terminal for an interactive session that should keep running. Claude Desktop and Antigravity Desktop use selected window targets (the currently open chat with a focused composer). Muse consumer app/browser chats are not supported targets.
 
 ## Terminal commands
 
@@ -123,9 +123,13 @@ Settings’ **Default terminal AI** buttons choose the provider used by the tray
 
 `run` wraps a provider CLI in a terminal and sends its continuation after quota recovery. Keep that terminal open. Put provider arguments after `--`, for example `./recharge-ai-task run --provider claude -- --resume SESSION_ID`. `watch` uses the saved desktop targets. Every command has `--help`.
 
-Google: install and sign in to [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) (`gemini`) or [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`), then run the matching `--provider` command above. Set custom executables with `--gemini PATH` / `--antigravity PATH`, `GEMINI_CLI_PATH` / `ANTIGRAVITY_CLI_PATH`, or save their paths and interactive arguments in Settings. Each has a provider tab; OpenCode stays last. Automatic continuation requires an explicit supported reset time in a stopped usage/quota-limit banner. Native retries, model fallback and choice dialogs stay in control, and typing cancels the pending continuation. These are wrapped-terminal integrations: shared dashboard quotas, saved desktop targets, Antigravity app/IDE delivery and Codex Goal actions are unavailable. Use `/stats` in Gemini and `/usage` in Antigravity for their native usage views. See [Google integration design and limits](doc/architecture/2026-11-11_google-terminal-providers.md).
+Google Antigravity: install and sign in to [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`) and/or the Antigravity desktop app. Recharge checks Antigravity model-group quotas via `agy usage --json` (`./recharge-ai-task quota --provider antigravity`, the dashboard Antigravity tab, the tray, and Desktop watch), discovers saved `agy` CLI conversations for exact-ID continuation, discovers running Antigravity desktop windows as window targets, and supports wrapped interactive terminals (`./recharge-ai-task run --provider antigravity`). Set a custom `agy` path with `--antigravity PATH`, `ANTIGRAVITY_CLI_PATH`, or Settings. Direct per-chat IPC into the Antigravity desktop app and Codex Goal actions are unavailable; Antigravity desktop targets deliver to the active focused composer. See the [Antigravity and `agy` verification notes](doc/investigations/2026-12-05_antigravity-and-agy-verification.md).
+
+Google Gemini CLI: install and sign in to [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) (`gemini`), then run `./recharge-ai-task run --provider gemini`. Set a custom executable with `--gemini PATH`, `GEMINI_CLI_PATH`, or Settings. Automatic continuation requires an explicit supported reset time in a stopped usage/quota-limit banner. Native retries, model fallback and choice dialogs stay in control, and typing cancels the pending continuation. Gemini CLI is a wrapped-terminal integration: shared dashboard quotas, saved desktop targets and Codex Goal actions are unavailable. Use `/stats` inside Gemini for its native usage view. See [Google integration design and limits](doc/architecture/2026-11-11_google-terminal-providers.md).
 
 OpenCode: install and sign in to [OpenCode](https://opencode.ai/docs/cli/), then use `./recharge-ai-task run --provider opencode`. Set a custom executable with `--opencode PATH` or `OPENCODE_CLI_PATH`, or save it with `configure --provider opencode --opencode PATH`. Dashboard settings and the tray can also configure and launch OpenCode. Its provider tab explains terminal support and shows the launch command; it does not invent shared quota percentages or desktop targets. Provider filter buttons wrap when needed, and OpenCode stays last. Arguments after `--` go to its interactive CLI. Automatic continuation requires a terminal usage/rate-limit message with an explicit “try again in” duration or “try again at” time, followed by the configured grace period. Native automatic retry messages suppress extra continuation prompts, and typing during the wait cancels the pending prompt. Limits without a supported reset time remain under manual control. OpenCode uses the model provider chosen in its own configuration; shared quota checks, dashboard chat targets and Codex Goal commands are unavailable. Noninteractive `opencode run`, servers and remote attachment are outside this wrapper integration.
+
+Gemini and OpenCode provider tabs also show live Recharge-wrapped terminal sessions, detected reset/grace countdowns, native-retry ownership, typing cancellations and sent continuation counts. These are process-scoped observations, not account-wide quota measurements; unwrapped terminals and direct IDE chat delivery are outside this view.
 
 ## Compatibility and limits
 
@@ -163,8 +167,6 @@ Based on [Autumnpoem/codex-autocontinue](https://github.com/Autumnpoem/codex-aut
 
 Recharge AI-task adds the multi-provider dashboard, target controls, quota monitoring, tray integration and verified delivery paths maintained here.
 
-Google/OpenCode provider tabs also show live Recharge-wrapped terminal sessions, detected reset/grace countdowns, native-retry ownership, typing cancellations and sent continuation counts. These are process-scoped observations, not account-wide quota measurements; unwrapped terminals and direct IDE chat delivery are outside this view.
-
 ## AppImage installation and updates
 
 AppImage format is really cool. Download an application, make it executable, and run! No need to install. No system libraries or system preferences are altered. No need to fight dependencies, everything needed is in one nifty file, running on all common Linux distributions.
@@ -172,7 +174,7 @@ AppImage format is really cool. Download an application, make it executable, and
 - [Gear Lever](https://gearlever.mijorus.it/docs/overview/) is recommended for graphical installation, menu integration and update management;
 - [AM/AppMan](https://github.com/ivan-hc/AM) is the CLI alternative.
 - Alternatively you can use:
-  - [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher) to integrate AppImages your application launcher with one click, and manage, update and remove them from there.
+  - [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher) to integrate AppImages into your application launcher with one click, and manage, update and remove them from there.
   - [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) to update your AppImages in a decentral way using information embedded in the AppImage itself; no central repository is involved. A Rust implementation can be found [here](https://github.com/pkgforge-dev/AppImageUpdate).
 
 The AppImage build includes `gh-releases-zsync` update information and a matching `.AppImage.zsync` delta control file.
