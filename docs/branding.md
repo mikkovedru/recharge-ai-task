@@ -6,6 +6,8 @@
 
 Use the text-free blue **5h recharge** symbol for application and tray icons. Use the logo with the project name in documentation and the dashboard. The checked-in assets are resized copies of the approved artwork; documentation and program code use these assets rather than the original input files.
 
+The approved high-resolution [symbol](../artwork/2026-10-18_Recharge_AI-task_Logo-5h_no-text_cropped.png) and [lockup](../artwork/2026-10-18_Recharge_AI-task_Logo-5h_text_cropped.png) are kept in `artwork/` for regeneration. These sources reproduce the checked-in 512-pixel images exactly. Uncropped duplicates and unused AI-letter alternatives are not needed by the asset pipeline.
+
 | Location | Purpose | Size |
 |----------|---------|------|
 | `docs/assets/logo-lockup.png` | Documentation logo with project name | 512 × 512 |
@@ -19,7 +21,7 @@ Use the text-free blue **5h recharge** symbol for application and tray icons. Us
 To regenerate the assets with Pillow installed:
 
 ```bash
-python scripts/prepare_branding.py --symbol /path/to/symbol.png --lockup /path/to/logo-with-name.png
+python scripts/prepare_branding.py --symbol artwork/2026-10-18_Recharge_AI-task_Logo-5h_no-text_cropped.png --lockup artwork/2026-10-18_Recharge_AI-task_Logo-5h_text_cropped.png
 ```
 
 Python packages and frozen executables include runtime assets automatically. The Windows build uses the ICO for the CLI and combined desktop executable shell icons.
