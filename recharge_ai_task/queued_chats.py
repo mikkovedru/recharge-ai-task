@@ -45,6 +45,9 @@ def queue_chat(request):
     elif request.provider == "muse":
         from .session_catalog import muse_home
         profile = str(muse_home())
+    elif request.provider == "antigravity":
+        from .antigravity import antigravity_cli_home
+        profile = str(antigravity_cli_home())
     identity = str(uuid.uuid4())
     title = (request.message or request.goal).strip().splitlines()[0][:80]
     target = Target("new_chat", identity, title, provider=request.provider, cwd=request.cwd, instance=profile,

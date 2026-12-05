@@ -1,0 +1,394 @@
+"""Tests for Google Antigravity desktop and agy CLI quota, session, window, and watch support."""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import time
+import uuid
+
+import pytest
+
+from recharge_ai_task import (
+    antigravity,
+    cli,
+    google_ai,
+    providers,
+    queued_chats,
+    quota,
+    session_catalog,
+    session_delivery,
+    targets,
+    watch,
+    watch_state,
+)
+from recharge_ai_task.config import AppConfig, TERMINAL_PROVIDERS
+from recharge_ai_task.new_chat import NewChatRequest
+from recharge_ai_task.targets import Target
+
+
+SAMPLE_USAGE = {
+    "conversation_id": "",
+    "status": "SUCCESS",
+    "response": "",
+    "command": {
+        "name": "usage",
+        "data": {
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {
+                            "id": "gemini-weekly",
+                            "name": "Weekly Limit Remaining",
+                            "window": "weekly",
+                            "remaining_fraction": 0.82,
+                            "reset_time": "2026-12-12T12:11:17Z",
+                        },
+                        {
+                            "id": "gemini-5h",
+                            "name": "Five Hour Limit Remaining",
+                            "window": "5h",
+                            "remaining_fraction": 0.76,
+                            "reset_time": "2026-12-05T17:11:17Z",
+                        },
+                    ],
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "buckets": [
+                        {
+                            "id": "3p-weekly",
+                            "name": "Weekly Limit Remaining",
+                            "window": "weekly",
+                            "remaining_fraction": 1,
+                            "reset_time": "1970-01-01T00:00:00Z",
+                        },
+                        {
+                            "id": "3p-5h",
+                            "name": "Five Hour Limit Remaining",
+                            "window": "5h",
+                            "remaining_fraction": 1,
+                            "reset_time": "1970-01-01T00:00:00Z",
+                        },
+                    ],
+                },
+            ]
+        },
+    },
+}
+
+
+def _make_agy_home(tmp_path: Path, *, cid: str | None = None, cwd: Path | None = None,
+                   title: str = "Refactor auth", preview: str = "First prompt",
+                   status: str = "CASCADE_RUN_STATUS_IDLE", parent_id: str = "",
+                   archived: int = 0, project: str = "MyApp") -> tuple[Path, str, Path]:
+    home = tmp_path / "antigravity-cli"
+    (home / "conversations").mkdir(parents=True, exist_ok=True)
+    cid = cid or str(uuid.uuid4())
+    cwd = cwd or (tmp_path / "workspace")
+    cwd.mkdir(parents=True, exist_ok=True)
+    db_file = home / "conversations" / f"{cid}.db"
+    db_file.write_bytes(b"sqlite-fixture")
+    summary_db = home / "conversation_summaries.db"
+    with sqlite3.connect(summary_db) as db:
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                preview TEXT NOT NULL DEFAULT '',
+                last_modified_time TEXT NOT NULL DEFAULT '',
+                workspace_uris TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT '',
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                killed INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS conversations_fts (
+                conversation_id TEXT,
+                chunk_index INTEGER,
+                project TEXT,
+                archived INTEGER
+            )"""
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)",
+            (
+                cid,
+                title,
+                preview,
+                "2026-12-05 18:58:17.017855326+00:00",
+                json.dumps([cwd.as_uri()]),
+                status,
+                parent_id,
+                0,
+            ),
+        )
+        db.execute(
+            "INSERT INTO conversations_fts VALUES (?,?,?,?)",
+            (cid, -1, project, archived),
+        )
+    return home, cid, cwd
+
+
+def test_parse_antigravity_usage_orders_windows_and_handles_unstarted():
+    parsed = antigravity.parse_antigravity_usage(SAMPLE_USAGE)
+    assert parsed.plan_type == "Antigravity"
+    assert not parsed.rate_limit_reached
+    assert parsed.primary.label == "Gemini 5-hour"
+    assert parsed.primary.window_duration_mins == 300
+    assert parsed.primary.used_percent == 24.0
+    assert parsed.primary.resets_at > 0
+    assert parsed.secondary.label == "Gemini Weekly"
+    assert parsed.secondary.window_duration_mins == 10080
+    assert parsed.secondary.used_percent == 18.0
+    assert [w.label for w in parsed.additional] == ["Claude/GPT 5-hour", "Claude/GPT Weekly"]
+    assert all(w.used_percent == 0.0 and w.resets_at == 0 for w in parsed.additional)
+    formatted = quota.format_quota(parsed)
+    assert formatted.startswith("Antigravity Quota\n")
+    assert "Codex Quota" not in formatted
+    assert "Gemini 5-hour: 76% left" in formatted
+
+
+def test_parse_antigravity_usage_handles_disabled_bucket_without_reset_time():
+    payload = {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.887, "reset_time": "2026-12-13T12:10:27Z"},
+                            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.57, "reset_time": "2026-12-06T17:10:27Z"},
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0, "reset_time": "2026-12-12T20:08:48Z"},
+                            {"id": "3p-5h", "window": "5h", "disabled": True, "remaining_fraction": 0},
+                        ],
+                    },
+                ]
+            },
+        },
+    }
+    parsed = antigravity.parse_antigravity_usage(payload)
+    assert [w.label for w in quota.quota_windows(parsed)] == [
+        "Gemini 5-hour",
+        "Gemini Weekly",
+        "Claude/GPT Weekly",
+    ]
+    assert parsed.primary.used_percent == 43.0
+    assert parsed.secondary.used_percent == 11.3
+    assert parsed.additional[0].used_percent == 100.0
+    assert parsed.additional[0].resets_at > 0
+    # Unrelated Claude/GPT weekly exhaustion must not delay a Gemini or unnamed banner.
+    assert antigravity.matching_reset_at(parsed, "Usage limit reached for gemini-pro. Resets in 30m.") is None
+    assert antigravity.matching_reset_at(parsed, "Usage limit reached. Resets in 30m.") is None
+    assert antigravity.matching_reset_at(parsed, "Usage limit reached for claude-opus. Resets in 30m.") == parsed.additional[0].resets_at
+
+    # All buckets disabled must still fail visibly rather than assume availability.
+    all_disabled = {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {"groups": [{"name": "Claude and GPT models", "buckets": [{"window": "5h", "disabled": True, "remaining_fraction": 0}]}]},
+        },
+    }
+    with pytest.raises(RuntimeError, match="no active quota windows"):
+        antigravity.parse_antigravity_usage(all_disabled)
+
+
+def test_parse_antigravity_usage_never_falsely_rounds_tiny_remainder_to_exhausted():
+    payload = json.loads(json.dumps(SAMPLE_USAGE))
+    payload["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] = 0.0004
+    parsed = antigravity.parse_antigravity_usage(payload)
+    assert parsed.primary.used_percent == 99.9
+    assert not parsed.rate_limit_reached
+    assert not quota.quota_blocked(parsed)
+
+    payload["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] = 0.0
+    exhausted = antigravity.parse_antigravity_usage(payload)
+    assert exhausted.primary.used_percent == 100.0
+    assert exhausted.rate_limit_reached
+    assert quota.quota_blocked(exhausted)
+
+
+@pytest.mark.parametrize("bad", [
+    "not a dict",
+    {"status": "ERROR", "error": "not signed in"},
+    {"status": "SUCCESS", "command": {"name": "other", "data": {}}},
+    {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": []}}},
+    {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "G", "buckets": [{"window": "5h", "remaining_fraction": 1.5, "reset_time": "2026-12-05T17:11:17Z"}]}]}}},
+    {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "G", "buckets": [{"window": "5h", "remaining_fraction": 0.5, "reset_time": "1970-01-01T00:00:00Z"}]}]}}},
+])
+def test_parse_antigravity_usage_rejects_malformed_or_failed_payloads(bad):
+    with pytest.raises(RuntimeError):
+        antigravity.parse_antigravity_usage(bad)
+
+
+def test_fetch_antigravity_quota_cli_and_quota_command(tmp_path, capsys):
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\nimport json, sys\nassert sys.argv[1:] == ['usage', '--json']\nprint(json.dumps({SAMPLE_USAGE!r}))\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    assert "antigravity" not in TERMINAL_PROVIDERS
+    result = antigravity.fetch_antigravity_quota(str(fake_agy))
+    assert result.primary.label == "Gemini 5-hour"
+    assert cli.main(["quota", "--provider", "antigravity", "--antigravity", str(fake_agy)]) == 0
+    out = capsys.readouterr().out
+    assert "Antigravity Quota" in out and "Gemini 5-hour: 76% left" in out
+
+
+def test_antigravity_noninteractive_subcommands_rejected_for_wrapper():
+    for subcommand in ("usage", "conversations", "models", "acp", "update"):
+        with pytest.raises(ValueError, match="local interactive terminal"):
+            google_ai.validate_interactive_args("antigravity", [subcommand])
+    google_ai.validate_interactive_args("antigravity", ["--conversation", str(uuid.uuid4())])
+    google_ai.validate_interactive_args("antigravity", ["-i=continue work"])
+
+
+def test_antigravity_session_discovery_filters_subagents_archived_and_symlinks(tmp_path, monkeypatch):
+    home, main_id, cwd = _make_agy_home(tmp_path, title="Main chat", status="CASCADE_RUN_STATUS_RUNNING")
+    sub_id = str(uuid.uuid4())
+    arch_id = str(uuid.uuid4())
+    _make_agy_home(tmp_path, cid=sub_id, cwd=cwd, title="Subagent", parent_id=main_id)
+    _make_agy_home(tmp_path, cid=arch_id, cwd=cwd, title="Archived", archived=1)
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+
+    inventory = session_catalog.discover_sessions("antigravity")
+    assert not inventory.warnings
+    assert len(inventory.targets) == 1
+    target = inventory.targets[0]
+    assert target.provider == "antigravity"
+    assert target.kind == "session"
+    assert target.id == main_id
+    assert target.title == "Main chat"
+    assert target.cwd == str(cwd)
+    assert target.task_status == "Running"
+    assert target.project_name == "MyApp"
+    assert target.last_active_at is not None and target.last_active_at > 1_700_000_000
+    assert session_catalog.validate_session(target).id == main_id
+    assert session_catalog.quota_profile_matches(target)
+
+    # Profile mismatch must block automatic recovery.
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(tmp_path / "other-profile"))
+    assert not session_catalog.quota_profile_matches(target)
+
+    # Symlink escape must fail validation.
+    outside = tmp_path / "outside.db"
+    outside.write_bytes(b"x")
+    link = home / "conversations" / f"{main_id}-link.db"
+    link.symlink_to(outside)
+    with pytest.raises(ValueError):
+        session_catalog.validate_session(replace(target, endpoint=str(link)))
+
+
+def test_antigravity_session_command_and_stream_json_acceptance(tmp_path, monkeypatch):
+    home, cid, cwd = _make_agy_home(tmp_path, title="Resume target")
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    target = session_catalog.discover_sessions("antigravity").targets[0]
+
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        f"assert args[:4] == ['--conversation', {cid!r}, '--output-format', 'stream-json'], args\n"
+        "assert args[4] == '--print=Continue work', args\n"
+        f"print(json.dumps({{'event': 'init', 'conversation_id': {cid!r}}}), flush=True)\n"
+        f"print(json.dumps({{'event': 'step_update', 'step_update': {{'conversation_id': {cid!r}, 'step_index': 2, 'state': 'DONE', 'step_type': 'user_input'}}}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    AppConfig(antigravity_path=str(fake_agy)).save()
+    monkeypatch.setattr(session_delivery, "active_session", lambda _target: False)
+
+    open_args, _ = session_delivery.session_command(target)
+    assert open_args == [str(fake_agy), "--conversation", cid]
+    send_args, _ = session_delivery.session_command(target, message="Continue work")
+    assert send_args == [str(fake_agy), "--conversation", cid, "--output-format", "stream-json", "--print=Continue work"]
+
+    detail = session_delivery.continue_session(target, "Continue work", timeout=5)
+    assert cid in detail
+
+
+def test_antigravity_discover_targets_combines_windows_and_cli_sessions(tmp_path, monkeypatch):
+    home, cid, _cwd = _make_agy_home(tmp_path, title="CLI chat")
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    window = Target("window", "12345", "Antigravity", instance=":0:999", pid=999, provider="antigravity")
+    monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [window] if provider == "antigravity" else [])
+
+    inventory = targets.discover_targets("antigravity")
+    assert {t.kind for t in inventory.targets} == {"window", "session"}
+    assert {t.id for t in inventory.targets} == {"12345", cid}
+
+
+def test_antigravity_installed_detection_supports_desktop_home_and_window(tmp_path, monkeypatch):
+    from recharge_ai_task import claude, muse, opencode
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(tmp_path / "no-cli"))
+    monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(tmp_path / "app"))
+    (tmp_path / "app").mkdir()
+    monkeypatch.setattr(providers, "codex_home", lambda: tmp_path / "codex")
+    monkeypatch.setattr(claude, "claude_home", lambda: tmp_path / "claude")
+    monkeypatch.setattr(session_catalog, "muse_home", lambda: tmp_path / "muse")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
+    def missing(*_):
+        raise FileNotFoundError("missing")
+
+    for module, attr in ((quota, "discover_codex"), (claude, "discover_claude"),
+                         (muse, "discover_muse"), (opencode, "discover_opencode"),
+                         (google_ai, "discover_google_cli")):
+        monkeypatch.setattr(module, attr, missing)
+    monkeypatch.setattr(providers, "discover_windows", lambda *_: [])
+
+    assert providers.installed_providers() == {"antigravity": None}
+
+
+def test_antigravity_watch_and_queued_chat_use_antigravity_quota(tmp_path, monkeypatch):
+    home, cid, cwd = _make_agy_home(tmp_path, title="Watched chat")
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    target = replace(session_catalog.discover_sessions("antigravity").targets[0], send_prompt=True, send_goal=False)
+
+    now = int(time.time())
+    blocked = quota.Quota("Antigravity", quota.RateWindow(100.0, 300, now + 60, "Gemini 5-hour"), None, True)
+    available = quota.Quota("Antigravity", quota.RateWindow(20.0, 300, now + 60, "Gemini 5-hour"), None, False)
+    snapshots = iter([blocked, available, available])
+    monkeypatch.setattr(antigravity, "fetch_antigravity_quota", lambda *_a, **_kw: next(snapshots))
+    sent = []
+    monkeypatch.setattr(watch, "send_signals", lambda targets_arg, msg, **kw: sent.append((targets_arg[0].id, msg)) or [watch.DeliveryResult(targets_arg[0], True, "accepted")])
+
+    class StopAfterDelivery(watch.StopEvent):
+        def wait(self, seconds):
+            if sent:
+                self.set()
+            return self.is_set()
+
+    state = watch.WatchState()
+    cfg = watch.WatchConfig(provider="antigravity", desktop_targets=(target,), grace_seconds=0, poll_seconds=1, state=state)
+    assert watch.run_desktop_watch(cfg, StopAfterDelivery()) == 0
+    assert sent == [(cid, cfg.continue_prompt)]
+
+    # Watch state path scopes to Antigravity profile and path.
+    config = AppConfig(desktop_targets=[target.to_dict()], antigravity_path="/bin/agy")
+    p1 = watch_state.state_path(config)
+    config.antigravity_path = "/opt/agy"
+    p2 = watch_state.state_path(config)
+    assert p1 != p2
+
+    # Queued Antigravity new chat records profile and is not blocked as terminal-only.
+    queued = queued_chats.queue_chat(NewChatRequest("antigravity", str(cwd), "Start task")).target
+    assert queued.instance == str(home)
+    assert "verified quota unavailable" not in queued_chats.hydrate(queued).status

@@ -23,9 +23,9 @@ def installed_providers(config=None):
     from .session_catalog import muse_home
     from .opencode import discover_opencode
     from .google_ai import discover_google_cli
+    from .antigravity import antigravity_app_home, antigravity_cli_home
     roots = {"codex": codex_home(), "claude": claude_home(), "muse": muse_home(), "opencode": Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "opencode"}
     discover = {"codex": discover_codex, "claude": discover_claude, "muse": discover_muse, "opencode": discover_opencode}
-    roots.update(antigravity=Path.home() / ".gemini/antigravity-cli")
     discover.update(gemini=lambda path: discover_google_cli("gemini", path),
                     antigravity=lambda path: discover_google_cli("antigravity", path))
     result = {}
@@ -34,7 +34,12 @@ def installed_providers(config=None):
             executable = discover[provider](getattr(config, provider + "_path"))
         except Exception:
             executable = None
-        present = bool(executable or (_gemini_data_present() if provider == "gemini" else roots[provider].is_dir()))
+        if provider == "gemini":
+            present = bool(executable or _gemini_data_present())
+        elif provider == "antigravity":
+            present = bool(executable or antigravity_cli_home().is_dir() or antigravity_app_home().is_dir())
+        else:
+            present = bool(executable or roots[provider].is_dir())
         if not present and provider not in ("muse", *TERMINAL_PROVIDERS):
             try:
                 present = bool(discover_windows(provider))

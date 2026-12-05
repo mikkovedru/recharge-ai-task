@@ -28,17 +28,34 @@ def active_session(target):
         if process is not None and process.poll() is None:
             return True
     owner = psutil.Process().username()
+    if target.provider == "antigravity":
+        from .antigravity import NONINTERACTIVE_SUBCOMMANDS
     for process in psutil.process_iter(["name"]):
         name = (process.info.get("name") or "").lower()
-        if not name.startswith("claude" if target.provider == "claude" else "muse"):
+        if target.provider == "antigravity":
+            if name not in {"agy", "agy.exe"}:
+                continue
+        elif not name.startswith("claude" if target.provider == "claude" else "muse"):
             continue
         try:
             if process.username() != owner:
                 continue
             args = process.cmdline()
-            if any(arg in ("--version", "--help", "usage", "schema", "auth") for arg in args[1:]):
-                continue
-            ids = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("--resume", "-r", "--session-id", "resume")]
+            if target.provider == "antigravity":
+                if any(arg in ("--version", "--help", "-h", *NONINTERACTIVE_SUBCOMMANDS) for arg in args[1:2]):
+                    continue
+                if any(arg in ("--version", "--help") for arg in args[1:]):
+                    continue
+                ids = []
+                for i, arg in enumerate(args):
+                    if arg in ("--conversation", "--resume", "-r") and i + 1 < len(args):
+                        ids.append(args[i + 1])
+                    elif arg.startswith(("--conversation=", "--resume=", "-r=")):
+                        ids.append(arg.split("=", 1)[1])
+            else:
+                if any(arg in ("--version", "--help", "usage", "schema", "auth") for arg in args[1:]):
+                    continue
+                ids = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("--resume", "-r", "--session-id", "resume")]
             if target.id in ids:
                 return True
             if not ids and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
@@ -65,6 +82,12 @@ def session_command(target, *, message=None):
         args = ([executable, "resume", target.id] if message is None else
                 [executable, "exec", "--session-id", target.id, "--json", message])
         env = {**os.environ, "XDG_DATA_HOME": str(Path(target.instance).parent), "MUSE_NO_AUTO_UPDATE": "1"}
+    elif target.provider == "antigravity":
+        from .antigravity import discover_antigravity
+        executable = discover_antigravity(config.antigravity_path)
+        args = ([executable, "--conversation", target.id] if message is None else
+                [executable, "--conversation", target.id, "--output-format", "stream-json", "--print=" + message])
+        env = {**os.environ, "ANTIGRAVITY_CLI_HOME": target.instance}
     else:
         raise ValueError("Unsupported CLI session provider")
     # Saved general CLI arguments can name a different session or change its
@@ -95,6 +118,16 @@ def _accepted(record, target, message):
         return (stream.get("kind") == "session" and stream.get("id") == target.id
                 and record.get("payload_type") in ("turn.input.user", "run.lifecycle.started")
                 and payload.get("prompt") == message)
+    if target.provider == "antigravity":
+        if record.get("event") == "step_update":
+            step = record.get("step_update") or {}
+            return (isinstance(step, dict) and step.get("conversation_id") == target.id
+                    and step.get("step_type") == "user_input" and step.get("state") == "DONE")
+        if record.get("event") == "result":
+            result = record.get("result") or {}
+            return (isinstance(result, dict) and result.get("conversation_id") == target.id
+                    and result.get("status") == "SUCCESS")
+        return False
     return (record.get("session_id") == target.id and record.get("type") == "result"
             and record.get("is_error") is False)
 
@@ -117,12 +150,14 @@ def _claim_session(target, directory):
     return descriptor
 
 
-def continue_session(target, message, *, timeout=10):
+def continue_session(target, message, *, timeout=None):
     """Start the provider's native exact-session resume without changing permissions.
 
     Process creation alone is not success: require a native prompt record or a
     matching successful result. An uncertain launch is never retried automatically.
     """
+    if timeout is None:
+        timeout = 25 if target.provider == "antigravity" else 10
     validate_session(target)
     if not Path(target.cwd).is_dir():
         raise RuntimeError("This chat's project directory is unavailable")

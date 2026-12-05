@@ -186,6 +186,7 @@ class TrayApp:
         cfg = WatchConfig(
             provider="all",
             muse_path=self.config.muse_path,
+            antigravity_path=self.config.antigravity_path,
             codex_path=self.config.codex_path,
             continue_prompt=self.config.continue_prompt,
             settings_provider=AppConfig.load,
@@ -349,12 +350,14 @@ class TrayApp:
             from .claude import fetch_claude_quota
             from .opencode import fetch_opencode_quota
             from .google_ai import fetch_google_quota
+            from .antigravity import fetch_antigravity_quota
             from .muse import fetch_muse_quota
             config = AppConfig.load()
             lines = []
             for provider in installed_providers(config):
                 try:
-                    quota = (fetch_google_quota(provider) if provider in ("gemini", "antigravity") else
+                    quota = (fetch_antigravity_quota(config.antigravity_path) if provider == "antigravity" else
+                             fetch_google_quota(provider) if provider == "gemini" else
                              fetch_opencode_quota() if provider == "opencode" else
                              fetch_claude_quota() if provider == "claude" else
                              fetch_muse_quota(config.muse_path) if provider == "muse" else
@@ -503,7 +506,7 @@ class TrayApp:
             self._watch_error = f"Could not read saved watch settings: {exc}"
         thread = self._watch_thread
         alive = thread is not None and thread.is_alive()
-        return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "opencode_terminal_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True,
+        return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "antigravity_support": True, "opencode_terminal_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True,
                 "restarting": self._restart_pending, "watch_requested": self._watch_requested,
                 "watch_pause_reason": self._watch_pause_reason,
                 "stopping": alive and self._watch_stop.is_set(),

@@ -3,7 +3,7 @@ import threading
 
 from gi.repository import Gdk, GLib, Gtk
 
-from .config import PROVIDER_LABELS
+from .config import PROVIDER_LABELS, TERMINAL_PROVIDERS
 from .new_chat import NewChatRequest
 from .queued_chats import queue_chat
 from .resizable_editor import ResizableEditor
@@ -145,7 +145,7 @@ class NewChatDialog(Gtk.Dialog):
     def _mode_changed(self, *_):
         mode = self.mode.get_active_id()
         self.hint.set_text("This adds a pending target. The chat and its instructions wait for monitoring, verified provider quota and the recovery grace period. " +
-            ("This provider has no verified quota endpoint, so it will remain queued." if self.provider.get_active_id() in ("gemini", "antigravity", "opencode") else
+            ("This provider has no verified quota endpoint, so it will remain queued." if self.provider.get_active_id() in TERMINAL_PROVIDERS else
              "Native Goal startup requires Codex desktop accessibility." if mode in ("goal", "both") else ""))
         for box, visible in ((self.message_box, mode in ("message", "both")),
                              (self.goal_box, mode in ("goal", "both"))):

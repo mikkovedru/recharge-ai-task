@@ -56,7 +56,8 @@ def record(target, source, action, status, detail="", message=""):
 
 
 def target_label(target):
-    provider = {"claude": "Claude · ", "muse": "Muse Code · "}.get(target.provider, "")
+    provider = {"claude": "Claude · ", "muse": "Muse Code · ", "antigravity": "Antigravity · ",
+                "gemini": "Gemini · ", "opencode": "OpenCode · "}.get(target.provider, "")
     return f"{provider}{target.title} [Project: {target.project_name or 'not available'}]"
 
 

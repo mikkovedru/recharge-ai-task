@@ -227,11 +227,16 @@ def test_mixed_watch_runs_independent_cycles_and_restores_each_provider(monkeypa
     monkeypatch.setattr(watch,'run_desktop_watch',dispatch)
     selected=tuple(Target('session',p,p,provider=p) for p in ('codex','claude','muse'))
     path=tmp_path/'state.json'
-    config=watch.WatchConfig(provider='all',desktop_targets=selected,state=state,checkpoint=lambda s:watch_state.save(path,s))
+    saved=0
+    def save_checkpoint(s):
+        nonlocal saved
+        watch_state.save(path,s)
+        saved+=1
+    config=watch.WatchConfig(provider='all',desktop_targets=selected,state=state,checkpoint=save_checkpoint)
     thread=threading.Thread(target=lambda:dispatch(config,stop));thread.start()
     try:
         deadline=time.monotonic()+3
-        while len(state.provider_states)<3 and time.monotonic()<deadline:time.sleep(.01)
+        while (len(state.provider_states)<3 or saved<3) and time.monotonic()<deadline:time.sleep(.01)
         assert set(entered)=={'codex','claude','muse'}
         assert state.progress['selected_recipients']==3
         assert state.progress['providers']['claude']['quota_error']=='login required'

@@ -13,11 +13,11 @@ from ._migration import LEGACY_CONTINUE_PROMPT, environment_value, import_settin
 from .desktop_input import DEFAULT_WINDOW_TITLES
 
 Mode = Literal["cli", "desktop"]
-PROVIDER_LABELS = {"codex": "OpenAI Codex", "claude": "Anthropic Claude", "muse": "Meta Muse Code", "gemini": "Google Gemini CLI", "antigravity": "Google Antigravity CLI", "opencode": "OpenCode"}
+PROVIDER_LABELS = {"codex": "OpenAI Codex", "claude": "Anthropic Claude", "muse": "Meta Muse Code", "gemini": "Google Gemini CLI", "antigravity": "Google Antigravity", "opencode": "OpenCode"}
 DEFAULT_CONTINUE_PROMPT = "Continue, and ping subagents if needed."
 PROVIDERS = tuple(PROVIDER_LABELS)
 PROVIDER_SHORT_NAMES = {"codex": "Codex", "claude": "Claude", "muse": "Muse", "gemini": "Gemini", "antigravity": "Antigravity", "opencode": "OpenCode"}
-TERMINAL_PROVIDERS = ("gemini", "antigravity", "opencode")
+TERMINAL_PROVIDERS = ("gemini", "opencode")
 
 
 def config_dir() -> Path:

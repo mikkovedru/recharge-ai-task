@@ -14,13 +14,19 @@ LABELS = {"gemini": "Google Gemini CLI", "antigravity": "Google Antigravity CLI"
 
 
 def limitation(provider):
-    usage = "/stats" if provider == "gemini" else "/usage"
+    if provider == "antigravity":
+        return (
+            "Google Antigravity supports quota checks via agy usage --json, saved agy CLI "
+            "conversation resumption, Antigravity desktop window targets, and wrapped interactive "
+            "agy terminals (recharge-ai-task run --provider antigravity). Native Codex Goal actions "
+            "are unavailable."
+        )
     return (
         f"{LABELS[provider]} is supported in a wrapped interactive terminal: "
         f"recharge-ai-task run --provider {provider}. Continuation requires a stopped "
         "quota/usage-limit message with an explicit supported reset time and an available prompt. "
         "Native retries, model fallback and choice dialogs stay in control; typing cancels the wait. "
-        f"Use {usage} inside the provider for its usage view. Shared dashboard quota, desktop chat "
+        "Use /stats inside the provider for its usage view. Shared dashboard quota, desktop chat "
         "delivery and Codex Goal recovery are unavailable for this integration."
     )
 
@@ -49,19 +55,26 @@ def discover_google_cli(provider, explicit=None):
     raise FileNotFoundError(f"Install {LABELS[provider]} ({name}) or pass --{provider} PATH.")
 
 
-def fetch_google_quota(provider):
-    # Interactive /stats and /usage are not a stable machine-readable quota API.
+def fetch_google_quota(provider, explicit=None):
+    if provider == "antigravity":
+        from .antigravity import fetch_antigravity_quota
+        return fetch_antigravity_quota(explicit)
+    # Gemini interactive /stats is not a stable machine-readable quota API.
     raise RuntimeError(limitation(provider))
 
 
 def validate_interactive_args(provider, args):
     headless = {"-p", "--prompt", "--print", "--output-format", "--input-format", "--acp", "--experimental-acp", "--remote-agent"}
+    if provider == "antigravity":
+        from .antigravity import NONINTERACTIVE_SUBCOMMANDS
+        if args and args[0] in NONINTERACTIVE_SUBCOMMANDS:
+            raise ValueError(f"{LABELS[provider]} wrapping requires a local interactive terminal; the {args[0]!r} subcommand cannot receive continuation prompts.")
     if any(arg.split("=", 1)[0] in headless or
            (arg.startswith("-p") and not arg.startswith("--")) for arg in args):
         raise ValueError(f"{LABELS[provider]} wrapping requires a local interactive terminal; headless, ACP and remote-agent modes cannot receive continuation prompts.")
 
 
-_LIMIT = re.compile(r"usage[ _-]+limit|rate[ _-]+limit|quota\s+(?:exhausted|exceeded|reached)|(?:exhausted|exceeded).{0,80}(?:capacity|quota)|resource[ _-]+exhausted", re.I)
+_LIMIT = re.compile(r"(?:usage|rate|quota|weekly|5[- ]hour|five[- ]hour)[ _-]+limit|quota\s+(?:exhausted|exceeded|reached)|(?:exhausted|exceeded).{0,80}(?:capacity|quota)|resource[ _-]+exhausted", re.I)
 _UNIT = r"(?:weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[wdhms])"
 _DURATION = rf"(?:\d+(?:\.\d+)?\s*{_UNIT}\s*)+"
 _RESET = re.compile(rf"(?:try again|please retry|retry|resets?|will reset|available again)\s+(?:in|after)\s+({_DURATION})", re.I)

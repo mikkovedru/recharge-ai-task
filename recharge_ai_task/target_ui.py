@@ -29,6 +29,7 @@ from .config import AppConfig, config_path, PROVIDER_LABELS, PROVIDERS, TERMINAL
 from .quota import discover_codex, fetch_quota, quota_from_snapshot, quota_windows
 from .claude import fetch_claude_quota
 from .muse import fetch_muse_quota
+from .antigravity import fetch_antigravity_quota
 from . import tray_control
 from .target_delivery import open_target, send_signals
 from .targets import Target
@@ -1168,6 +1169,8 @@ class TargetPicker(Gtk.Window):
                 try:
                     if provider in TERMINAL_PROVIDERS:
                         return provider, (None, None)
+                    elif provider == "antigravity":
+                        value = fetch_antigravity_quota(config.antigravity_path)
                     elif provider == "muse":
                         value = fetch_muse_quota(config.muse_path)
                     elif provider == "claude":
@@ -1218,7 +1221,9 @@ class TargetPicker(Gtk.Window):
             if quota is None:
                 lines.append(title + ': quota unavailable · see provider tab')
                 continue
-            lines.append(title + (" · last known quota" if self.quota_errors.get(provider) else "") + " · " +
+            stale = (f' · <span foreground="{colors["error"]}">last known quota · refresh failed</span>'
+                     if self.quota_errors.get(provider) else "")
+            lines.append(title + stale + " · " +
                          " · ".join(window_text(w) for w in quota_windows(quota)))
             if quota.has_credits or quota.unlimited_credits:
                 lines[-1] += " · Additional credits are available" + (" · backend still reports a limit" if quota.rate_limit_reached or quota.spend_control_reached else " · usable without waiting for the included window reset")

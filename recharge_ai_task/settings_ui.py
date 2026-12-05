@@ -67,9 +67,12 @@ class SettingsDialog(Gtk.Dialog):
         self.muse_args = Gtk.Entry(text=shlex.join(config.muse_args or []), placeholder_text="Optional Muse Code arguments")
         self.muse_args.set_tooltip_text("Arguments for wrapped Muse terminal sessions, for example resume --last")
         self.google_fields = {}
-        for provider, label, executable in (("gemini", "Gemini CLI", "gemini"), ("antigravity", "Antigravity CLI", "agy")):
+        for provider, label, executable, tip in (
+            ("gemini", "Gemini CLI", "gemini", "Optional path to Google Gemini CLI (gemini); wrapped interactive terminal support. Dashboard quota and chat delivery are unavailable."),
+            ("antigravity", "Antigravity CLI", "agy", "Optional path to Google Antigravity CLI (agy); quota checks run agy usage --json and saved agy sessions resume by conversation ID."),
+        ):
             path = Gtk.Entry(text=getattr(config, provider + "_path") or "", placeholder_text="Auto-detect " + executable)
-            path.set_tooltip_text(f"Optional path to Google {label} ({executable}); wrapped interactive terminal support. Dashboard quota and chat delivery are unavailable.")
+            path.set_tooltip_text(tip)
             arguments = Gtk.Entry(text=shlex.join(getattr(config, provider + "_args") or []), placeholder_text="Optional interactive CLI arguments")
             arguments.set_tooltip_text("Arguments for new wrapped terminals. Do not use headless/print, ACP or remote-agent modes.")
             self.google_fields[provider] = (path, arguments)
@@ -129,8 +132,8 @@ class SettingsDialog(Gtk.Dialog):
             "Those choices save automatically for future quota recovery; Send now acts immediately.",
             "Startup restores your saved monitoring choice. Adding targets never turns monitoring on.",
             "Automatic Codex router launch is enabled by default. It starts the desktop app for saved Codex targets or a send; native Goal controls also require accessible chat content.",
-            "Claude desktop uses selected windows with an empty, focused composer and a Claude Code login for the same account. Resume goal is Codex-only.",
-            "Installed Codex, Claude Code and Muse Code chats appear together. The main list's Provider filter changes visibility only.",
+            "Claude desktop and Antigravity desktop use selected windows with an empty, focused composer. Resume goal is Codex-only.",
+            "Installed Codex, Claude Code, Muse Code and Antigravity chats appear together. The main list's Provider filter changes visibility only.",
             "Changes to an active watch apply automatically."):
             row = Gtk.Box(spacing=6)
             bullet = Gtk.Label(label="•", valign=Gtk.Align.START)

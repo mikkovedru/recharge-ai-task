@@ -263,8 +263,9 @@ def format_quota(quota: Quota) -> str:
         return f"{hours}h{mins}m"
 
     lines = [
-        (f"{quota.plan_type.split()[0]} Quota ({quota.plan_type})"
-         if quota.plan_type.startswith(("Claude ", "Muse ")) else t("quota.plan", plan=quota.plan_type)),
+        ("Antigravity Quota" if quota.plan_type == "Antigravity" else
+         f"{quota.plan_type.split()[0]} Quota ({quota.plan_type})"
+         if quota.plan_type.startswith(("Claude ", "Muse ", "Antigravity ")) else t("quota.plan", plan=quota.plan_type)),
         "─" * 40,
         t(
             "quota.remaining",

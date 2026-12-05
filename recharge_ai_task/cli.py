@@ -65,7 +65,10 @@ def _load_user_config() -> AppConfig:
 
 def _cmd_quota(codex_path: str | None, provider="codex") -> int:
     try:
-        if provider in ("gemini", "antigravity"):
+        if provider == "antigravity":
+            from .antigravity import fetch_antigravity_quota
+            quota = fetch_antigravity_quota(codex_path)
+        elif provider == "gemini":
             from .google_ai import fetch_google_quota
             quota = fetch_google_quota(provider)
         elif provider == "opencode":
@@ -138,6 +141,8 @@ def _cmd_watch(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog=f"{PROG} watch", description=t("help.desktop_mode"))
     parser.add_argument("--desktop", action="store_true", default=True)
     parser.add_argument("--codex", metavar="PATH")
+    parser.add_argument("--muse", metavar="PATH")
+    parser.add_argument("--antigravity", metavar="PATH")
     parser.add_argument("--provider", choices=("all", *PROVIDERS), default="all")
     goal = parser.add_mutually_exclusive_group()
     goal.add_argument("--goal", action="store_true", dest="goal", help="Verify native recovery of quota-stopped goals for Linux chat IDs")
@@ -154,7 +159,8 @@ def _cmd_watch(argv: list[str]) -> int:
     config = WatchConfig(
         provider=ns.provider,
         codex_path=ns.codex or user.codex_path,
-        muse_path=user.muse_path,
+        muse_path=ns.muse or user.muse_path,
+        antigravity_path=ns.antigravity or user.antigravity_path,
         continue_prompt=ns.continue_prompt or user.continue_prompt,
         goal_mode=user.goal_mode if ns.goal is None else ns.goal,
         grace_seconds=ns.grace if ns.grace is not None else user.grace_seconds,
@@ -311,9 +317,12 @@ Use recharge-ai-task --uninstall for Debian package removal (Linux)."""
         parser = argparse.ArgumentParser(prog=f"{PROG} quota")
         parser.add_argument("--codex", metavar="PATH")
         parser.add_argument("--muse", metavar="PATH")
+        parser.add_argument("--antigravity", metavar="PATH")
         parser.add_argument("--provider", choices=PROVIDERS, default=user.provider)
         ns = parser.parse_args(tail)
-        path = ns.muse or user.muse_path if ns.provider == "muse" else ns.codex or user.codex_path
+        path = (ns.muse or user.muse_path if ns.provider == "muse" else
+                ns.antigravity or user.antigravity_path if ns.provider == "antigravity" else
+                ns.codex or user.codex_path)
         return _cmd_quota(path, ns.provider)
 
     if head == "configure":

@@ -13,7 +13,9 @@ from .codex_ipc import DeliveryUncertain
 
 
 def provider_pids(provider):
-    names = {"claude", "claude-desktop"} if provider == "claude" else {"codex", "chatgpt"}
+    names = ({"claude", "claude-desktop"} if provider == "claude" else
+             {"antigravity", "antigravity-ide"} if provider == "antigravity" else
+             {"codex", "chatgpt"})
     found = []
     for process in Path("/proc").iterdir():
         if not process.name.isdigit():

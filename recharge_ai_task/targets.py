@@ -314,7 +314,7 @@ def _saved_project_names(home):
 
 
 def discover_windows(provider="codex", *, x11=False):
-    if provider not in ("codex", "claude"):
+    if provider not in ("codex", "claude", "antigravity"):
         raise ValueError("Unknown AI provider")
     if sys.platform.startswith("linux"):
         from .display_session import is_wayland
@@ -350,7 +350,10 @@ def discover_windows(provider="codex", *, x11=False):
                     # Match application identity, never generic title text (browsers etc.).
                     identities = {part.lower() for part in (window.get_wm_class() or ())}
                     matched = (bool(identities & {"claude", "claude-desktop", "claude desktop", "com.anthropic.claudefordesktop"})
-                               if provider == "claude" else any(token in wmclass.lower() for token in ("chatgpt", "codex")))
+                               if provider == "claude" else
+                               bool(identities & {"antigravity", "antigravity-ide", "google-antigravity"})
+                               if provider == "antigravity" else
+                               any(token in wmclass.lower() for token in ("chatgpt", "codex")))
                     if not matched or "recharge-ai-task" in wmclass.lower():
                         continue
                     pid_prop = window.get_full_property(connection.intern_atom("_NET_WM_PID"), 0)
@@ -389,7 +392,8 @@ def discover_windows(provider="codex", *, x11=False):
                 size = wintypes.DWORD(len(buf))
                 if not kernel32.QueryFullProcessImageNameW(process, 0, buf, ctypes.byref(size)):
                     return True
-                if Path(buf.value).stem.lower() not in ({"claude"} if provider == "claude" else {"codex", "chatgpt"}):
+                expected = {"claude"} if provider == "claude" else {"antigravity"} if provider == "antigravity" else {"codex", "chatgpt"}
+                if Path(buf.value).stem.lower() not in expected:
                     return True
             finally:
                 kernel32.CloseHandle(process)
@@ -429,7 +433,7 @@ def discover_targets(provider="codex"):
     from dataclasses import replace
     from .codex_ipc import DesktopIPC
     inventory = Inventory()
-    if provider in ("gemini", "antigravity", "opencode"):
+    if provider in ("gemini", "opencode"):
         if provider == "opencode":
             from .opencode import LIMITATION
         else:
@@ -444,7 +448,7 @@ def discover_targets(provider="codex"):
         inventory.targets.extend(discover_windows() if provider == "codex" else discover_windows(provider))
     except Exception as exc:
         inventory.warnings.append(f"Window discovery: {exc}")
-    if provider == "claude":
+    if provider in ("claude", "antigravity"):
         from .session_catalog import discover_sessions
         sessions = discover_sessions(provider)
         inventory.targets.extend(sessions.targets)

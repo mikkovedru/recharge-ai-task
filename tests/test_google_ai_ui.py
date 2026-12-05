@@ -13,15 +13,19 @@ w=make()
 try:
     assert list(w.monitor_tabs.pages)==['codex','claude','muse','gemini','antigravity','opencode']
     assert list(w.provider_filter.buttons)==['all','codex','claude','muse','gemini','antigravity','opencode']
-    for provider in ('gemini','antigravity'):
-        page=w.monitor_tabs.pages[provider]
-        assert 'recharge-ai-task run --provider '+provider in page.get_text()
-        assert 'Shared dashboard quota' in page.get_text()
-        assert 'Used: 0' not in page.get_text() and 'Plan: Unavailable' not in page.get_text()
-        assert not w.quota_errors.get(provider)
-        click(w.provider_filter.buttons[provider],w)
-        assert len(w.filtered)==0 and len(w.selected)==2
-        assert 'wrapped interactive terminal' in w.provider_filter.buttons[provider].get_tooltip_text()
+    gemini_page=w.monitor_tabs.pages['gemini']
+    assert 'recharge-ai-task run --provider gemini' in gemini_page.get_text()
+    assert 'Shared dashboard quota' in gemini_page.get_text()
+    assert 'Used: 0' not in gemini_page.get_text() and 'Plan: Unavailable' not in gemini_page.get_text()
+    assert not w.quota_errors.get('gemini')
+    click(w.provider_filter.buttons['gemini'],w)
+    assert len(w.filtered)==0 and len(w.selected)==2
+    assert 'wrapped interactive terminal' in w.provider_filter.buttons['gemini'].get_tooltip_text()
+    ag_page=w.monitor_tabs.pages['antigravity']
+    assert 'Antigravity' in ag_page.get_text()
+    assert 'Shared dashboard quota' not in ag_page.get_text()
+    click(w.provider_filter.buttons['antigravity'],w)
+    assert len(w.filtered)==0 and len(w.selected)==2
     dialog=settings_ui.SettingsDialog(w)
     dialog.show_all();pump(w)
     for provider in ('gemini','antigravity'):

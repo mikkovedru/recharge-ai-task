@@ -31,15 +31,14 @@ def test_google_discovery_and_settings(tmp_path, monkeypatch, provider, name):
     assert PROVIDERS[-1]=='opencode'
 
 
-@pytest.mark.parametrize('provider', ['gemini','antigravity'])
-def test_google_never_falls_back_to_codex_or_fake_desktop_targets(monkeypatch,capsys,provider):
+def test_gemini_never_falls_back_to_codex_or_fake_desktop_targets(monkeypatch,capsys):
     monkeypatch.setattr(cli,'discover_codex',lambda *_:pytest.fail('Codex fallback'))
     monkeypatch.setattr(targets,'discover_windows',lambda *_:pytest.fail('Desktop identity guessed'))
-    assert cli.main(['quota','--provider',provider])==1
+    assert cli.main(['quota','--provider','gemini'])==1
     assert 'wrapped interactive terminal' in capsys.readouterr().err
-    inventory=targets.discover_targets(provider)
+    inventory=targets.discover_targets('gemini')
     assert not inventory.targets and 'Shared dashboard quota' in inventory.warnings[0]
-    assert watch.run_desktop_watch(watch.WatchConfig(provider=provider))==1
+    assert watch.run_desktop_watch(watch.WatchConfig(provider='gemini'))==1
     assert 'wrapped interactive terminal' in capsys.readouterr().err
 
 

@@ -318,6 +318,14 @@ def run_wrapper(config: WrapperConfig) -> int:
                     quota_reset_at = max(window.resets_at for window in exhausted)
             except Exception as exc:
                 _log(f"[recharge-ai-task] {t('cli.quota_fallback_failed', error=exc)}")
+        elif config.provider == "antigravity":
+            from .antigravity import fetch_antigravity_quota, looks_like_antigravity_cli, matching_reset_at
+            if looks_like_antigravity_cli(codex):
+                try:
+                    quota = fetch_antigravity_quota(codex)
+                    quota_reset_at = matching_reset_at(quota, getattr(watcher, "last_banner", None) or raw)
+                except Exception as exc:
+                    _log(f"[recharge-ai-task] {t('cli.quota_fallback_failed', error=exc)}")
 
         try:
             wake_at, source = resolve_reset_at(

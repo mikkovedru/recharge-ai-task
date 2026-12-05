@@ -15,7 +15,9 @@ def state_path(config):
     if providers != {"codex"}:
         from .claude import claude_home
         from .session_catalog import muse_home
-        profiles = {"claude": str(claude_home().resolve()), "muse": str(muse_home().resolve())}
+        from .antigravity import antigravity_cli_home
+        profiles = {"claude": str(claude_home().resolve()), "muse": str(muse_home().resolve()),
+                    "antigravity": str(antigravity_cli_home().resolve())}
         identity = [sorted({(t.provider, t.instance or profiles.get(t.provider, "")) for t in config.targets()}),
                     [(p, profiles.get(p), getattr(config, p + "_path")) for p in sorted(providers)]]
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:20]

@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
-from .config import DEFAULT_CONTINUE_PROMPT, AppConfig
+from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
 from .desktop_input import DEFAULT_WINDOW_TITLES
 from .targets import Target
 from .activity import target_label
@@ -58,6 +58,7 @@ class WatchConfig:
     checkpoint: object = None
     provider: str = "codex"
     muse_path: str | None = None
+    antigravity_path: str | None = None
     settings_provider: Callable[[], AppConfig] | None = None
 
 
@@ -73,7 +74,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         _log_status(f"[{config.provider.title()}] {message}")
     if config.provider == "all":
         return _run_provider_watches(config, stop)
-    if config.provider in ("gemini", "antigravity", "opencode"):
+    if config.provider in TERMINAL_PROVIDERS:
         if config.provider == "opencode":
             from .opencode import LIMITATION
         else:
@@ -81,7 +82,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             LIMITATION = limitation(config.provider)
         status(LIMITATION)
         return 1
-    if config.provider not in ("codex", "claude", "muse"):
+    if config.provider not in ("codex", "claude", "muse", "antigravity"):
         raise ValueError("Unknown AI provider")
     codex = None
     targets = tuple(t for t in config.desktop_targets if t.provider == config.provider and any(t.signal_actions(config.goal_mode)))
@@ -160,6 +161,9 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             elif config.provider == "muse":
                 from .muse import fetch_muse_quota
                 quota = fetch_muse_quota(config.muse_path)
+            elif config.provider == "antigravity":
+                from .antigravity import fetch_antigravity_quota
+                quota = fetch_antigravity_quota(config.antigravity_path)
             else:
                 if codex is None:
                     codex = discover_codex(config.codex_path)
