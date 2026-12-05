@@ -12,8 +12,21 @@ A Flathub submission requires a separate maintainer decision. Flathub prohibits 
 
 The source-tree `recharge_ai_task.egg-info` from a previous build can shadow an updated virtual environment's installed metadata. During 1.1 preparation, the version check saw 1.0 from that checkout directory and 1.1 in the virtual environment. Moving the stale generated directory out of the checkout let the normal version check confirm 1.1.
 
+Flatpak export also inherits OSTree’s free-space reserve. The 2026-11-23 build failed under `/tmp` even with 15 GB free because the volume was below the default three-percent reserve. Pass `--output` on a volume with more free space. The staging directory and temporary repository follow the output directory.
+
 ## Verification
 
 Flatpak 1.18.4 exported the bundle and installed it into a temporary user installation with the system Freedesktop 26.08 runtime. The default launcher reported 1.1, opened its dashboard and tray on nested X11, and queried quota from a simulated Codex executable located outside the sandbox. The sandboxed version check, host CLI help, exported menu metadata, and package-management guidance also passed. Account sign-in, live quota recovery, accessibility delivery on a Wayland desktop, and automatic startup at a real login were outside this test.
 
 An isolated test bus initially inherited the real session's document-portal cache location and produced a mount warning. Starting that bus with temporary XDG cache and runtime directories allowed the document portal to start normally. The bundle does not require that test environment for routine installation.
+
+The later 1.1 smoke test passed a fresh isolated install, both launcher version checks and terminal help. Keep an isolated test's temporary `XDG_RUNTIME_DIR` short: a deeply nested runtime path prevented the Flatpak helper from creating its PKCS#11 Unix socket. These are retained historical observations, not a new verification of current Flatpak versions.
+
+## Maintainer review before a Flathub submission
+
+The 2026-11-23 handoff identified these remaining checks. Recheck the linked policies and current runtime requirements before acting; this investigation does not establish current Flathub acceptance.
+
+- Agree on the supported provider integrations and host permissions with reviewers. Exercise actual target selection and recovery with the proposed permissions, including Codex routing, provider identity, X11 and Wayland. A successful linter check alone does not verify those integrations.
+- Check the runtime against `pyproject.toml` and the Linux build recipe: GTK 3, PyGObject, Cairo, AT-SPI, XApp and Ayatana AppIndicator. Pin source and build dependencies and make the build work offline.
+- Prepare matching desktop ID, icon and AppStream metadata, with current screenshots, release metadata, license and content rating. Run the official local build, install and linter checks and inspect the installed permissions. See the [submission checks](https://docs.flathub.org/docs/for-app-authors/submission) and [linter documentation](https://docs.flathub.org/docs/for-app-authors/linter).
+- The handoff left manifest authorship, disclosure, submission and reviewer responses with the human maintainer under the policy described above. No submission-ready manifest or Flathub review was produced.
