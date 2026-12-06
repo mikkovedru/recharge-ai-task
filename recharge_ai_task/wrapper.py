@@ -235,7 +235,8 @@ def run_wrapper(config: WrapperConfig) -> int:
     try:
         from shutil import get_terminal_size
 
-        size = get_terminal_size(fallback=(rows, cols))
+        # shutil's fallback is (columns, lines).
+        size = get_terminal_size(fallback=(cols, rows))
         rows, cols = size.lines, size.columns
     except Exception:
         pass

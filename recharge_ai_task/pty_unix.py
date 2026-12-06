@@ -84,7 +84,8 @@ def install_resize_handler(session: UnixPtySession):
         return lambda: None
 
     def _on_resize(_signum, _frame):
-        size = shutil.get_terminal_size(fallback=(24, 120))
+        # shutil's fallback is (columns, lines).
+        size = shutil.get_terminal_size(fallback=(120, 24))
         session.resize(size.lines, size.columns)
 
     previous = signal.getsignal(signal.SIGWINCH)
