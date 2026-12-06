@@ -1653,8 +1653,9 @@ class TargetPicker(Gtk.Window):
             self._message(f"Cannot validate delivery settings: {exc}", "error")
             return False
         if invalid:
+            from .delivery_status import status_summary
             self._message("Enter a message for targets with Send message enabled: " +
-                          ", ".join(t.title for t in invalid), "warning")
+                          ", ".join(f"{t.title} [{status_summary(t)}]" for t in invalid), "warning")
             return False
         return True
 
@@ -1671,9 +1672,9 @@ class TargetPicker(Gtk.Window):
             accepted = sum(r.success and not r.skipped for r in results)
             skipped = sum(r.skipped for r in results)
             failed = sum(not r.success for r in results)
-            detail = "\n".join(f"{r.target.title} [{r.target.id}]: {r.detail}" for r in results)
+            from .delivery_status import append_status
             for result in results:
-                self._message(f"{result.target.title} [{result.target.id}]: {result.detail}",
+                self._message(f"{result.target.title} [{result.target.id}]: {append_status(result.detail, result.target)}",
                               "error" if not result.success else "warning" if result.skipped else "success", provider=result.target.provider)
             self._message(f"Signals: {accepted} accepted, {skipped} skipped, {failed} failed.",
                           "error" if failed else "warning" if skipped else "success")

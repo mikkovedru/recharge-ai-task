@@ -1,10 +1,51 @@
 """Load exact chats before using live task/Goal state for delivery decisions."""
+from dataclasses import replace
 import time
 import logging
 
 from .activity import record
 
 LOAD_SECONDS = 8
+
+
+def snapshot_statuses(snapshot):
+    from .targets import task_status, goal_status
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    task_text = task_status(snapshot.get("task"))
+    goal = snapshot.get("goal")
+    goal_text = (goal_status(goal) if goal is not None else "No goal") if snapshot.get("goal_available", "goal" in snapshot) else "Unavailable"
+    return task_text, goal_text
+
+
+def with_snapshot(target, snapshot):
+    if not isinstance(snapshot, dict) or not snapshot:
+        return target
+    task_text, goal_text = snapshot_statuses(snapshot)
+    return replace(target, task_status=task_text, goal_status=goal_text)
+
+
+def status_summary(target, *, snapshot=None):
+    from .status_display import message_status_label
+    if isinstance(snapshot, dict) and snapshot:
+        task_text, goal_text = snapshot_statuses(snapshot)
+    else:
+        task_text = getattr(target, "task_status", None) or "Unavailable"
+        goal_text = getattr(target, "goal_status", None) or "Unavailable"
+    if goal_text == "Usage limited":
+        goal_text = "Stopped by quota"
+    label = message_status_label(task_text)
+    message_part = f"{label} ({task_text})" if label != task_text else label
+    return f"Message status: {message_part}; Goal status: {goal_text}"
+
+
+def append_status(detail, target, *, snapshot=None):
+    summary = status_summary(target, snapshot=snapshot)
+    text = str(detail or "").strip()
+    if not text:
+        return summary
+    if "Message status:" in text or "Message/task status:" in text:
+        return text
+    return f"{text} [{summary}]"
 
 
 def known(snapshot):
@@ -16,12 +57,10 @@ def known(snapshot):
 
 
 def log_decision(target, snapshot, decision, *, source="automatic", action="decision", status="checking"):
-    from .targets import task_status, goal_status
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     task = snapshot.get("task")
     goal = snapshot.get("goal")
-    task_text = task_status(task)
-    goal_text = (goal_status(goal) if goal is not None else "No goal") if snapshot.get("goal_available", "goal" in snapshot) else "Unavailable"
+    task_text, goal_text = snapshot_statuses(snapshot)
     raw_task = task.get("type") if isinstance(task, dict) else None
     detail = f"Message/task status: {task_text} ({raw_task or 'unavailable'}); Goal status: {goal_text} ({goal or 'none'}). Decision: {decision}"
     record(target, source, action, status, detail)

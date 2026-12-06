@@ -53,13 +53,14 @@ def from_dict(data):
     state = WatchState(**data)
     if state.in_flight:
         from .activity import record
+        from .delivery_status import append_status
         from .targets import Target
         identity = json.loads(state.in_flight[0])
         target = Target(identity[-3], identity[-1], state.in_flight[1], instance=identity[-2],
                         provider=identity[0] if len(identity) == 4 else "codex",
                         project_name=state.in_flight[2] if len(state.in_flight) > 2 else "")
         record(target, "automatic", "signals", "uncertain",
-               "The previous worker stopped during delivery. Check this chat before sending again manually.")
+               append_status("The previous worker stopped during delivery. Check this chat before sending again manually.", target))
         state.delivered.add(state.in_flight[0])
         state.in_flight = None
     return state

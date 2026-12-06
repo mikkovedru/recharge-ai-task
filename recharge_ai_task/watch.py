@@ -314,10 +314,15 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     saved = config.settings_provider()
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
                     if latest is None:
-                        result = DeliveryResult(target, True, "Skipped — target is no longer enabled", skipped=True)
+                        from .activity import record
+                        from .delivery_status import append_status
+                        detail = "Skipped — target is no longer enabled"
+                        record(target, "automatic", "signals", "skipped", append_status(detail, target))
+                        result = DeliveryResult(target, True, detail, skipped=True)
                         state.delivered.add(target.key)
                         state.in_flight = None
                         checkpoint()
+                        status(f"{target_label(target)} [{target.id}]: {append_status(detail, target)}")
                         continue
                     delivery_target = replace(target, custom_prompt=latest.custom_prompt,
                         custom_prompt_once=latest.custom_prompt_once)
@@ -334,8 +339,9 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 from .session_catalog import quota_profile_matches
                 if not quota_profile_matches(target):
                     from .activity import record
+                    from .delivery_status import append_status
                     detail = "This saved chat belongs to another provider profile; its quota was not checked. Restore that profile or choose a currently discovered chat."
-                    record(target, "automatic", "signals", "failed", detail)
+                    record(target, "automatic", "signals", "failed", append_status(detail, target))
                     result = DeliveryResult(target, False, detail, retryable=False)
                 elif target.new_chat is not None:
                     from .queued_chats import execute
@@ -352,7 +358,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                         enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
             except Exception as exc:
                 from .activity import record
-                record(target, "automatic", "signals", "failed", str(exc))
+                from .delivery_status import append_status
+                record(target, "automatic", "signals", "failed", append_status(str(exc), target))
                 result = DeliveryResult(target, False, str(exc))
             completed = set(state.completed_actions.get(target.key, [])) | set(result.completed_actions)
             state.completed_actions[target.key] = sorted(completed)
@@ -360,7 +367,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 state.delivered.add(target.key)
             state.in_flight = None
             checkpoint()
-            status(f"{target_label(target)} [{target.id}]: {result.detail}")
+            from .delivery_status import append_status
+            status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
             state.progress = observation("delivering")
 
         state.pending = any(target.key not in state.delivered for target in targets)

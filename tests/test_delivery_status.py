@@ -143,3 +143,118 @@ def test_completed_work_finishes_pending_startup_without_recreating(tmp_path,mon
     result=queued_chats.execute(queued,'Default')
     assert result.skipped and queued_chats.snapshot(queued.key)['phase']=='started'
     assert not queued_chats.needs_start(queued)
+
+
+def test_status_summary_and_append_status_formatting():
+    codex_target=replace(TARGET,task_status='Running',goal_status='Usage limited')
+    assert delivery_status.status_summary(codex_target)=='Message status: Turn in progress (Running); Goal status: Stopped by quota'
+    agy_target=Target('session','agy-1','Agy Chat',provider='antigravity',task_status='Idle',goal_status='No goal')
+    assert delivery_status.append_status('Antigravity accepted the message',agy_target)==(
+        'Antigravity accepted the message [Message status: No active turn (Idle); Goal status: No goal]'
+    )
+    existing='Message/task status: Idle (idle); Goal status: Complete (complete). Decision: skip'
+    assert delivery_status.append_status(existing,codex_target)==existing
+    already=delivery_status.append_status('Skipped',agy_target)
+    assert delivery_status.append_status(already,agy_target)==already
+
+
+def test_activity_log_records_verified_statuses_when_sending_and_skipping(monkeypatch):
+    # Initial target starts with stale Unavailable statuses; live verification discovers Idle + No goal.
+    stale=replace(TARGET,task_status='Not loaded',goal_status='Unavailable')
+    install(monkeypatch,[state('idle',None)])
+    result=delivery.send_signals([stale],'Continue')[0]
+    assert result.success and not result.skipped
+    rows=ActivityLog().read()
+    prompt_row=next(r for r in rows if r['action']=='prompt' and r['status']=='accepted')
+    signal_row=next(r for r in rows if r['action']=='signals' and r['status']=='verified')
+    for row in (prompt_row,signal_row):
+        assert 'Message status: No active turn (Idle)' in row['detail']
+        assert 'Goal status: No goal' in row['detail']
+
+
+def test_activity_log_records_statuses_for_non_codex_session_and_skipped_targets(monkeypatch):
+    agy_target=Target('session','agy-1','Agy Chat',provider='antigravity',cwd='/tmp',
+                      send_prompt=True,send_goal=False,task_status='Idle',goal_status='No goal')
+    from recharge_ai_task import session_delivery
+    monkeypatch.setattr(session_delivery,'continue_session',lambda target,text:'Antigravity accepted the message in saved chat agy-1')
+    sent=delivery.send_signals([agy_target],'Continue',manual=True)[0]
+    assert sent.success and not sent.skipped
+    rows=ActivityLog().read()
+    for action,status in (('prompt','accepted'),('signals','verified')):
+        row=next(r for r in rows if r['action']==action and r['status']==status)
+        assert 'Message status: No active turn (Idle)' in row['detail']
+        assert 'Goal status: No goal' in row['detail']
+
+    # Skip due to empty prompt or limit reached still logs Message status and Goal status.
+    no_actions=replace(agy_target,id='agy-2',send_prompt=False,send_goal=False,task_status='Saved',goal_status='No goal')
+    skipped=delivery.send_signals([no_actions],'Continue')[0]
+    assert skipped.skipped
+    skip_row=ActivityLog().read()[-1]
+    assert skip_row['action']=='signals' and skip_row['status']=='skipped'
+    assert 'Message status: Saved session (Saved)' in skip_row['detail']
+    assert 'Goal status: No goal' in skip_row['detail']
+
+    # Skip due to running live task logs the verified live statuses on both prompt and signals rows.
+    install(monkeypatch,[state('active','active')])
+    running_skip=delivery.send_signals([replace(TARGET,task_status='Idle',goal_status='Unavailable')],'Continue')[0]
+    assert running_skip.skipped
+    recent=ActivityLog().read()[-2:]
+    for row in recent:
+        assert row['status']=='skipped'
+        assert 'Message status: Turn in progress (Running)' in row['detail']
+        assert 'Goal status: Active' in row['detail']
+
+
+def test_activity_log_records_verified_statuses_on_send_failure_and_uncertain(monkeypatch):
+    from recharge_ai_task.codex_ipc import DeliveryUncertain
+    calls=install(monkeypatch,[state('idle','error')])
+    with delivery._desktop_connection(TARGET) as desktop:
+        desktop.send=lambda *a:(_ for _ in ()).throw(DeliveryUncertain('Timed out waiting for acknowledgement'))
+    result=delivery.send_signals([replace(TARGET,task_status='Not loaded',goal_status='Unavailable')],'Continue')[0]
+    assert not result.success and result.uncertain
+    rows=ActivityLog().read()[-2:]
+    for row in rows:
+        assert row['status']=='uncertain'
+        assert 'Message status: No active turn (Idle)' in row['detail']
+        assert 'Goal status: Error' in row['detail']
+
+    # Crashed worker recovery in watch_state also records Message status and Goal status.
+    from recharge_ai_task import watch_state
+    import json
+    watch_state.from_dict({'in_flight':[json.dumps(['codex','thread','/profile','chosen']),'Chat','proj']})
+    recovered=ActivityLog().read()[-1]
+    assert recovered['status']=='uncertain'
+    assert 'Message status:' in recovered['detail'] and 'Goal status:' in recovered['detail']
+
+
+def test_watch_log_includes_message_and_goal_statuses_when_not_sending(monkeypatch):
+    import threading
+    from recharge_ai_task import antigravity, session_catalog, watch
+    from recharge_ai_task.config import AppConfig
+    from recharge_ai_task.quota import Quota, RateWindow
+    target=Target('session','s-1','Saved Chat',provider='antigravity',instance='/other-profile',
+                  send_prompt=True,send_goal=False,task_status='Idle',goal_status='No goal')
+    cfg=AppConfig(provider='antigravity',desktop_targets=[target.to_dict()],recipient_keys=[target.key],
+                  continue_prompt='Continue',grace_seconds=0,poll_seconds=1)
+    cfg.save()
+    lines=[]
+    stop=threading.Event()
+    def record_status(text):
+        lines.append(text)
+        if 'Saved Chat' in text:
+            stop.set()
+    monkeypatch.setattr(watch,'_log_status',record_status)
+    monkeypatch.setattr(antigravity,'fetch_antigravity_quota',lambda binary=None: Quota(
+        'antigravity',RateWindow(20,300,9999999999),None,False,
+    ))
+    monkeypatch.setattr(session_catalog,'quota_profile_matches',lambda t: False)
+    state=watch.WatchState(pending=True,wake_at=0)
+    watch.run_desktop_watch(watch.WatchConfig(
+        provider='antigravity',desktop_targets=(target,),continue_prompt='Continue',
+        grace_seconds=0,poll_seconds=1,state=state,
+        settings_provider=AppConfig.load,
+    ),stop)
+    assert any('Saved Chat' in line and 'Message status: No active turn (Idle); Goal status: No goal' in line for line in lines)
+    last_row=ActivityLog().read()[-1]
+    assert last_row['status']=='failed'
+    assert 'Message status: No active turn (Idle); Goal status: No goal' in last_row['detail']

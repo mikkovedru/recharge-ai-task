@@ -178,7 +178,10 @@ class ActionBudget:
 
     def report(self, action, status, detail=""):
         from .activity import record
+        from .delivery_status import append_status
         self.outcomes[action] = status
+        if status in {"accepted", "verified", "skipped", "failed", "uncertain"}:
+            detail = append_status(detail, self.target)
         record(self.target, self.source, action, status, detail, self.message if action == "prompt" else "")
 
     def mark_uncertain(self, action, detail):
@@ -221,6 +224,8 @@ class ActionBudget:
                 self._finish(attempt, "failed", str(exc))
                 self.report(action, "failed", str(exc))
             raise
+        if hasattr(result, "target") and getattr(result, "target", None) is not None:
+            self.target = result.target
         if hasattr(result, "success") and (not result.success or result.skipped):
             state = "uncertain" if getattr(result, "uncertain", False) else "failed"
             self._finish(attempt, state, result.detail)

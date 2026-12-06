@@ -185,7 +185,8 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
         if getattr(exc, "target", None):
             actual = exc.target
         _update(target.key, phase=phase, actual=actual, completed=completed, detail=str(exc), owner=os.getpid())
-        record(target, "automatic", "startup", "uncertain" if uncertain else "failed", str(exc))
+        from .delivery_status import append_status
+        record(target, "automatic", "startup", "uncertain" if uncertain else "failed", append_status(str(exc), target))
         return DeliveryResult(target, False, str(exc), retryable=not uncertain, uncertain=uncertain)
     finally:
         with closing(_db()) as db, db:

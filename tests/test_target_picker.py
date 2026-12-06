@@ -344,6 +344,7 @@ def check():
         idle()
         assert deliveries == [([("beta", False, True), ("alpha", True, False)], "Continue", True)]
         assert "Signals: 2 accepted, 0 skipped, 0 failed" in window.status.latest_text
+        assert "Message status:" in window.status.text() and "Goal status:" in window.status.text()
         window.signal_buffer.set_text("First line\nSecond line\n\nFinal line")
         window.send()
         idle()
@@ -367,6 +368,7 @@ def check():
         window._toggle(None, path_for("alpha"), "send_prompt")
         window.send()
         assert "Enter a message" in window.status.latest_text and window.status.latest_level == "warning"
+        assert "Message status:" in window.status.latest_text and "Goal status:" in window.status.latest_text
         window.signal_buffer.set_text("Continue")
         idle()
         # Monitoring status shares the heading; startup information lives in Settings.
