@@ -113,18 +113,20 @@ class LimitWatcher:
 
         now = dt.datetime.now().astimezone()
 
-        match = LIMIT_AT_RE.search(self._buf)
-        if match:
+        # Prefer the newest readable message. Wording such as "try again in a
+        # moment" or a clock split across PTY reads is not a timer: skip it
+        # instead of raising, because the wrapper's output proxy calls this on
+        # every chunk, and an older unreadable message must not hide a newer one.
+        candidates = []
+        for pattern, absolute in ((LIMIT_AT_RE, True), (LIMIT_IN_RE, False)):
+            candidates.extend((match.end(), absolute, match) for match in pattern.finditer(self._buf))
+        for _end, absolute, match in sorted(candidates, key=lambda item: item[0], reverse=True):
             raw = match.group(1).strip().rstrip(" .)")
-            reset_at = int(parse_absolute_time(raw, now).timestamp())
-            return reset_at, raw
-
-        match = LIMIT_IN_RE.search(self._buf)
-        if match:
-            raw = match.group(1).strip().rstrip(" .)")
-            reset_at = int((now + parse_duration(raw)).timestamp())
-            return reset_at, raw
-
+            try:
+                reset = parse_absolute_time(raw, now) if absolute else now + parse_duration(raw)
+            except ValueError:
+                continue
+            return int(reset.timestamp()), raw
         return None
 
     def reset(self) -> None:

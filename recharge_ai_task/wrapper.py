@@ -280,11 +280,17 @@ def run_wrapper(config: WrapperConfig) -> int:
                 continue
             sys.stdout.write(data)
             sys.stdout.flush()
-            detected = watcher.feed(data)
-            if observation and getattr(watcher, "native_retry", False):
-                observation.update("native")
-            if detected:
-                handle_limit(detected)
+            try:
+                detected = watcher.feed(data)
+                if observation and getattr(watcher, "native_retry", False):
+                    observation.update("native")
+                if detected:
+                    handle_limit(detected)
+            except Exception as exc:
+                # This thread is the only output proxy. If limit handling fails,
+                # keep the terminal usable instead of freezing it silently.
+                _log(f"[recharge-ai-task] Limit handling failed; continuing without auto-continue for this message: {exc}")
+                watcher.reset()
 
     def handle_limit(detected: tuple[int, str]) -> None:
         nonlocal goal_resume_pending, waiting_for_reset
