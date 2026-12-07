@@ -928,11 +928,12 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
         monkeypatch.setattr(target_delivery.subprocess, "check_output", lambda *_a, **_kw: "4242\n")
         monkeypatch.setattr(session_delivery.subprocess, "check_output", lambda *_a, **_kw: "4242\n")
 
-        # 1. With sendMessageShortcut=modEnter, _send_window sends ctrl+Return; when SQLite confirms, send succeeds.
+        # 1. With sendMessageShortcut=modEnter, _send_window holds Control_L across Return in LIFO order;
+        # when SQLite confirms, send succeeds.
         commands = []
         def run_confirm(args, **_kw):
             commands.append(args)
-            if args[:3] == ["xdotool", "key", "--clearmodifiers"] and args[3] == "ctrl+Return":
+            if args == ["xdotool", "keyup", "Control_L"]:
                 with sqlite3.connect(db_file) as db:
                     db.execute("INSERT INTO steps VALUES (?,?,?)", (1, 14, _pb_bytes(1, _pb_bytes(2, b"Continue"))))
         monkeypatch.setattr(target_delivery.subprocess, "run", run_confirm)
@@ -943,8 +944,30 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
         )
         res_ok = target_delivery.send_signals([active_target], "Continue", manual=True, key_delay=0)[0]
         assert res_ok.success and not res_ok.uncertain
-        assert ["xdotool", "key", "--clearmodifiers", "ctrl+Return"] in commands
+        assert ["xdotool", "keydown", "--clearmodifiers", "Control_L"] in commands
+        assert ["xdotool", "key", "--delay", "40", "Return"] in commands
+        assert ["xdotool", "keyup", "Control_L"] in commands
+        assert commands.index(["xdotool", "keydown", "--clearmodifiers", "Control_L"]) < commands.index(["xdotool", "key", "--delay", "40", "Return"]) < commands.index(["xdotool", "keyup", "Control_L"])
         assert ["xdotool", "key", "--clearmodifiers", "Return"] not in commands
+
+        # 1b. With sendMessageShortcut=modEnter, if the first Ctrl+Enter does not confirm,
+        # verification retries Ctrl+Enter once while the window still has focus.
+        retry_state = {"ups": 0}
+        orig_verify_retry = session_delivery._send_and_verify_antigravity_window
+        monkeypatch.setattr(
+            session_delivery, "_send_and_verify_antigravity_window",
+            lambda *a, **kw: orig_verify_retry(*a, **{**kw, "verify_timeout": 0.4}),
+        )
+        def run_retry(args, **_kw):
+            if args == ["xdotool", "keyup", "Control_L"]:
+                retry_state["ups"] += 1
+                if retry_state["ups"] == 2:
+                    with sqlite3.connect(db_file) as db:
+                        db.execute("INSERT INTO steps VALUES (?,?,?)", (2, 14, _pb_bytes(1, _pb_bytes(2, b"Retried"))))
+        monkeypatch.setattr(target_delivery.subprocess, "run", run_retry)
+        res_retry = target_delivery.deliver_targets([active_target], "Retried", manual=True, key_delay=0)[0]
+        assert res_retry.success and retry_state["ups"] == 2
+        monkeypatch.setattr(session_delivery, "_send_and_verify_antigravity_window", orig_verify_retry)
 
         # 2. If text is typed into the box but NOT submitted (no SQLite step or run state change),
         # delivery MUST NOT log green accepted/verified — it must raise DeliveryUncertain and log RED (error).
@@ -972,19 +995,21 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
         win_fail = target_delivery.deliver_targets([win_target], "Window unsent", key_delay=0)[0]
         assert not win_fail.success and win_fail.uncertain and not win_fail.retryable
 
-        # 4. Unconfigured shortcut tries Return first, then falls back to ctrl+Return when SQLite has not advanced.
+        # 4. Unconfigured shortcut tries Return first, then falls back to LIFO Ctrl+Return when SQLite has not advanced.
         (desktop_cfg / "app_storage.json").unlink()
         fallback_cmds = []
         def run_fallback(args, **_kw):
             fallback_cmds.append(args)
-            if args[:3] == ["xdotool", "key", "--clearmodifiers"] and args[3] == "ctrl+Return":
+            if args == ["xdotool", "keyup", "Control_L"]:
                 with sqlite3.connect(db_file) as db:
-                    db.execute("INSERT INTO steps VALUES (?,?,?)", (2, 14, _pb_bytes(1, _pb_bytes(2, b"Fallback"))))
+                    db.execute("INSERT INTO steps VALUES (?,?,?)", (3, 14, _pb_bytes(1, _pb_bytes(2, b"Fallback"))))
         monkeypatch.setattr(target_delivery.subprocess, "run", run_fallback)
         res_fb = target_delivery.deliver_targets([active_target], "Fallback", manual=True, key_delay=0)[0]
         assert res_fb.success
         assert ["xdotool", "key", "--clearmodifiers", "Return"] in fallback_cmds
-        assert ["xdotool", "key", "--clearmodifiers", "ctrl+Return"] in fallback_cmds
+        assert ["xdotool", "keydown", "--clearmodifiers", "Control_L"] in fallback_cmds
+        assert ["xdotool", "key", "--delay", "40", "Return"] in fallback_cmds
+        assert ["xdotool", "keyup", "Control_L"] in fallback_cmds
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
@@ -1009,7 +1034,11 @@ def test_codex_window_respects_cmd_or_ctrl_enter_keybinding(tmp_path, monkeypatc
 
     res = target_delivery.deliver_targets([win], "Continue Codex", key_delay=0)[0]
     assert res.success
-    assert commands[-1] == ["xdotool", "key", "--clearmodifiers", "ctrl+Return"]
+    assert commands[-3:] == [
+        ["xdotool", "keydown", "--clearmodifiers", "Control_L"],
+        ["xdotool", "key", "--delay", "40", "Return"],
+        ["xdotool", "keyup", "Control_L"],
+    ]
 
 
 def test_antigravity_acp_rejects_cancelled_stop_and_honors_configured_auto_mode(tmp_path, monkeypatch):

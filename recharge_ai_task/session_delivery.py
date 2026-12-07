@@ -704,7 +704,7 @@ def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1,
         now = time.monotonic()
         if now >= deadline:
             break
-        if (not configured and not tried_mod_fallback and not win.instance.startswith("atspi:")
+        if (configured in ("", "modEnter") and not tried_mod_fallback and not win.instance.startswith("atspi:")
                 and now - started >= min(1.5, verify_timeout / 2)):
             tried_mod_fallback = True
             try:

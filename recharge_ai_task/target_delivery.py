@@ -243,10 +243,16 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                 if actions is not None:
                     actions.target = target
                 log_decision(target, snapshot, "evaluate native Goal recovery using verified live status", source=source)
-                if snapshot.get("goal") == "complete":
+                stale_completed = (
+                    snapshot.get("goal") == "complete"
+                    and snapshot.get("goal_current") is False
+                    and goal is not None
+                    and goal.get("status") != "complete"
+                )
+                if snapshot.get("goal") == "complete" and not stale_completed:
                     log_decision(target, snapshot, "skip Goal: work is complete", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — goal is complete", skipped=True, terminal_state="complete")
-                if snapshot.get("goal") is not None and not goal_allowed(snapshot["goal"], manual=manual):
+                if snapshot.get("goal") is not None and not stale_completed and not goal_allowed(snapshot["goal"], manual=manual):
                     log_decision(target, snapshot, "skip Goal: live Goal is protected or intentionally paused", source=source, status="skipped")
                     return DeliveryResult(target, True, f"Skipped — live goal is {snapshot['goal']}", skipped=True)
                 if require_goal and goal is None:
@@ -395,11 +401,24 @@ def _press_window_submit(target, shortcut, enter_presses, key_delay, *, check_fo
                 user32.keybd_event(0x0D, 0, 2, 0)
             time.sleep(key_delay)
         return
-    key_name = "ctrl+Return" if shortcut == "modEnter" else "Return"
     for _ in range(max(1, enter_presses)):
         if check_focus is not None:
             check_focus()
-        subprocess.run(["xdotool", "key", "--clearmodifiers", key_name], check=True, timeout=3)
+        if shortcut == "modEnter":
+            # `xdotool key ctrl+Return` releases Control_L before Return in forward
+            # order within ~12ms, which Electron/Chromium composers can drop.
+            # Hold Control_L explicitly across Return press/release (LIFO order).
+            subprocess.run(["xdotool", "keydown", "--clearmodifiers", "Control_L"], check=True, timeout=3)
+            try:
+                if key_delay > 0:
+                    time.sleep(min(0.06, key_delay))
+                subprocess.run(["xdotool", "key", "--delay", "40", "Return"], check=True, timeout=3)
+                if key_delay > 0:
+                    time.sleep(min(0.06, key_delay))
+            finally:
+                subprocess.run(["xdotool", "keyup", "Control_L"], check=False, timeout=3)
+        else:
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=3)
         time.sleep(key_delay)
 
 
@@ -441,9 +460,9 @@ def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None
                 raise RuntimeError("Focus moved away from the selected AI window")
         check_focus()
         try:
-            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text], check=True, timeout=10)
+            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "5", "--", text], check=True, timeout=15)
             if key_delay > 0:
-                time.sleep(key_delay)
+                time.sleep(max(key_delay, 0.25))
             _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_focus)
         except Exception as exc:
             raise DeliveryUncertain("Window input may have been entered; check its composer before retrying manually") from exc
