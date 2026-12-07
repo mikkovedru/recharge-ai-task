@@ -91,6 +91,32 @@ def muse_home():
     return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))).expanduser() / "muse"
 
 
+def _muse_session_index(home, *, session_id=None):
+    index_db = Path(home) / "session-index.db"
+    try:
+        if not index_db.is_file() or index_db.is_symlink() or not index_db.resolve().is_relative_to(Path(home).resolve()):
+            return {}
+        with closing(sqlite3.connect(f"file:{quote(str(index_db))}?mode=ro", uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
+            if "session_id" not in columns:
+                return {}
+            wanted = [col for col in (
+                "session_id", "workspace_root", "title", "effective_long_title",
+                "session_name", "logged_session_name", "first_user_prompt",
+                "updated_at_us", "msp_updated_at_us", "msp_last_activity_at_us",
+                "msp_title", "msp_first_user_prompt", "status", "msp_kind", "msp_parent_session_id",
+            ) if col in columns]
+            query = f"SELECT {','.join(wanted)} FROM sessions"
+            params = ()
+            if session_id is not None:
+                query += " WHERE session_id=?"
+                params = (session_id,)
+            return {row["session_id"]: dict(row) for row in db.execute(query, params) if isinstance(row["session_id"], str)}
+    except (OSError, sqlite3.Error):
+        return {}
+
+
 def _title(value):
     return " ".join(value.split())[:160] if isinstance(value, str) else ""
 
@@ -296,7 +322,7 @@ def _records(path):
             yield value
 
 
-def read_session(path, provider, home, *, claude_index=None):
+def read_session(path, provider, home, *, claude_index=None, muse_index=None):
     path, home = Path(path), Path(home)
     session_id = path.stem if provider == "claude" else path.parent.name
     try:
@@ -305,6 +331,13 @@ def read_session(path, provider, home, *, claude_index=None):
         return None
     if provider == "claude" and isinstance(claude_index, dict) and claude_index.get("isSidechain") is True:
         return None
+    if provider == "muse" and isinstance(muse_index, dict):
+        if muse_index.get("msp_parent_session_id"):
+            return None
+        if str(muse_index.get("msp_kind") or "").strip().lower() in {"subagent", "side", "side_chat", "sidechat", "child"}:
+            return None
+        if str(muse_index.get("status") or "").strip().lower() in {"deleted", "archived"}:
+            return None
     stat = path.stat()
     cache_key = (provider, str(home), str(path))
     index_sig = None
@@ -315,6 +348,20 @@ def read_session(path, provider, home, *, claude_index=None):
             claude_index.get("firstPrompt"),
             claude_index.get("projectPath"),
             claude_index.get("modified"),
+        )
+    elif provider == "muse" and isinstance(muse_index, dict):
+        index_sig = (
+            muse_index.get("workspace_root"),
+            muse_index.get("session_name"),
+            muse_index.get("logged_session_name"),
+            muse_index.get("effective_long_title"),
+            muse_index.get("title"),
+            muse_index.get("msp_title"),
+            muse_index.get("first_user_prompt"),
+            muse_index.get("msp_first_user_prompt"),
+            muse_index.get("updated_at_us"),
+            muse_index.get("msp_updated_at_us"),
+            muse_index.get("msp_last_activity_at_us"),
         )
     signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns, index_sig)
     cached = _cache.get(cache_key)
@@ -354,9 +401,9 @@ def read_session(path, provider, home, *, claude_index=None):
             if record.get("payload_type") == "runtime.session.metadata":
                 metadata = payload.get("record") or {}
                 cwd = metadata.get("workspace_root") or cwd
-                title = _title(metadata.get("title") or metadata.get("name")) or title
+                auto_title = _title(metadata.get("title") or metadata.get("name")) or auto_title
             if record.get("payload_type") in ("session.renamed", "runtime.session.name", "runtime.session.name_assigned"):
-                title = _title(payload.get("name") or payload.get("title")) or title
+                explicit_title = _title(payload.get("name") or payload.get("title")) or explicit_title
             event = payload.get("event") or {}
             if not prompt:
                 prompt = _title(payload.get("prompt") or event.get("prompt"))
@@ -373,6 +420,20 @@ def read_session(path, provider, home, *, claude_index=None):
         if updated is None:
             updated = stat.st_mtime
         title = explicit_title or auto_title or prompt or last_prompt
+    else:
+        if isinstance(muse_index, dict):
+            if not cwd and isinstance(muse_index.get("workspace_root"), str) and muse_index["workspace_root"].strip():
+                cwd = muse_index["workspace_root"]
+            explicit_title = explicit_title or _title(muse_index.get("session_name") or muse_index.get("logged_session_name"))
+            auto_title = auto_title or _title(muse_index.get("effective_long_title") or muse_index.get("title") or muse_index.get("msp_title"))
+            prompt = prompt or _title(muse_index.get("first_user_prompt") or muse_index.get("msp_first_user_prompt"))
+            for key in ("msp_last_activity_at_us", "msp_updated_at_us", "updated_at_us"):
+                stamp = muse_index.get(key)
+                if type(stamp) is int and 0 < stamp < 253402300800000000:
+                    updated = max(updated or 0, stamp / 1_000_000)
+        if updated is None:
+            updated = stat.st_mtime
+        title = explicit_title or auto_title or prompt
     if not cwd:
         return None  # Do not guess project paths by decoding directory names.
     result = Target("session", session_id, title or prompt or session_id,
@@ -407,11 +468,13 @@ def discover_sessions(provider):
         paths = (home / "projects").glob("*/*.jsonl")
         live_claude = _live_claude_sessions(home)
         project_indexes = {}
+        muse_indexes = {}
     elif provider == "muse":
         home = muse_home()
         paths = (home / "sessions").glob("*/*/*/*/session.jsonl")
         live_claude = {}
         project_indexes = {}
+        muse_indexes = _muse_session_index(home)
     else:
         raise ValueError("Unsupported local session provider")
     result = Inventory()
@@ -420,12 +483,15 @@ def discover_sessions(provider):
             if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()):
                 continue
             claude_entry = None
+            muse_entry = None
             if provider == "claude":
                 parent_key = str(path.parent)
                 if parent_key not in project_indexes:
                     project_indexes[parent_key] = _claude_project_index(path.parent, home)
                 claude_entry = project_indexes[parent_key].get(path.stem)
-            target = read_session(path, provider, home, claude_index=claude_entry)
+            else:
+                muse_entry = muse_indexes.get(path.parent.name)
+            target = read_session(path, provider, home, claude_index=claude_entry, muse_index=muse_entry)
             if target:
                 if provider == "claude" and target.id in live_claude:
                     target = replace(target, status="Open in Claude Code")
@@ -458,7 +524,8 @@ def validate_session(target):
     if not path.resolve().is_relative_to(expected.resolve()) or path.is_symlink():
         raise ValueError("Session transcript does not belong to its provider profile")
     claude_entry = _claude_project_index(path.parent, root).get(path.stem) if target.provider == "claude" else None
-    fresh = read_session(path, target.provider, root, claude_index=claude_entry)
+    muse_entry = _muse_session_index(root, session_id=path.parent.name).get(path.parent.name) if target.provider == "muse" else None
+    fresh = read_session(path, target.provider, root, claude_index=claude_entry, muse_index=muse_entry)
     if fresh is None or fresh.id != target.id or fresh.cwd != target.cwd:
         raise ValueError("Session identity or project changed; refresh the chat list")
     if target.provider == "claude" and fresh.id in _live_claude_sessions(root):

@@ -498,3 +498,66 @@ def test_claude_delivery_assistant_acceptance_list_content_errors_and_active_sub
     assert delivery.active_session(target) is True
     monkeypatch.setattr(delivery.psutil, 'process_iter', lambda *_: [same_pid])
     assert delivery.active_session(target) is True
+
+
+def test_muse_v1425_session_index_filtering_renames_subcommands_and_errors(tmp_path, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+
+    main_target = saved(tmp_path, 'muse')
+    sub_target = saved(tmp_path, 'muse')
+    deleted_target = saved(tmp_path, 'muse')
+    muse_root = Path(main_target.instance)
+    monkeypatch.setenv('XDG_DATA_HOME', str(muse_root.parent))
+
+    with sqlite3.connect(muse_root / 'session-index.db') as db:
+        db.execute("""CREATE TABLE sessions (
+            session_id TEXT PRIMARY KEY, workspace_root TEXT, title TEXT, effective_long_title TEXT,
+            session_name TEXT, logged_session_name TEXT, first_user_prompt TEXT,
+            updated_at_us INTEGER, msp_updated_at_us INTEGER, msp_last_activity_at_us INTEGER,
+            status TEXT, msp_kind TEXT, msp_parent_session_id TEXT)""")
+        db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+            (main_target.id, main_target.cwd, 'Short', 'Long Effective Title', 'Renamed In Index', '',
+             'Build a useful app', 1794045700000000, 1794045800000000, 1794045900000000, 'active', 'primary', None),
+            (sub_target.id, sub_target.cwd, 'Child', '', '', '', 'Subtask',
+             1794045700000000, 1794045700000000, 1794045700000000, 'active', 'subagent', main_target.id),
+            (deleted_target.id, deleted_target.cwd, 'Deleted', '', '', '', 'Old',
+             1794045700000000, 1794045700000000, 1794045700000000, 'deleted', 'primary', None),
+        ])
+
+    inv = catalog.discover_sessions('muse')
+    assert [t.id for t in inv.targets] == [main_target.id]
+    discovered = inv.targets[0]
+    assert discovered.title == 'Renamed In Index'
+    assert discovered.last_active_at == pytest.approx(1794045900.0, abs=0.001)
+    assert catalog.validate_session(discovered).title == 'Renamed In Index'
+
+    # Muse 1.4.25 non-session subcommands never falsely block delivery, while --session-id=<id> does.
+    monkeypatch.setattr(delivery.psutil, 'Process', lambda: SimpleNamespace(username=lambda: 'u'))
+    non_session = [
+        SimpleNamespace(pid=1, info={'name': 'muse'}, username=lambda: 'u', cmdline=lambda: ['muse', 'sessions', 'list'], cwd=lambda: discovered.cwd),
+        SimpleNamespace(pid=2, info={'name': 'muse'}, username=lambda: 'u', cmdline=lambda: ['muse', 'mcp', 'status'], cwd=lambda: discovered.cwd),
+        SimpleNamespace(pid=3, info={'name': 'muse'}, username=lambda: 'u', cmdline=lambda: ['muse', 'exec', f'--session-id={sub_target.id}'], cwd=lambda: discovered.cwd),
+    ]
+    monkeypatch.setattr(delivery.psutil, 'process_iter', lambda *_: non_session)
+    assert delivery.active_session(discovered) is False
+    same_eq = SimpleNamespace(pid=4, info={'name': 'muse'}, username=lambda: 'u',
+                              cmdline=lambda: ['muse', 'exec', f'--session-id={discovered.id}', '--json', 'hi'], cwd=lambda: str(tmp_path))
+    monkeypatch.setattr(delivery.psutil, 'process_iter', lambda *_: [same_eq])
+    assert delivery.active_session(discovered) is True
+
+    # Muse JSON failure events surface specific error details on early exit.
+    err_proc = tmp_path / 'muse_err.py'
+    err_proc.write_text(
+        'import json\n'
+        f'print(json.dumps({{"stream": {{"kind": "session", "id": {discovered.id!r}}}, "payload_type": "run.lifecycle.failed", "payload": {{"error": "Allowance exhausted"}}}}), flush=True)\n'
+        'raise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(delivery, 'active_session', lambda _: False)
+    monkeypatch.setattr(delivery, 'session_command', lambda *_a, **_kw: ([sys.executable, str(err_proc)], os.environ.copy()))
+    with pytest.raises(RuntimeError, match='Allowance exhausted'):
+        delivery.continue_session(discovered, 'Continue muse', timeout=2)
+    deadline = time.monotonic() + 3
+    while discovered.key in delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)

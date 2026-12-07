@@ -51,6 +51,29 @@ CLAUDE_NONINTERACTIVE_SUBCOMMANDS = frozenset({
     "usage",
 })
 
+MUSE_NONINTERACTIVE_SUBCOMMANDS = frozenset({
+    "acp",
+    "auth",
+    "config",
+    "export",
+    "init",
+    "login",
+    "logout",
+    "mcp",
+    "model-profile",
+    "mxp",
+    "plugins",
+    "sandbox",
+    "schema",
+    "serve",
+    "session-message",
+    "sessions",
+    "skills",
+    "trace",
+    "usage",
+    "voice",
+})
+
 
 def _claude_session_for_pid(home, pid):
     if not home or type(pid) is not int or pid <= 0:
@@ -139,6 +162,8 @@ def active_session(target):
                     return True
                 if not ids and target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
                     return True  # An interactive owner with an unknown chat is unsafe to duplicate.
+                continue
+            if any(arg in ("--version", "--help", "-h", *MUSE_NONINTERACTIVE_SUBCOMMANDS) for arg in args[1:2]):
                 continue
             if any(arg in ("--version", "--help", "usage", "schema", "auth") for arg in args[1:]):
                 continue
@@ -251,6 +276,27 @@ def _claude_result_error(record):
     if record.get("type") == "result" and record.get("is_error") is True:
         detail = str(record.get("result") or record.get("error") or "").strip()
         return detail or "Claude returned an error before prompt acceptance"
+    return ""
+
+
+def _muse_result_error(record):
+    payload_type = str(record.get("payload_type") or "")
+    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+    if payload_type in ("run.lifecycle.failed", "turn.error", "error") or record.get("type") == "error":
+        detail = (
+            payload.get("error")
+            or payload.get("message")
+            or event.get("error")
+            or event.get("message")
+            or record.get("error")
+            or record.get("message")
+            or ""
+        )
+        if isinstance(detail, dict):
+            detail = detail.get("message") or detail.get("detail") or ""
+        text = str(detail).strip()
+        return text or "Muse returned an error before prompt acceptance"
     return ""
 
 
@@ -739,7 +785,7 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
     matching successful result. An uncertain launch is never retried automatically.
     """
     if timeout is None:
-        timeout = 45 if target.provider in ("antigravity", "claude") else 10
+        timeout = 45 if target.provider in ("antigravity", "claude", "muse") else 10
     fresh = validate_session(target)
     if is_antigravity_desktop_session(fresh):
         return _deliver_antigravity_desktop(fresh, message, manual=manual,
@@ -828,6 +874,10 @@ def _wait_acceptance(target, message, process, filename, before, timeout):
                             last_error = err
                     elif target.provider == "claude":
                         err = _claude_result_error(record)
+                        if err:
+                            last_error = err
+                    elif target.provider == "muse":
+                        err = _muse_result_error(record)
                         if err:
                             last_error = err
         if target.provider == "claude" and Path(target.endpoint).stat().st_size > before:
