@@ -340,7 +340,70 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
         return DeliveryResult(target, False, str(exc), retryable=not unconfirmed, uncertain=unconfirmed)
 
 
-def _send_window(target, text, enter_presses, key_delay):
+def _codex_send_shortcut(profile=""):
+    """Read Codex's composer.submit keybinding ('modEnter', 'enter', or '')."""
+    import json
+    from .targets import codex_home
+    base = Path(profile).expanduser() if profile else codex_home()
+    path = base / "keybindings.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(entries, list):
+        return ""
+    found = ""
+    for item in entries:
+        if not isinstance(item, dict) or item.get("command") != "composer.submit":
+            continue
+        raw = item.get("key")
+        if not isinstance(raw, str):
+            found = ""
+            continue
+        cleaned = raw.strip().lower().replace(" ", "")
+        if cleaned in {"cmdorctrl+enter", "ctrl+enter", "control+enter", "mod+enter",
+                       "cmd+enter", "meta+enter", "cmdorctrl+return", "ctrl+return"}:
+            found = "modEnter"
+        elif cleaned in {"enter", "return"}:
+            found = "enter"
+    return found
+
+
+def _window_submit_shortcut(target):
+    if target.provider == "antigravity":
+        from .antigravity import antigravity_send_shortcut
+        return antigravity_send_shortcut()
+    if target.provider == "codex":
+        return _codex_send_shortcut(target.instance if target.kind == "thread" else "")
+    return ""
+
+
+def _press_window_submit(target, shortcut, enter_presses, key_delay, *, check_focus=None):
+    if sys.platform == "win32":
+        import ctypes
+        user32 = ctypes.windll.user32
+        for _ in range(max(1, enter_presses)):
+            if check_focus is not None:
+                check_focus()
+            if shortcut == "modEnter":
+                user32.keybd_event(0x11, 0, 0, 0)
+                user32.keybd_event(0x0D, 0, 0, 0)
+                user32.keybd_event(0x0D, 0, 2, 0)
+                user32.keybd_event(0x11, 0, 2, 0)
+            else:
+                user32.keybd_event(0x0D, 0, 0, 0)
+                user32.keybd_event(0x0D, 0, 2, 0)
+            time.sleep(key_delay)
+        return
+    key_name = "ctrl+Return" if shortcut == "modEnter" else "Return"
+    for _ in range(max(1, enter_presses)):
+        if check_focus is not None:
+            check_focus()
+        subprocess.run(["xdotool", "key", "--clearmodifiers", key_name], check=True, timeout=3)
+        time.sleep(key_delay)
+
+
+def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None):
     if target.instance.startswith("atspi:"):
         from .wayland_input import send_window
         return send_window(target, text)
@@ -352,6 +415,7 @@ def _send_window(target, text, enter_presses, key_delay):
     current = {w.key: w for w in windows}.get(target.key)
     if target.pid is None or current is None or current.pid != target.pid:
         raise RuntimeError("Selected window closed or its ID was reused; refresh targets")
+    shortcut = _window_submit_shortcut(target) if submit_shortcut is None else submit_shortcut
     if sys.platform == "win32":
         import ctypes
         from .desktop_input import _win_paste_text
@@ -365,12 +429,10 @@ def _send_window(target, text, enter_presses, key_delay):
         if user32.GetForegroundWindow() != hwnd:
             raise RuntimeError("Selected AI window could not be activated")
         _win_paste_text(text)
-        for _ in range(max(1, enter_presses)):
+        def check_win_focus():
             if user32.GetForegroundWindow() != hwnd:
                 raise RuntimeError("Focus changed before sending")
-            user32.keybd_event(0x0D, 0, 0, 0)
-            user32.keybd_event(0x0D, 0, 2, 0)
-            time.sleep(key_delay)
+        _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_win_focus)
     else:
         subprocess.run(["xdotool", "windowactivate", "--sync", target.id], check=True, timeout=5)
         def check_focus():
@@ -380,10 +442,9 @@ def _send_window(target, text, enter_presses, key_delay):
         check_focus()
         try:
             subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", "--", text], check=True, timeout=10)
-            for _ in range(max(1, enter_presses)):
-                check_focus()
-                subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=3)
+            if key_delay > 0:
                 time.sleep(key_delay)
+            _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_focus)
         except Exception as exc:
             raise DeliveryUncertain("Window input may have been entered; check its composer before retrying manually") from exc
 
@@ -409,10 +470,21 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
             elif target.kind == "session":
                 detail = _call_continue_session(target, text, manual=manual,
                                                 enter_presses=enter_presses, key_delay=key_delay)
+                if target.provider == "antigravity":
+                    try:
+                        from .session_catalog import validate_session
+                        live_target = validate_session(target)
+                    except Exception:
+                        pass
                 result = DeliveryResult(live_target, True, detail)
             elif target.kind == "window":
-                _send_window(target, text, enter_presses, key_delay)
-                result = DeliveryResult(live_target, True, "Signal accepted")
+                if target.provider == "antigravity":
+                    from .session_delivery import deliver_antigravity_window
+                    detail = deliver_antigravity_window(target, text, enter_presses=enter_presses, key_delay=key_delay)
+                    result = DeliveryResult(live_target, True, detail)
+                else:
+                    _send_window(target, text, enter_presses, key_delay)
+                    result = DeliveryResult(live_target, True, "Signal accepted")
             else:
                 raise ValueError(f"Unsupported target kind: {target.kind}")
             if target.kind == "thread":

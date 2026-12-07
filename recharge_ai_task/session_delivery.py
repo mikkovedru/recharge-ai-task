@@ -203,13 +203,55 @@ def antigravity_acp_command(target, *, log_file):
     return args, dict(os.environ)
 
 
-def _sqlite_step_count(db_path):
+def _sqlite_user_input_count(db_path):
     try:
         with closing(sqlite3.connect(f"file:{quote(str(db_path))}?mode=ro", uri=True, timeout=1)) as db:
-            row = db.execute("SELECT COUNT(*) FROM steps").fetchone()
+            columns = {row[1] for row in db.execute("PRAGMA table_info(steps)")}
+            if "step_type" in columns:
+                row = db.execute("SELECT COUNT(*) FROM steps WHERE step_type = 14").fetchone()
+            else:
+                row = db.execute("SELECT COUNT(*) FROM steps").fetchone()
             return int(row[0]) if row else -1
     except (sqlite3.Error, OSError):
         return -1
+
+
+def _antigravity_delivery_snapshot(db_path, app_home, conversation_id):
+    user_steps = _sqlite_user_input_count(db_path)
+    last_user_input = ""
+    run_status = ""
+    summary_db = Path(app_home) / "conversation_summaries.db"
+    if summary_db.is_file():
+        try:
+            with closing(sqlite3.connect(f"file:{quote(str(summary_db))}?mode=ro", uri=True, timeout=1)) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(conversation_summaries)")}
+                wanted = [col for col in ("last_user_input_time", "status") if col in columns]
+                if wanted:
+                    row = db.execute(
+                        f"SELECT {','.join(wanted)} FROM conversation_summaries WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()
+                    if row:
+                        values = dict(zip(wanted, row))
+                        last_user_input = str(values.get("last_user_input_time") or "")
+                        run_status = str(values.get("status") or "")
+        except (sqlite3.Error, OSError):
+            pass
+    return {
+        "user_steps": user_steps,
+        "last_user_input_time": last_user_input,
+        "run_status": run_status,
+    }
+
+
+def _antigravity_delivery_confirmed(before, after):
+    if before["user_steps"] >= 0 and after["user_steps"] > before["user_steps"]:
+        return True
+    if after["last_user_input_time"] and after["last_user_input_time"] != before["last_user_input_time"]:
+        return True
+    if before["run_status"] != "CASCADE_RUN_STATUS_RUNNING" and after["run_status"] == "CASCADE_RUN_STATUS_RUNNING":
+        return True
+    return False
 
 
 def _acp_permission_response(req_id, params):
@@ -375,7 +417,11 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
                                 detail = err.get("message") if isinstance(err, dict) else str(err)
                                 state["prompt_error"] = str(detail or "ACP prompt failed").strip()
                             else:
-                                state["accepted"] = True
+                                stop_reason = str((msg.get("result") or {}).get("stopReason") or "").strip().lower()
+                                if stop_reason in {"cancelled", "canceled", "refusal", "error"} and not state["accepted"]:
+                                    state["prompt_error"] = f"ACP prompt stopped with {stop_reason} before continuation was confirmed"
+                                else:
+                                    state["accepted"] = True
                             if not state["close_sent"]:
                                 state["close_sent"] = True
                                 should_close = True
@@ -445,11 +491,27 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
             err = resume_resp["error"]
             detail = err.get("message") if isinstance(err, dict) else str(err)
             raise RuntimeError(f"Antigravity ACP could not open chat {fresh.id}: {detail}. See {filename}")
+
+        from .antigravity import antigravity_permission_mode
+        desired_mode = antigravity_permission_mode()
+        modes = (resume_resp.get("result") or {}).get("modes") if isinstance(resume_resp.get("result"), dict) else None
+        if (desired_mode and isinstance(modes, dict) and modes.get("currentModeId") != desired_mode
+                and any(isinstance(m, dict) and m.get("id") == desired_mode for m in (modes.get("availableModes") or ()))):
+            try:
+                send_json({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "session/set_mode",
+                    "params": {"sessionId": fresh.id, "modeId": desired_mode},
+                })
+                wait_rpc(5, min(deadline, time.monotonic() + 5), "session/set_mode")
+            except Exception:
+                pass
     except Exception:
         _terminate_process(process)
         raise
 
-    before_steps = _sqlite_step_count(fresh.endpoint)
+    before_steps = _sqlite_user_input_count(fresh.endpoint)
     with cond:
         state["prompt_sent"] = True
     try:
@@ -467,16 +529,16 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
         with cond:
             if state["prompt_error"]:
                 err_msg = state["prompt_error"]
-                if before_steps >= 0 and _sqlite_step_count(fresh.endpoint) > before_steps:
+                if before_steps >= 0 and _sqlite_user_input_count(fresh.endpoint) > before_steps:
                     raise DeliveryUncertain(
-                        f"Antigravity ACP recorded steps before returning an error ({err_msg}). Check {filename} before retrying."
+                        f"Antigravity ACP recorded user input before returning an error ({err_msg}). Check {filename} before retrying."
                     )
                 _terminate_process(process)
                 raise RuntimeError(f"Antigravity ACP rejected the continuation: {err_msg}. See {filename}")
             if state["accepted"]:
                 return f"Antigravity accepted the message in Desktop chat {fresh.id} via ACP"
             done = state["reader_done"]
-        if before_steps >= 0 and _sqlite_step_count(fresh.endpoint) > before_steps:
+        if before_steps >= 0 and _sqlite_user_input_count(fresh.endpoint) > before_steps:
             return f"Antigravity accepted the message in Desktop chat {fresh.id} via ACP"
         if done:
             raise RuntimeError(f"Antigravity ACP exited before prompt acceptance. See {filename}")
@@ -489,9 +551,73 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
             cond.wait(min(0.1, remaining))
 
 
+def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1, key_delay=0.12, verify_timeout=5.0):
+    from .antigravity import antigravity_send_shortcut
+    from .target_delivery import _press_window_submit, _send_window
+
+    before = _antigravity_delivery_snapshot(fresh.endpoint, fresh.instance, fresh.id)
+    configured = antigravity_send_shortcut()
+    if getattr(_send_window, "__module__", "") == "recharge_ai_task.target_delivery":
+        _send_window(win, message, enter_presses, key_delay, submit_shortcut=configured or "enter")
+    else:
+        _send_window(win, message, enter_presses, key_delay)
+
+    started = time.monotonic()
+    deadline = started + max(0.2, verify_timeout)
+    tried_mod_fallback = False
+    while True:
+        after = _antigravity_delivery_snapshot(fresh.endpoint, fresh.instance, fresh.id)
+        if _antigravity_delivery_confirmed(before, after):
+            return f"Antigravity Desktop window accepted the message for active chat {fresh.id}"
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        if (not configured and not tried_mod_fallback and not win.instance.startswith("atspi:")
+                and now - started >= min(1.5, verify_timeout / 2)):
+            tried_mod_fallback = True
+            try:
+                if sys.platform == "win32":
+                    import ctypes
+                    hwnd = int(win.id)
+                    if ctypes.windll.user32.GetForegroundWindow() == hwnd:
+                        _press_window_submit(win, "modEnter", 1, key_delay)
+                else:
+                    active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=3).strip()
+                    if active == win.id:
+                        _press_window_submit(win, "modEnter", 1, key_delay)
+            except Exception:
+                pass
+        time.sleep(min(0.15, max(0.01, deadline - time.monotonic())))
+
+    raise DeliveryUncertain(
+        f"Antigravity Desktop did not confirm that the message was sent to chat {fresh.id}; "
+        "the text may remain unsent in the input box. Check the chat and send shortcut settings before retrying."
+    )
+
+
+def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12, verify_timeout=5.0):
+    from .antigravity import antigravity_app_home, match_window_session
+    from .session_catalog import _read_antigravity_sessions
+    from .target_delivery import _send_window
+
+    matched = None
+    try:
+        desktop_sessions = _read_antigravity_sessions(antigravity_app_home(), desktop=True)
+        matched = match_window_session(win.title, desktop_sessions)
+    except Exception:
+        matched = None
+    if matched is not None and matched.endpoint and Path(matched.endpoint).is_file():
+        return _send_and_verify_antigravity_window(
+            win, matched, message,
+            enter_presses=enter_presses, key_delay=key_delay, verify_timeout=verify_timeout,
+        )
+    _send_window(win, message, enter_presses, key_delay)
+    return "Signal accepted"
+
+
 def _deliver_antigravity_desktop(fresh, message, *, manual=False, enter_presses=1, key_delay=0.12, timeout=45):
     from .antigravity import match_window_session
-    from .target_delivery import DeliverySkipped, _send_window
+    from .target_delivery import DeliverySkipped
     from .targets import discover_windows
 
     if not manual and fresh.task_status in {"Running", "Stopping"}:
@@ -513,8 +639,10 @@ def _deliver_antigravity_desktop(fresh, message, *, manual=False, enter_presses=
                 or bool(shutil.which("xdotool"))
             )
             if can_window_input:
-                _send_window(win, message, enter_presses, key_delay)
-                return f"Antigravity Desktop window accepted the message for active chat {fresh.id}"
+                return _send_and_verify_antigravity_window(
+                    win, fresh, message,
+                    enter_presses=enter_presses, key_delay=key_delay,
+                )
     return _continue_antigravity_acp(fresh, message, timeout=timeout)
 
 

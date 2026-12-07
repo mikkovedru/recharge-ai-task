@@ -66,6 +66,59 @@ def antigravity_config_home() -> Path:
     return Path.home() / ".gemini" / "config"
 
 
+def antigravity_desktop_config_dir() -> Path:
+    """Locate Antigravity Desktop's Electron user-data folder (contains app_storage.json)."""
+    explicit = os.environ.get("ANTIGRAVITY_DESKTOP_CONFIG_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+        return base / "Antigravity"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Antigravity"
+    return Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))).expanduser() / "Antigravity"
+
+
+def antigravity_send_shortcut(config_dir: Path | None = None) -> str:
+    """Read Antigravity Desktop's sendMessageShortcut setting ('modEnter', 'enter', or '')."""
+    path = (config_dir or antigravity_desktop_config_dir()) / "app_storage.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    raw = data.get("sendMessageShortcut")
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip().lower().replace("_", "").replace("-", "").replace(" ", "")
+    if cleaned in {"modenter", "ctrlenter", "ctrl+enter", "cmdenter", "cmd+enter",
+                   "metaenter", "meta+enter", "cmdorctrl+enter", "control+enter"}:
+        return "modEnter"
+    if cleaned in {"enter", "return"}:
+        return "enter"
+    return ""
+
+
+def antigravity_permission_mode(config_home: Path | None = None) -> str:
+    """Map the user's configured Antigravity permissionPreset to its ACP mode ID."""
+    path = (config_home or antigravity_config_home()) / "config.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    settings = data.get("userSettings")
+    if not isinstance(settings, dict):
+        return ""
+    preset = settings.get("permissionPreset")
+    return {
+        "AGENT_PERMISSION_PRESET_AUTO": "auto",
+        "AGENT_PERMISSION_PRESET_ACCEPT_EDITS": "accept-edits",
+    }.get(preset, "")
+
+
 def file_uri_to_path(uri: object) -> str:
     if not isinstance(uri, str) or not uri.startswith("file://"):
         return ""

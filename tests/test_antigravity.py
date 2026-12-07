@@ -862,7 +862,8 @@ def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_p
         while desk_target.key in session_delivery._jobs and time.monotonic() < deadline:
             time.sleep(0.05)
 
-    # 3. Active Desktop tab with unique matching Desktop window uses window delivery (not ACP).
+    # 3. Active Desktop tab with unique matching Desktop window uses window delivery (not ACP)
+    # and verifies a new user_input step in SQLite before reporting success.
     lock_path = app_home / "presence" / f"{desk_id}.lock"
     lock_path.touch()
     lock_fd = os.open(lock_path, os.O_RDWR)
@@ -871,7 +872,11 @@ def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_p
     try:
         win = Target("window", "777", "Desktop Routing Chat", instance="atspi:antigravity:1", pid=77, provider="antigravity")
         monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [win] if provider == "antigravity" else [])
-        monkeypatch.setattr(target_delivery, "_send_window", lambda w, msg, ep, kd: window_sent.append((w.id, msg)))
+        def fake_send_and_record(w, msg, ep, kd):
+            window_sent.append((w.id, msg))
+            with sqlite3.connect(app_home / "conversations" / f"{desk_id}.db") as db:
+                db.execute("INSERT INTO steps VALUES (?,?,?)", (1, 14, _pb_bytes(1, _pb_bytes(2, msg.encode("utf-8")))))
+        monkeypatch.setattr(target_delivery, "_send_window", fake_send_and_record)
         active_target = [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0]
         assert active_target.status == "Open in Antigravity Desktop"
         win_detail = session_delivery.continue_session(active_target, "Active tab message", manual=True)
@@ -880,6 +885,195 @@ def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_p
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
+
+
+def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsent(tmp_path, monkeypatch):
+    import fcntl, os
+    from recharge_ai_task import activity, target_delivery
+
+    app_home = tmp_path / "antigravity"
+    desktop_cfg = tmp_path / "antigravity-desktop"
+    desktop_cfg.mkdir(parents=True)
+    (desktop_cfg / "app_storage.json").write_text(json.dumps({"sendMessageShortcut": "modEnter"}), encoding="utf-8")
+    monkeypatch.setenv("ANTIGRAVITY_DESKTOP_CONFIG_DIR", str(desktop_cfg))
+    monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(app_home))
+    assert antigravity.antigravity_send_shortcut() == "modEnter"
+
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    (app_home / "conversations").mkdir(parents=True)
+    (app_home / "presence").mkdir(parents=True)
+    desk_id = str(uuid.uuid4())
+    db_file = app_home / "conversations" / f"{desk_id}.db"
+    _make_steps_db(db_file, [(0, 14, _pb_bytes(1, _pb_bytes(2, b"Initial prompt")))])
+    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+        db.execute("""CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
+            last_user_input_time TEXT, workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)", (
+            desk_id, "Active Shortcut Chat", "Active Shortcut Chat", "2026-12-07 12:00:00+00:00",
+            "2026-12-07 12:00:00+00:00", json.dumps([cwd.as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", 0,
+        ))
+
+    lock_path = app_home / "presence" / f"{desk_id}.lock"
+    lock_path.touch()
+    lock_fd = os.open(lock_path, os.O_RDWR)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        win = Target("window", "4242", "Active Shortcut Chat", instance=":0:77", pid=77, provider="antigravity")
+        monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [win] if provider == "antigravity" else [])
+        monkeypatch.setattr(target_delivery, "discover_windows", lambda provider="codex", **kw: [win] if provider == "antigravity" else [])
+        monkeypatch.setattr(session_delivery.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+        monkeypatch.setattr(target_delivery.sys, "platform", "linux")
+        monkeypatch.setattr(target_delivery.subprocess, "check_output", lambda *_a, **_kw: "4242\n")
+        monkeypatch.setattr(session_delivery.subprocess, "check_output", lambda *_a, **_kw: "4242\n")
+
+        # 1. With sendMessageShortcut=modEnter, _send_window sends ctrl+Return; when SQLite confirms, send succeeds.
+        commands = []
+        def run_confirm(args, **_kw):
+            commands.append(args)
+            if args[:3] == ["xdotool", "key", "--clearmodifiers"] and args[3] == "ctrl+Return":
+                with sqlite3.connect(db_file) as db:
+                    db.execute("INSERT INTO steps VALUES (?,?,?)", (1, 14, _pb_bytes(1, _pb_bytes(2, b"Continue"))))
+        monkeypatch.setattr(target_delivery.subprocess, "run", run_confirm)
+
+        active_target = replace(
+            [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0],
+            send_prompt=True, send_goal=False,
+        )
+        res_ok = target_delivery.send_signals([active_target], "Continue", manual=True, key_delay=0)[0]
+        assert res_ok.success and not res_ok.uncertain
+        assert ["xdotool", "key", "--clearmodifiers", "ctrl+Return"] in commands
+        assert ["xdotool", "key", "--clearmodifiers", "Return"] not in commands
+
+        # 2. If text is typed into the box but NOT submitted (no SQLite step or run state change),
+        # delivery MUST NOT log green accepted/verified — it must raise DeliveryUncertain and log RED (error).
+        orig_verify = session_delivery._send_and_verify_antigravity_window
+        monkeypatch.setattr(
+            session_delivery, "_send_and_verify_antigravity_window",
+            lambda *a, **kw: orig_verify(*a, **{**kw, "verify_timeout": 0.25}),
+        )
+        monkeypatch.setattr(target_delivery.subprocess, "run", lambda args, **_kw: None)
+        res_fail = target_delivery.send_signals([active_target], "Still unsent", manual=True, key_delay=0)[0]
+        assert not res_fail.success and res_fail.uncertain and not res_fail.retryable
+        assert "did not confirm" in res_fail.detail
+
+        events = activity.ActivityLog().read()
+        recent = [e for e in events if e["message"] == "Still unsent" or "did not confirm" in e["detail"]]
+        assert recent
+        for ev in recent:
+            if ev["status"] != "attempting":
+                text, level = activity.display_event(ev)
+                assert level == "error", f"Expected red error log, got {level}: {text}"
+                assert ev["status"] == "uncertain"
+
+        # 3. Direct Antigravity window target also verifies SQLite and rejects unconfirmed sends as red error.
+        win_target = replace(win, send_prompt=True, send_goal=False)
+        win_fail = target_delivery.deliver_targets([win_target], "Window unsent", key_delay=0)[0]
+        assert not win_fail.success and win_fail.uncertain and not win_fail.retryable
+
+        # 4. Unconfigured shortcut tries Return first, then falls back to ctrl+Return when SQLite has not advanced.
+        (desktop_cfg / "app_storage.json").unlink()
+        fallback_cmds = []
+        def run_fallback(args, **_kw):
+            fallback_cmds.append(args)
+            if args[:3] == ["xdotool", "key", "--clearmodifiers"] and args[3] == "ctrl+Return":
+                with sqlite3.connect(db_file) as db:
+                    db.execute("INSERT INTO steps VALUES (?,?,?)", (2, 14, _pb_bytes(1, _pb_bytes(2, b"Fallback"))))
+        monkeypatch.setattr(target_delivery.subprocess, "run", run_fallback)
+        res_fb = target_delivery.deliver_targets([active_target], "Fallback", manual=True, key_delay=0)[0]
+        assert res_fb.success
+        assert ["xdotool", "key", "--clearmodifiers", "Return"] in fallback_cmds
+        assert ["xdotool", "key", "--clearmodifiers", "ctrl+Return"] in fallback_cmds
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
+def test_codex_window_respects_cmd_or_ctrl_enter_keybinding(tmp_path, monkeypatch):
+    from recharge_ai_task import target_delivery
+
+    codex_dir = tmp_path / "codex-home"
+    codex_dir.mkdir()
+    (codex_dir / "keybindings.json").write_text(json.dumps([
+        {"command": "composer.submit", "key": "CmdOrCtrl+Enter"},
+    ]), encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_dir))
+
+    win = Target("window", "99", "Codex", instance=":0:55", pid=55, provider="codex")
+    commands = []
+    monkeypatch.setattr(target_delivery.sys, "platform", "linux")
+    monkeypatch.setattr(target_delivery, "discover_windows", lambda *a, **kw: [win])
+    monkeypatch.setattr(target_delivery.subprocess, "run", lambda args, **_kw: commands.append(args))
+    monkeypatch.setattr(target_delivery.subprocess, "check_output", lambda *_a, **_kw: "99\n")
+
+    res = target_delivery.deliver_targets([win], "Continue Codex", key_delay=0)[0]
+    assert res.success
+    assert commands[-1] == ["xdotool", "key", "--clearmodifiers", "ctrl+Return"]
+
+
+def test_antigravity_acp_rejects_cancelled_stop_and_honors_configured_auto_mode(tmp_path, monkeypatch):
+    app_home = tmp_path / "antigravity"
+    cfg_home = tmp_path / "antigravity-config"
+    cfg_home.mkdir(parents=True)
+    (cfg_home / "config.json").write_text(json.dumps({
+        "userSettings": {"permissionPreset": "AGENT_PERMISSION_PRESET_AUTO"}
+    }), encoding="utf-8")
+    monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(app_home))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_HOME", str(cfg_home))
+
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    (app_home / "conversations").mkdir(parents=True)
+    desk_id = str(uuid.uuid4())
+    db_file = app_home / "conversations" / f"{desk_id}.db"
+    _make_steps_db(db_file, [(0, 14, _pb_bytes(1, _pb_bytes(2, b"Initial")))])
+    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+        db.execute("""CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
+            workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)", (
+            desk_id, "ACP Cancel Check", "ACP Cancel Check", "2026-12-07 12:00:00+00:00",
+            json.dumps([cwd.as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", 0,
+        ))
+
+    # 1. Cancelled stopReason with only a non-user step (step_type=101) MUST fail instead of reporting green success.
+    cancel_trace = tmp_path / "cancel_trace.jsonl"
+    cancel_agy = tmp_path / "agy-cancel"
+    cancel_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sqlite3, sys\n"
+        f"trace = open({str(cancel_trace)!r}, 'a', encoding='utf-8')\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    trace.write(json.dumps(msg) + '\\n'); trace.flush()\n"
+        "    m, rid = msg.get('method'), msg.get('id')\n"
+        "    if m == 'initialize':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n"
+        "    elif m == 'session/resume':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'modes': {'currentModeId': 'default', 'availableModes': [{'id': 'default'}, {'id': 'auto'}]}}}), flush=True)\n"
+        "    elif m == 'session/set_mode':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n"
+        "    elif m == 'session/prompt':\n"
+        f"        with sqlite3.connect({str(db_file)!r}) as db:\n"
+        "            db.execute('INSERT INTO steps VALUES (1, 101, ?)', (b'notice',))\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'cancelled'}}), flush=True)\n"
+        "    elif m == 'session/close':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    cancel_agy.chmod(0o755)
+    AppConfig(antigravity_path=str(cancel_agy)).save()
+    monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [])
+    desk_target = [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0]
+    with pytest.raises(RuntimeError, match="cancelled"):
+        session_delivery.continue_session(desk_target, "Continue", manual=True)
+    deadline = time.monotonic() + 5
+    while desk_target.key in session_delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    sent_methods = [json.loads(line) for line in cancel_trace.read_text(encoding="utf-8").splitlines()]
+    assert any(m.get("method") == "session/set_mode" and m["params"]["modeId"] == "auto" for m in sent_methods)
 
 
 def test_antigravity_queued_chat_creates_and_promotes_native_session(tmp_path, monkeypatch):

@@ -6,3 +6,4 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(tmp_path / "antigravity-cli"))
     monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(tmp_path / "antigravity"))
     monkeypatch.setenv("ANTIGRAVITY_CONFIG_HOME", str(tmp_path / "antigravity-config"))
+    monkeypatch.setenv("ANTIGRAVITY_DESKTOP_CONFIG_DIR", str(tmp_path / "antigravity-desktop"))
