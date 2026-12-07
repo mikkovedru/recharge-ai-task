@@ -9,6 +9,25 @@ pytestmark=pytest.mark.skipif(os.environ.get('RECHARGE_AI_TASK_GUI_TESTS')!='1',
 def test_google_tabs_configuration_and_terminal_only_capabilities():
     run_gui(r'''
 target_ui.discover_targets=lambda:Inventory([a,b],providers=('codex','gemini','antigravity','opencode'),installed_providers=('codex','gemini','antigravity','opencode'))
+now=int(time.time())
+ag_partial=Quota('Antigravity',
+    RateWindow(10.0,300,now+3600,'Gemini 5-hour',group='Gemini'),
+    RateWindow(25.0,10080,now+86400,'Gemini Weekly',group='Gemini'),
+    False,
+    additional=(
+        RateWindow(0.0,300,0,'Claude/GPT 5-hour',group='Claude/GPT',disabled=True),
+        RateWindow(100.0,10080,now+86400,'Claude/GPT Weekly',group='Claude/GPT'),
+    ))
+ag_both=Quota('Antigravity',
+    RateWindow(100.0,300,now+3600,'Gemini 5-hour',group='Gemini'),
+    RateWindow(25.0,10080,now+86400,'Gemini Weekly',group='Gemini'),
+    True,
+    additional=(
+        RateWindow(0.0,300,0,'Claude/GPT 5-hour',group='Claude/GPT',disabled=True),
+        RateWindow(100.0,10080,now+86400,'Claude/GPT Weekly',group='Claude/GPT'),
+    ))
+ag_quota=[ag_partial]
+target_ui.fetch_antigravity_quota=lambda _=None:ag_quota[0]
 w=make()
 try:
     assert list(w.monitor_tabs.pages)==['codex','claude','muse','gemini','antigravity','opencode']
@@ -28,33 +47,15 @@ try:
     assert len(w.filtered)==0 and len(w.selected)==2
     # Dual-provider Antigravity quota: partial exhaustion (only Claude/GPT) is NOT red Quota exhausted,
     # and Claude/GPT 5-hour disabled bucket remains visible; red Quota exhausted appears only when both are exhausted.
-    from recharge_ai_task.quota import Quota, RateWindow
-    now=int(time.time())
-    w.quotas['antigravity']=Quota('Antigravity',
-        RateWindow(10.0,300,now+3600,'Gemini 5-hour',group='Gemini'),
-        RateWindow(25.0,10080,now+86400,'Gemini Weekly',group='Gemini'),
-        False,
-        additional=(
-            RateWindow(0.0,300,0,'Claude/GPT 5-hour',group='Claude/GPT',disabled=True),
-            RateWindow(100.0,10080,now+86400,'Claude/GPT Weekly',group='Claude/GPT'),
-        ))
-    w.quota_checked['antigravity']=now
-    w._render_provider_views();pump(w)
+    w.refresh_quota();pump(w)
     ag_text=ag_page.get_text()
-    assert 'Quota available (Claude/GPT exhausted)' in ag_text
-    assert 'Quota exhausted' not in ag_text
-    assert 'Claude/GPT 5-hour: disabled' in ag_text
-    assert 'Claude/GPT Weekly: 0% left' in ag_text
-    w.quotas['antigravity']=Quota('Antigravity',
-        RateWindow(100.0,300,now+3600,'Gemini 5-hour',group='Gemini'),
-        RateWindow(25.0,10080,now+86400,'Gemini Weekly',group='Gemini'),
-        True,
-        additional=(
-            RateWindow(0.0,300,0,'Claude/GPT 5-hour',group='Claude/GPT',disabled=True),
-            RateWindow(100.0,10080,now+86400,'Claude/GPT Weekly',group='Claude/GPT'),
-        ))
-    w._render_provider_views();pump(w)
-    assert 'Quota exhausted' in ag_page.get_text()
+    assert 'Quota available (Claude/GPT exhausted)' in ag_text, ag_text
+    assert 'Quota exhausted' not in ag_text, ag_text
+    assert 'Claude/GPT 5-hour: disabled' in ag_text, ag_text
+    assert 'Claude/GPT Weekly: 0% left' in ag_text, ag_text
+    ag_quota[0]=ag_both
+    w.refresh_quota();pump(w)
+    assert 'Quota exhausted' in ag_page.get_text(), ag_page.get_text()
     # Antigravity session row has Resume goal enabled (not greyed out) and toggles cleanly.
     ag_chat=Target('session','ag-chat-1','AG Goal Chat',instance='/tmp/agy',endpoint='/tmp/agy/conversations/ag-chat-1.db',
                    cwd='/tmp',status='Saved agy CLI conversation',task_status='Idle',goal_status='Stopped by quota',
