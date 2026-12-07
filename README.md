@@ -2,8 +2,8 @@
 
 Continue selected AI tasks (by resuming goals and sending custom messages) after their quota usage limits are reset.
 
-- Are you an ordinary poor peasant and a target of 5h limits of cheaper AI plans?
-- Are you tired of fighting against this limit, running to your computer at specific time (even setting an alarm and purposefully waking up) just to restart a long-running task?
+- Is your development velocity consistently limited by AI providers' 5h/weekly quota limits?
+- Is your psychological velocity on the negative slop as well? Are you tired of fighting against this limit, running to your computer at specific time (even setting an alarm and purposefully waking up) just to restart a long-running task?
 - Do you have resets expiring soon and you want to push the current quota limits to their limited limits?
 
 Use **Recharge AI-task** program to automatically reset tasks according to your token quota limits.
@@ -18,16 +18,17 @@ Use **Recharge AI-task** program to automatically reset tasks according to your 
   1. **OpenAI Codex**
   2. **Claude Code**
   3. **Meta (Facebook) Muse Code**
-  4. **Google Antigravity** (desktop windows, saved `agy` CLI conversations, quota via `agy usage --json`, and wrapped `agy` terminals)
-  5. **Google Gemini CLI** and **OpenCode** (Qwen, DeepSeek, and other configured models) in wrapped interactive terminals.
-
+  4. **Google Antigravity** (GUI and CLI; desktop windows, saved `agy` CLI conversations, quota via `agy usage --json`, and wrapped `agy` terminals)
+  5. **Google Gemini CLI**
+  6. **OpenCode** (Qwen, DeepSeek, and other configured models) in wrapped interactive terminals.
+  
 - **Linux** (dashboard, a system tray, and CLI terminal commands) and **Windows** (tray, CLI).
 - User-friendly. Power-user-friendly. Polished.
 - Portable exec, `.deb`, `.AppImage` (incl `.zsync` delta files for updates), `.flatpak`, Windows `.exe`.
 
 ![Recharge AI-task main screen](docs/assets/2026-11-17_Screenshot_Recharge-AI-task_Main-screen.png)
 
-The Linux dashboard brings local chats, selected targets, recovery actions, provider quota and activity logs into one window. Each target can have its own message, signal limits and recovery plan.
+The Linux dashboard brings local chats, selected targets, recovery actions, ordered per-chat queued follow-up messages and goals, provider quota and activity logs into one window. Each target can have its own message, signal limits, recovery plan, and queued next steps.
 
 ## Goals vs. messages
 
@@ -55,14 +56,38 @@ Get the files from [GitHub Releases](https://github.com/mikkovedru/recharge-ai-t
 | Linux x86_64 Flatpak (host glibc 2.39+) | `recharge-ai-task-1.1-x86_64.flatpak` | Install the standalone file, then launch from the app menu |
 | Windows x86_64 | `recharge-ai-task-1.1-windows-x86_64.zip` | Extract both executables together and open `recharge-ai-task.exe` for the tray |
 
-For a portable Linux download:
+### Linux vs. Windows
+
+Linux has **one executable** for the dashboard, tray and terminal commands. The portable app registers a per-user menu entry and file icon when opened; keep the executable at a permanent location. You can refresh integration with `./recharge-ai-task --install-desktop`. No installer script is needed. Closing the dashboard leaves the tray running; use **Exit** in the tray to quit. `./recharge-ai-task --tray` starts without opening the dashboard.
+
+Windows currently provides a **tray and terminal interface**, without the Linux graphical dashboard. Keep `recharge-ai-task-cli.exe` beside the tray executable for terminal actions and configuration. The ZIP includes both executables, usage/build documentation and the license. See the [Windows portable guide](docs/2026-11-17_windows-portable.md) for downloads, PowerShell commands and checksum verification. Native verification is tracked in the [release guide](RELEASE.md).
+
+### For a portable Linux download
 
 ```bash
 chmod +x recharge-ai-task
 ./recharge-ai-task
 ```
 
-For the AppImage:
+### The Linux Debian/Ubuntu/Mint Cinnamon package
+
+#### Install
+
+Download the latest **.deb** package, run it and install it.
+
+#### Remove
+
+Use Cinnamon’s **Uninstall** action or Synaptic to remove the installed package. You can also run `recharge-ai-task --uninstall` to open the Recharge removal dialog with its logo and GitHub link; it opens a terminal where apt requests your password and confirmation. The launcher also includes an **Uninstall Recharge AI-task…** action. Your personal settings and logs are retained. Captain’s downloaded `.deb` window offers reinstall only; its buttons are controlled by the system installer. Captain also changes the short description to title case (rendering `AI` as `Ai`) and does not display the package logo or GitHub Homepage link. The stored description preserves `AI` correctly. The Recharge removal dialog and supporting software managers show the logo and GitHub link; opening the `.deb` in Captain does not.
+
+#### Update
+
+No need to remove the old package. Simply download the latest **.deb** package, run it and install it on top of the old one.
+
+After updating from an older build, launch `/usr/bin/recharge-ai-task` once. It removes the older generated per-user launcher that could hide the package-owned menu entry and prevent Cinnamon from finding the package. Customized user launchers are preserved and reported for manual review.
+
+### AppImage installation and updates
+
+AppImage format is really cool. Download an application, make it executable, and run! No need to install. No system libraries or system preferences are altered. No need to fight dependencies, everything needed is in one nifty file, running on all common Linux distributions.
 
 ```bash
 chmod +x recharge-ai-task-1.1-x86_64.AppImage
@@ -71,9 +96,15 @@ chmod +x recharge-ai-task-1.1-x86_64.AppImage
 
 If FUSE mounting is unavailable, use `./recharge-ai-task-1.1-x86_64.AppImage --appimage-extract-and-run`. Verify the download with `sha256sum -c SHA256SUMS-appimage.txt`. The `.zsync` file is update metadata for the matching AppImage, not a program to launch. Restart Recharge after updating.
 
-Linux has **one executable** for the dashboard, tray and terminal commands. The portable app registers a per-user menu entry and file icon when opened; keep the executable at a permanent location. You can refresh integration with `./recharge-ai-task --install-desktop`. No installer script is needed. Closing the dashboard leaves the tray running; use **Exit** in the tray to quit. `./recharge-ai-task --tray` starts without opening the dashboard.
+- [Gear Lever](https://gearlever.mijorus.it/docs/overview/) is recommended for graphical installation, menu integration and update management;
+- [AM/AppMan](https://github.com/ivan-hc/AM) is the CLI alternative.
+- Alternatively you can use:
+  - [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher) to integrate AppImages into your application launcher with one click, and manage, update and remove them from there.
+  - [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) to update your AppImages in a decentral way using information embedded in the AppImage itself; no central repository is involved. A Rust implementation can be found [here](https://github.com/pkgforge-dev/AppImageUpdate).
 
-Windows currently provides a **tray and terminal interface**, without the Linux graphical dashboard. Keep `recharge-ai-task-cli.exe` beside the tray executable for terminal actions and configuration. The ZIP includes both executables, usage/build documentation and the license. See the [Windows portable guide](docs/2026-11-17_windows-portable.md) for downloads, PowerShell commands and checksum verification. Native verification is tracked in the [release guide](RELEASE.md).
+The AppImage build includes `gh-releases-zsync` update information and a matching `.AppImage.zsync` delta control file.
+
+See the [AppImage release and update requirements](doc/requirements/2026-11-17_appimage-release.md) for build commands, the Linux baseline, manager setup and the paired-publication process. Online updates require the matching assets in a public GitHub release.
 
 ### Install the standalone Flatpak
 
@@ -84,12 +115,6 @@ flatpak run io.github.mikkovedru.recharge_ai_task
 ```
 
 This package uses the Freedesktop 26.08 runtime and launches Recharge as your user on the host, with the same access to native providers and the desktop as the Linux executable. The download is a direct-distribution bundle. See the [Flatpak packaging and verification notes](doc/investigations/2026-11-23_flatpak-release.md) for permissions and publication status.
-
-### Remove the Debian package
-
-Use Cinnamon’s **Uninstall** action or Synaptic to remove the installed package. You can also run `recharge-ai-task --uninstall` to open the Recharge removal dialog with its logo and GitHub link; it opens a terminal where apt requests your password and confirmation. The launcher also includes an **Uninstall Recharge AI-task…** action. Your personal settings and logs are retained. Captain’s downloaded `.deb` window offers reinstall only; its buttons are controlled by the system installer. Captain also changes the short description to title case (rendering `AI` as `Ai`) and does not display the package logo or GitHub Homepage link. The stored description preserves `AI` correctly. The Recharge removal dialog and supporting software managers show the logo and GitHub link; opening the `.deb` in Captain does not.
-
-After updating from an older build, launch `/usr/bin/recharge-ai-task` once. It removes the older generated per-user launcher that could hide the package-owned menu entry and prevent Cinnamon from finding the package. Customized user launchers are preserved and reported for manual review.
 
 ## Choose targets and start monitoring
 
@@ -166,17 +191,3 @@ If you encounter problems, please fix and make a PR. Let's make this program com
 Based on [Autumnpoem/codex-autocontinue](https://github.com/Autumnpoem/codex-autocontinue).
 
 Recharge AI-task adds the multi-provider dashboard, target controls, quota monitoring, tray integration and verified delivery paths maintained here.
-
-## AppImage installation and updates
-
-AppImage format is really cool. Download an application, make it executable, and run! No need to install. No system libraries or system preferences are altered. No need to fight dependencies, everything needed is in one nifty file, running on all common Linux distributions.
-
-- [Gear Lever](https://gearlever.mijorus.it/docs/overview/) is recommended for graphical installation, menu integration and update management;
-- [AM/AppMan](https://github.com/ivan-hc/AM) is the CLI alternative.
-- Alternatively you can use:
-  - [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher) to integrate AppImages into your application launcher with one click, and manage, update and remove them from there.
-  - [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) to update your AppImages in a decentral way using information embedded in the AppImage itself; no central repository is involved. A Rust implementation can be found [here](https://github.com/pkgforge-dev/AppImageUpdate).
-
-The AppImage build includes `gh-releases-zsync` update information and a matching `.AppImage.zsync` delta control file.
-
-See the [AppImage release and update requirements](doc/requirements/2026-11-17_appimage-release.md) for build commands, the Linux baseline, manager setup and the paired-publication process. Online updates require the matching assets in a public GitHub release.
