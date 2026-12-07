@@ -146,3 +146,11 @@ def test_google_pending_continuation_cancelled_by_manual_input():
         def read(self,_): pytest.fail('Manual input must cancel before another read')
     assert wrapper.wait_for_opencode_reset(Pty(),wrapper.StopEvent(),sys.maxsize,
                                            google_ai.GoogleLimitWatcher(),0,entered) is None
+
+
+def test_gemini_noninteractive_subcommands_rejected_and_antigravity_limitation_current():
+    for sub in ('mcp', 'extensions', 'hooks', 'skills', 'help'):
+        with pytest.raises(ValueError, match='local interactive terminal'):
+            google_ai.validate_interactive_args('gemini', [sub])
+    text = google_ai.limitation('antigravity')
+    assert '/goal' in text and 'agy acp' in text and 'Native Codex Goal actions are unavailable' not in text

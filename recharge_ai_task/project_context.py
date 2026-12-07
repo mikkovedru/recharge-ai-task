@@ -50,9 +50,9 @@ def saved_workspace_names(home):
     # Malformed desktop JSON must not hide valid native root metadata. The
     # membership reader reports that error separately during target discovery.
     try:
-        path = home / ".codex-global-state.json"
-        state = json.loads(path.read_text()) if path.exists() else {}
-    except (OSError, ValueError):
+        from .targets import read_codex_global_state
+        state = read_codex_global_state(home)
+    except (OSError, sqlite3.Error, ValueError):
         state = {}
     state = state if isinstance(state, dict) else {}
     legacy = state.get("local-projects", {})

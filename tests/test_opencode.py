@@ -157,3 +157,48 @@ def test_noninteractive_command_reports_error_without_traceback(monkeypatch, cap
     monkeypatch.setattr(opencode, 'discover_opencode', lambda *_: '/fixture/opencode')
     assert cli.main(['run', '--provider', 'opencode', '--', 'run', 'Continue']) == 1
     assert 'requires a local interactive terminal' in capsys.readouterr().err
+
+
+def test_opencode_split_limit_after_native_retry_quota_banner_subcommands_and_projects(tmp_path, monkeypatch):
+    import sqlite3
+    from recharge_ai_task import projects
+
+    # Split stopped-limit banner arriving after a native retry must still clear native_retry.
+    watcher = opencode.OpenCodeLimitWatcher()
+    assert watcher.feed('Rate limit reached; retrying in 2s attempt #1\n') is None
+    assert watcher.native_retry
+    assert watcher.feed('Rate limit reached; try again in ') is None
+    assert watcher.native_retry
+    detected = watcher.feed('4 seconds\n')
+    assert detected is not None and detected[1] == '4 seconds'
+    assert not watcher.native_retry
+
+    # Quota exceeded banners with explicit reset durations are recognized.
+    watcher.reset()
+    quota_hit = watcher.feed('Quota exceeded; try again in 5 minutes\n')
+    assert quota_hit is not None and quota_hit[1] == '5 minutes'
+
+    # OpenCode v2.0.27 non-interactive subcommands are rejected while interactive `mini` is allowed.
+    monkeypatch.setattr(opencode, 'discover_opencode', lambda *_: '/fixture/opencode')
+    for sub in ('auth', 'mcp', 'models', 'stats', 'session', 'service', 'upgrade', 'update', 'debug', 'plugin', 'pair'):
+        assert cli.main(['run', '--provider', 'opencode', '--', sub]) == 1
+
+    # Existing non-archived project worktrees from opencode.db surface in project catalog, skipping '/' and archived rows.
+    repo = tmp_path / 'my-opencode-repo'
+    repo.mkdir()
+    archived_repo = tmp_path / 'archived-repo'
+    archived_repo.mkdir()
+    missing_repo = tmp_path / 'missing-repo'
+    db_path = tmp_path / 'xdg-opencode' / 'opencode' / 'opencode.db'
+    db_path.parent.mkdir(parents=True)
+    with sqlite3.connect(db_path) as db:
+        db.execute("CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT, name TEXT, time_archived INTEGER)")
+        db.executemany("INSERT INTO project VALUES (?,?,?,?)", [
+            ('global', '/', None, None),
+            ('p1', str(repo), 'My OpenCode App', None),
+            ('p2', str(archived_repo), 'Archived App', 1700000000),
+            ('p3', str(missing_repo), 'Deleted App', None),
+        ])
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'xdg-opencode'))
+    loaded = projects.load_projects('opencode').projects
+    assert [(p.name, p.roots) for p in loaded] == [('My OpenCode App', (str(repo),))]

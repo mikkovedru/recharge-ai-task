@@ -253,12 +253,63 @@ def _saved_threads(home):
             columns = {r[1] for r in db.execute("PRAGMA table_info(threads)")}
             if not {"id", "title", "archived"} <= columns:
                 continue
-            fields = [name for name in ("id", "name", "title", "cwd", "source", "updated_at", "updated_at_ms") if name in columns]
+            fields = [name for name in (
+                "id", "name", "title", "cwd", "source", "thread_source",
+                "attached_thread_parent_id", "updated_at", "updated_at_ms",
+            ) if name in columns]
             order = "updated_at DESC" if "updated_at" in columns else "id"
             records = [dict(row) for row in db.execute(
                 f"SELECT {','.join(fields)} FROM threads WHERE archived=0 ORDER BY {order}")]
-            return [r for r in records if not str(r.get("source", "")).startswith('{"subagent"')]
+            return [
+                r for r in records
+                if not str(r.get("source", "")).startswith('{"subagent"')
+                and str(r.get("thread_source") or "").strip().lower() not in {"subagent", "guardian_review"}
+                and not r.get("attached_thread_parent_id")
+            ]
     return []
+
+
+_CODEX_GLOBAL_STATE_KEYS = (
+    "local-projects",
+    "thread-project-assignments",
+    "thread-project-membership-host-ids",
+    "projectless-thread-ids",
+    "app-server-project-id-by-legacy-project-id-by-host",
+)
+
+
+def read_codex_global_state(home):
+    """Read Codex global state from .codex-global-state.sqlite (preferred) and .codex-global-state.json."""
+    home = Path(home)
+    state = {}
+    json_file = home / ".codex-global-state.json"
+    sqlite_file = home / ".codex-global-state.sqlite"
+    json_error = None
+    if json_file.exists():
+        try:
+            loaded = json.loads(json_file.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                raise ValueError("Unsupported Codex project state")
+            state.update(loaded)
+        except Exception as exc:
+            json_error = exc
+    sqlite_loaded = False
+    if sqlite_file.is_file():
+        with closing(sqlite3.connect(f"file:{quote(str(sqlite_file))}?mode=ro", uri=True, timeout=1)) as db:
+            columns = {r[1] for r in db.execute("PRAGMA table_info(settings)")}
+            if {"scope", "key", "value"} <= columns:
+                placeholders = ",".join("?" for _ in _CODEX_GLOBAL_STATE_KEYS)
+                rows = db.execute(
+                    f"SELECT key, value FROM settings WHERE scope='global' AND key IN ({placeholders})",
+                    _CODEX_GLOBAL_STATE_KEYS,
+                ).fetchall()
+                for key, raw_value in rows:
+                    if isinstance(raw_value, str):
+                        state[key] = json.loads(raw_value)
+                sqlite_loaded = True
+    if json_error is not None and not sqlite_loaded:
+        raise json_error
+    return state
 
 
 def _saved_project_names(home):
@@ -282,10 +333,7 @@ def _saved_project_names(home):
             if {"id", "project_id"} <= threads:
                 memberships = dict(db.execute("SELECT id,project_id FROM threads WHERE project_id IS NOT NULL"))
             break
-    state_file = home / ".codex-global-state.json"
-    state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
-    if not isinstance(state, dict):
-        raise ValueError("Unsupported Codex project state")
+    state = read_codex_global_state(home)
     def mapping(value):
         return value if isinstance(value, dict) else {}
     projects = mapping(state.get("local-projects"))

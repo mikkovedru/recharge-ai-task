@@ -207,14 +207,13 @@ def run_wrapper(config: WrapperConfig) -> int:
         codex = discover_muse(config.muse_path)
         args = config.muse_args or []
     elif config.provider == "opencode":
-        from .opencode import discover_opencode
+        from .opencode import discover_opencode, LIMITATION, NONINTERACTIVE_SUBCOMMANDS
         codex = discover_opencode(config.opencode_path)
         args = config.opencode_args or []
-        from .opencode import LIMITATION
         _log("[recharge-ai-task] " + LIMITATION)
-        if (args and args[0] in ("run", "serve", "web", "attach", "acp", "api")) or any(
+        if (args and args[0] in NONINTERACTIVE_SUBCOMMANDS) or any(
                 arg == "--server" or arg.startswith("--server=") for arg in args):
-            raise ValueError("OpenCode wrapping requires a local interactive terminal, not run/serve/web/attach.")
+            raise ValueError("OpenCode wrapping requires a local interactive terminal, not non-interactive or server subcommands.")
     elif config.provider in ("gemini", "antigravity"):
         from .google_ai import discover_google_cli, limitation, validate_interactive_args
         codex = discover_google_cli(config.provider, getattr(config, config.provider + "_path"))

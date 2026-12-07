@@ -353,3 +353,37 @@ def test_steering_is_pinned_to_owner_and_preserves_multiline_prompt(monkeypatch)
     assert params["input"] == [{"type": "text", "text": "First\nSecond", "text_elements": []}]
     assert params["restoreMessage"]["id"] == params["clientUserMessageId"]
     assert params["restoreMessage"]["context"] == {"workspaceRoots": [], "commentAttachments": []}
+
+
+def test_codex_global_state_sqlite_overrides_stale_json_and_filters_review_threads(tmp_path):
+    from recharge_ai_task import project_context, projects
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / ".codex-global-state.json").write_text(json.dumps({
+        "local-projects": {"p1": {"name": "Old JSON Name", "rootPaths": [str(repo)]}},
+        "thread-project-assignments": {"t1": {"projectKind": "local", "projectId": "p1"}},
+    }), encoding="utf-8")
+    with sqlite3.connect(tmp_path / ".codex-global-state.sqlite") as db:
+        db.execute("CREATE TABLE settings (scope TEXT, key TEXT, value TEXT)")
+        db.executemany("INSERT INTO settings VALUES (?,?,?)", [
+            ("global", "local-projects", json.dumps({"p1": {"name": "Live SQLite Name", "rootPaths": [str(repo)]}})),
+            ("global", "thread-project-assignments", json.dumps({"t1": {"projectKind": "local", "projectId": "p1"}})),
+        ])
+
+    assert targets._saved_project_names(tmp_path) == {"t1": "Live SQLite Name"}
+    roots = project_context.saved_workspace_names(tmp_path)
+    assert project_context.workspace_name(str(repo), roots) == "Live SQLite Name"
+    legacy, _ = projects._legacy(str(tmp_path))
+    assert [(p.id, p.name) for p in legacy] == [("p1", "Live SQLite Name")]
+
+    with sqlite3.connect(tmp_path / "state_5.sqlite") as db:
+        db.execute("CREATE TABLE threads (id TEXT, title TEXT, name TEXT, cwd TEXT, source TEXT, thread_source TEXT, attached_thread_parent_id TEXT, archived INT, updated_at INT)")
+        db.executemany("INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?)", [
+            ("user-1", "Main", "Main", str(repo), "vscode", "user", None, 0, 10),
+            ("guard-1", "Guardian", "Guardian", str(repo), "vscode", "guardian_review", None, 0, 11),
+            ("sub-1", "Sub", "Sub", str(repo), "vscode", "subagent", None, 0, 12),
+            ("att-1", "Attached", "Attached", str(repo), "vscode", "user", "user-1", 0, 13),
+        ])
+    records = targets._saved_threads(tmp_path)
+    assert [r["id"] for r in records] == ["user-1"]

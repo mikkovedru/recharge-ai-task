@@ -17,9 +17,9 @@ def limitation(provider):
     if provider == "antigravity":
         return (
             "Google Antigravity supports quota checks via agy usage --json, saved agy CLI "
-            "conversation resumption, Antigravity desktop window targets, and wrapped interactive "
-            "agy terminals (recharge-ai-task run --provider antigravity). Native Codex Goal actions "
-            "are unavailable."
+            "and Antigravity Desktop conversation discovery, /goal recovery, headless Desktop "
+            "continuation via agy acp, and wrapped interactive agy terminals "
+            "(recharge-ai-task run --provider antigravity)."
         )
     return (
         f"{LABELS[provider]} is supported in a wrapped interactive terminal: "
@@ -63,11 +63,23 @@ def fetch_google_quota(provider, explicit=None):
     raise RuntimeError(limitation(provider))
 
 
+GEMINI_NONINTERACTIVE_SUBCOMMANDS = frozenset({
+    "extensions",
+    "help",
+    "hooks",
+    "mcp",
+    "skills",
+})
+
+
 def validate_interactive_args(provider, args):
     headless = {"-p", "--prompt", "--print", "--output-format", "--input-format", "--acp", "--experimental-acp", "--remote-agent"}
     if provider == "antigravity":
         from .antigravity import NONINTERACTIVE_SUBCOMMANDS
         if args and args[0] in NONINTERACTIVE_SUBCOMMANDS:
+            raise ValueError(f"{LABELS[provider]} wrapping requires a local interactive terminal; the {args[0]!r} subcommand cannot receive continuation prompts.")
+    elif provider == "gemini":
+        if args and args[0] in GEMINI_NONINTERACTIVE_SUBCOMMANDS:
             raise ValueError(f"{LABELS[provider]} wrapping requires a local interactive terminal; the {args[0]!r} subcommand cannot receive continuation prompts.")
     if any(arg.split("=", 1)[0] in headless or
            (arg.startswith("-p") and not arg.startswith("--")) for arg in args):

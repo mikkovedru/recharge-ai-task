@@ -87,3 +87,19 @@ def test_cli_wrapper_receives_the_shared_polling_setting(monkeypatch):
     monkeypatch.setattr(cli,'run_wrapper',lambda config:captured.append(config) or 0)
     assert cli.main(['run'])==0
     assert captured[0].poll_seconds==7
+
+
+def test_parse_quota_allows_unused_window_without_reset_and_rejects_used_without_reset():
+    parsed = quota.parse_quota({
+        'planType': 'plus',
+        'primary': {'usedPercent': 0, 'windowDurationMins': 300, 'resetsAt': None},
+        'secondary': {'usedPercent': 25, 'windowDurationMins': 10080, 'resetsAt': 10000},
+    })
+    assert parsed.primary.resets_at == 0
+    assert parsed.secondary.resets_at == 10000
+    assert not quota.quota_blocked(parsed)
+    with pytest.raises(ValueError):
+        quota.parse_quota({
+            'planType': 'plus',
+            'primary': {'usedPercent': 10, 'windowDurationMins': 300, 'resetsAt': None},
+        })

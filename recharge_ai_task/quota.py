@@ -191,7 +191,16 @@ def parse_quota(limits):
     if not primary:
         raise RuntimeError("account/rateLimits/read missing primary window")
     def window(value):
-        return RateWindow(float(value["usedPercent"]), int(value["windowDurationMins"]), int(value["resetsAt"]))
+        used = float(value["usedPercent"])
+        raw_reset = value.get("resetsAt")
+        if raw_reset is None:
+            if used == 0:
+                reset = 0
+            else:
+                raise ValueError("rate limit window missing resetsAt")
+        else:
+            reset = int(raw_reset)
+        return RateWindow(used, int(value["windowDurationMins"]), reset)
     credits = limits.get("credits")
     credits = credits if isinstance(credits, dict) else {}
     return Quota(plan_type=limits.get("planType", "unknown"), primary=window(primary),
@@ -319,6 +328,8 @@ def fetch_quota(codex_path: str | None = None, timeout: float = 15) -> Quota:
         if not result:
             raise RuntimeError("account/rateLimits/read returned empty result")
         limits = result.get("rateLimits")
+        if not limits and isinstance(result.get("rateLimitsByLimitId"), dict):
+            limits = result["rateLimitsByLimitId"].get("codex")
         if not limits:
             raise RuntimeError("account/rateLimits/read missing rateLimits field")
 

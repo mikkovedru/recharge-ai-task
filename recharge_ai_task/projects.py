@@ -49,8 +49,8 @@ def _native(record, home):
 
 
 def _legacy(home):
-    path = Path(home) / ".codex-global-state.json"
-    state = json.loads(path.read_text()) if path.exists() else {}
+    from .targets import read_codex_global_state
+    state = read_codex_global_state(home)
     if not isinstance(state, dict):
         raise ValueError("Invalid saved Codex project state")
     records = state.get("local-projects", {})
@@ -127,6 +127,35 @@ def load_projects(provider, profile="", targets=()):
                         continue
                     projects.append(Project("claude:" + raw_path, resolved_dir.name or raw_path, (raw_path,), provider))
                     known.add(canon)
+        elif provider == "opencode":
+            from urllib.parse import quote
+            xdg = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))).expanduser()
+            db_path = xdg / "opencode" / "opencode.db"
+            try:
+                if db_path.is_file() and not db_path.is_symlink():
+                    with closing(sqlite3.connect(f"file:{quote(str(db_path))}?mode=ro", uri=True, timeout=1)) as db:
+                        cols = {r[1] for r in db.execute("PRAGMA table_info(project)")}
+                        if "worktree" in cols:
+                            select_cols = [c for c in ("id", "worktree", "name") if c in cols]
+                            where = " WHERE time_archived IS NULL" if "time_archived" in cols else ""
+                            rows = db.execute(f"SELECT {','.join(select_cols)} FROM project{where}").fetchall()
+                            for row in rows:
+                                item = dict(zip(select_cols, row))
+                                worktree = item.get("worktree")
+                                if not isinstance(worktree, str) or not Path(worktree).is_absolute() or worktree == "/":
+                                    continue
+                                resolved_dir = Path(worktree)
+                                if not resolved_dir.is_dir():
+                                    continue
+                                canon = os.path.realpath(worktree)
+                                if canon in known:
+                                    continue
+                                label = str(item.get("name") or "").strip() or resolved_dir.name or worktree
+                                pid = str(item.get("id") or ("opencode:" + worktree))
+                                projects.append(Project("opencode:" + pid, label, (worktree,), provider))
+                                known.add(canon)
+            except (OSError, sqlite3.Error):
+                pass
         for target in targets:
             if target.provider == provider and target.cwd and os.path.realpath(target.cwd) not in known:
                 projects.append(Project("folder:" + target.cwd, target.project_name or Path(target.cwd).name,

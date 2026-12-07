@@ -1,12 +1,35 @@
 """OpenCode interactive terminal integration, independent of model-provider quota."""
 from __future__ import annotations
 
+import datetime as dt
 import os
 from pathlib import Path
 import re
 import shutil
 
-from .parser import LimitWatcher, strip_ansi
+from .parser import LimitWatcher, parse_absolute_time, parse_duration, strip_ansi
+
+NONINTERACTIVE_SUBCOMMANDS = frozenset({
+    "acp",
+    "api",
+    "attach",
+    "auth",
+    "debug",
+    "mcp",
+    "models",
+    "pair",
+    "plugin",
+    "reload",
+    "run",
+    "serve",
+    "service",
+    "session",
+    "stats",
+    "uninstall",
+    "update",
+    "upgrade",
+    "web",
+})
 
 LIMITATION = (
     "OpenCode is supported in a wrapped interactive terminal: "
@@ -39,6 +62,13 @@ def fetch_opencode_quota():
     raise RuntimeError(LIMITATION)
 
 
+_OPENCODE_LIMIT_RE = re.compile(
+    r"(?:you[’']ve hit your usage limit|(?:usage|rate|quota)[ _-]?(?:limit|exceeded|exhausted)).*?"
+    r"try again\s+(at|in)\s+([^\r\n.]+)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 class OpenCodeLimitWatcher(LimitWatcher):
     """Use explicit reset messages; never add prompts during native retries."""
     def __init__(self):
@@ -46,19 +76,20 @@ class OpenCodeLimitWatcher(LimitWatcher):
         self.native_retry = False
 
     def feed(self, chunk):
-        text = strip_ansi(chunk)
-        if re.search(r"\bretrying\b|\bretry\s+(?:attempt|#|\d)|\battempt\s*#?\s*\d+", (self._buf + text)[-20000:], re.I):
+        self._buf = (self._buf + strip_ansi(chunk))[-20000:]
+        if re.search(r"\bretrying\b|\bretry\s+(?:attempt|#|\d)|\battempt\s*#?\s*\d+", self._buf, re.I):
             self.native_retry = True
             self.reset()
             return None
-        # Keep retry ownership until a fresh, explicit stopped-limit banner.
-        if self.native_retry and not re.search(r"(?:usage|rate)[ _]limit.*try again", text, re.I | re.S):
-            return None
-        try:
-            detected = super().feed(chunk)
-        except ValueError:
-            # Partial PTY chunks and provider-specific time formats aren't a timer.
-            return None
-        if detected:
+        now = dt.datetime.now().astimezone()
+        matches = list(_OPENCODE_LIMIT_RE.finditer(self._buf))
+        for match in reversed(matches):
+            kind = match.group(1).lower()
+            raw = match.group(2).strip().rstrip(" .)")
+            try:
+                reset = parse_absolute_time(raw, now) if kind == "at" else now + parse_duration(raw)
+            except ValueError:
+                continue
             self.native_retry = False
-        return detected
+            return int(reset.timestamp()), raw
+        return None
