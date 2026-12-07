@@ -93,10 +93,15 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
     if config.provider not in ("codex", "claude", "muse", "antigravity"):
         raise ValueError("Unknown AI provider")
     codex = None
-    targets = tuple(t for t in config.desktop_targets if t.provider == config.provider and any(t.signal_actions(config.goal_mode)))
+    from .followup_queue import has_pending_followups, process_followups, push_ready_native_followups
+    targets = tuple(
+        t for t in config.desktop_targets
+        if t.provider == config.provider and (any(t.signal_actions(config.goal_mode)) or has_pending_followups(t.key))
+    )
     if not targets:
         status("Choose signal targets first: recharge-ai-task targets --gui")
         return 1
+    signal_targets = tuple(t for t in targets if any(t.signal_actions(config.goal_mode)))
     state = config.state if config.state is not None else WatchState()
     checked_at = None
     available = None
@@ -134,11 +139,11 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
 
     def observation(phase, next_check_at=None):
         pending_cycle = state.pending and not state.awaiting_initial_block
-        pending = [remaining_target(t) for t in targets if t.key not in state.delivered] if pending_cycle else []
+        pending = [remaining_target(t) for t in signal_targets if t.key not in state.delivered] if pending_cycle else []
         error = ""
         try:
             recipients, messages, goals = counts(pending)
-            selected_recipients, selected_messages, selected_goals = counts(targets)
+            selected_recipients, selected_messages, selected_goals = counts(signal_targets)
         except Exception as exc:
             recipients = messages = goals = selected_recipients = selected_messages = selected_goals = 0
             error = f"Cannot read delivery allowances: {exc}"
@@ -220,7 +225,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     missed_keys.add(key)
         state.previous_windows = {w.label or str(w.window_duration_mins): [w.used_percent, w.resets_at] for w in windows}
         state.near_limit_windows = near_windows
-        if available and missed_keys and not state.pending:
+        if available and missed_keys and not state.pending and signal_targets:
             state.seen_resets.update(missed_keys)
             state.pending = True
             state.delivered.clear()
@@ -249,7 +254,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             repeated_current = (not state.pending and state.recovered_at is not None
                 and any(reset > checked_at for _duration, reset in keys)
                 and state.repeated_block_count >= 2)
-            if keys - state.seen_resets or repeated_current:
+            if signal_targets and (keys - state.seen_resets or repeated_current):
                 state.seen_resets.update(keys)
                 state.delivered.clear()
                 state.completed_actions.clear()
@@ -273,30 +278,44 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         # A first chat can start without an observed exhaustion. Existing
         # recipients stay out of this startup-only cycle.
         from .queued_chats import needs_start
-        queued = {target.key for target in targets if needs_start(target)}
+        queued = {target.key for target in signal_targets if needs_start(target)}
         if queued and not state.pending:
             state.pending = True
-            state.delivered = {target.key for target in targets} - queued
+            state.delivered = {target.key for target in signal_targets} - queued
             state.recovered_at = checked_at
             state.wake_at = checked_at + config.grace_seconds
             status("Quota is available; queued new chats will start after the grace period.")
 
         if not state.startup_checked and not state.pending:
             state.startup_checked = True
-            goal_targets = [t for t in targets if t.signal_actions(config.goal_mode)[1]]
+            goal_targets = [t for t in signal_targets if t.signal_actions(config.goal_mode)[1]]
             if goal_targets:
                 candidates, errors = quota_stopped_targets(goal_targets, stop=stop)
                 state.startup_checked = not errors
                 for error in errors:
                     status(error)
                 if candidates:
-                    state.delivered = {target.key for target in targets} - candidates
+                    state.delivered = {target.key for target in signal_targets} - candidates
                     state.pending = True
                     state.recovered_at = checked_at
                     state.wake_at = checked_at + config.grace_seconds
                     status("Quota is available; recovering selected quota-stopped goals after the grace period.")
 
         if not state.pending:
+            live_targets = targets
+            if config.settings_provider:
+                try:
+                    live_targets = tuple(config.settings_provider().monitored_targets(config.provider)) or targets
+                except Exception:
+                    live_targets = targets
+            for outcome in process_followups(
+                live_targets,
+                provider=config.provider,
+                enter_presses=config.enter_presses,
+                key_delay=config.key_delay,
+                stop=stop,
+            ):
+                status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
             status(t("watch.polling", percent=max(0, min(100, 100-used))))
             wait(interval, "monitoring")
             continue
@@ -307,7 +326,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             continue
 
         state.progress = observation("delivering")
-        for target in targets:
+        for target in signal_targets:
             if stop.is_set():
                 break
             if target.key in state.delivered:
@@ -377,9 +396,13 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             checkpoint()
             from .delivery_status import append_status
             status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
+            if (result.success and not result.skipped and result.target.provider == "codex"
+                    and "goal" not in result.completed_actions and result.target.goal_status != "Active"):
+                for outcome in push_ready_native_followups(result.target, source="automatic", require_active=False):
+                    status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
             state.progress = observation("delivering")
 
-        state.pending = any(target.key not in state.delivered for target in targets)
+        state.pending = any(target.key not in state.delivered for target in signal_targets)
         if not state.pending:
             state.expected_reset_at = min((w.resets_at for w in windows if w.resets_at > checked_at), default=None)
         wait(interval, "retry_pending" if state.pending else "monitoring")

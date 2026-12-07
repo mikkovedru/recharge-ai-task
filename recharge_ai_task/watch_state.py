@@ -10,15 +10,16 @@ from .config import config_dir
 
 
 def state_path(config):
-    identity = [config.codex_path, sorted({t.instance for t in config.targets()})]
-    providers = {t.provider for t in config.targets()}
+    targets = config.monitored_targets()
+    identity = [config.codex_path, sorted({t.instance for t in targets})]
+    providers = {t.provider for t in targets}
     if providers != {"codex"}:
         from .claude import claude_home
         from .session_catalog import muse_home
         from .antigravity import antigravity_cli_home
         profiles = {"claude": str(claude_home().resolve()), "muse": str(muse_home().resolve()),
                     "antigravity": str(antigravity_cli_home().resolve())}
-        identity = [sorted({(t.provider, t.instance or profiles.get(t.provider, "")) for t in config.targets()}),
+        identity = [sorted({(t.provider, t.instance or profiles.get(t.provider, "")) for t in targets}),
                     [(p, profiles.get(p), getattr(config, p + "_path")) for p in sorted(providers)]]
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:20]
     return config_dir() / f"watch-state-{key}.json"

@@ -146,6 +146,21 @@ class AppConfig:
     def targets(self, provider=None):
         return [t for t in self.all_targets() if (provider is None or t.provider == provider) and any(t.signal_actions())]
 
+    def monitored_targets(self, provider=None):
+        """Targets needing monitoring: active recovery actions or pending follow-ups."""
+        from .followup_queue import pending_target_keys
+        followup_keys = pending_target_keys()
+        result = []
+        seen = set()
+        for target in self.chosen_targets():
+            if provider is not None and target.provider != provider:
+                continue
+            if any(target.signal_actions()) or target.key in followup_keys:
+                if target.key not in seen:
+                    seen.add(target.key)
+                    result.append(target)
+        return result
+
     def recipients(self):
         """Compatibility alias for older callers and saved tray integrations."""
         return self.chosen_targets()

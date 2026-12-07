@@ -161,7 +161,7 @@ def _cmd_watch(argv: list[str]) -> int:
     ns = parser.parse_args(argv)
     user = _load_user_config()
 
-    recipients = user.targets(None if ns.provider == "all" else ns.provider)
+    recipients = user.monitored_targets(None if ns.provider == "all" else ns.provider)
     if ns.goal is not None:
         recipients = [replace(target, send_goal=ns.goal and (target.kind == "thread" or (target.kind == "session" and target.provider == "antigravity")),
                               send_prompt=target.send_prompt if ns.goal else True) for target in recipients]

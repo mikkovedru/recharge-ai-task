@@ -71,11 +71,17 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
                     error='', notices=LIMITATION, command=f'recharge-ai-task run --provider {provider}')
     selected = [t for t in targets if t.provider == provider]
     try:
+        from .followup_queue import pending_counts
+        followup_map = pending_counts()
+        queued_followups = sum(followup_map.get(t.key, 0) for t in selected)
+    except Exception:
+        queued_followups = 0
+    try:
         counts = statistics(selected, config, usage)
     except (ValueError, TypeError) as exc:
         usage_error = str(exc)
         counts = dict(targets=len(selected), messages=0, goals=0, used_messages=0, used_goals=0, uncertain=0)
-    enabled = counts['messages'] + counts['goals'] > 0
+    enabled = counts['messages'] + counts['goals'] + queued_followups > 0
     state = 'enabled' if enabled else 'off'
     if error:state = 'error' if enabled else 'warning'
     elif notices or usage_error or counts['uncertain']:state = 'warning'
@@ -112,6 +118,8 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
                     'Quota available')
     noun = "target" if counts["targets"] == 1 else "targets"
     details = f"{counts['targets']} selected {noun} · {counts['messages']} message / {counts['goals']} Goal actions with allowance remaining"
+    if queued_followups:
+        details += f" · {queued_followups} queued next"
     stats = f"Used: {counts['used_messages']} messages · {counts['used_goals']} Goal activations · {counts['uncertain']} unconfirmed"
     if usage_error:stats='Usage statistics unavailable: '+usage_error
     return dict(provider=provider, state=state, counts=counts, enabled=enabled,

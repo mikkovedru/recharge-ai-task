@@ -164,7 +164,8 @@ class TrayApp:
         if self._is_running():
             return
         self.config = AppConfig.load()
-        if not self.config.targets():
+        monitored = self.config.monitored_targets()
+        if not monitored:
             self.open_targets()
             return
         if invalid_messages(self.config.targets(), self.config.continue_prompt, self.config):
@@ -194,7 +195,7 @@ class TrayApp:
             grace_seconds=self.config.grace_seconds,
             poll_seconds=self.config.poll_seconds,
             desktop_window_titles=self.config.window_titles(),
-            desktop_targets=tuple(self.config.targets()),
+            desktop_targets=tuple(monitored),
             state=self._watch_state,
             checkpoint=lambda state: watch_state.save(state_file, state),
         )
@@ -250,7 +251,7 @@ class TrayApp:
                 # A restored request can be waiting on an invalid message.
                 # Valid text resumes that request; ordinary drafts never stop
                 # or replace a worker that is already running.
-                if not config.targets() or invalid_messages(config.targets(), config.continue_prompt, config):
+                if not config.monitored_targets() or invalid_messages(config.targets(), config.continue_prompt, config):
                     return
             self._restart_revision += 1
             revision = self._restart_revision
@@ -280,10 +281,10 @@ class TrayApp:
                 return
             try:
                 config = AppConfig.load()
-                targets = config.targets()
-                if not targets:
+                monitored = config.monitored_targets()
+                if not monitored:
                     self._watch_pause_reason = "Choose at least one target; watch will resume automatically."
-                elif invalid_messages(targets, config.continue_prompt, config):
+                elif invalid_messages(config.targets(), config.continue_prompt, config):
                     self._watch_pause_reason = "Enter a prompt message; watch will resume automatically."
                 else:
                     self._start_desktop_locked(restarting=True)
@@ -305,7 +306,7 @@ class TrayApp:
         if not config.launch_codex_desktop or sys.platform != "linux":
             return
         profiles = {}
-        for target in config.targets():
+        for target in config.monitored_targets():
             if target.provider == "codex" and target.kind == "thread" and target.instance:
                 profiles.setdefault(target.instance, target)
         if not profiles:
@@ -473,7 +474,7 @@ class TrayApp:
             if self._proc is not None and self._proc.poll() is None:
                 raise RuntimeError("Stop the CLI service before starting Desktop watch")
             config = AppConfig.load()
-            if not config.targets():
+            if not config.monitored_targets():
                 raise RuntimeError("Save at least one target before starting Desktop watch")
             if command == "start-watch-blocked":
                 self.start_desktop(wait_for_block=True)
@@ -506,7 +507,7 @@ class TrayApp:
             self._watch_error = f"Could not read saved watch settings: {exc}"
         thread = self._watch_thread
         alive = thread is not None and thread.is_alive()
-        return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "antigravity_support": True, "opencode_terminal_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True,
+        return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "antigravity_support": True, "opencode_terminal_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True, "followup_queue": True,
                 "restarting": self._restart_pending, "watch_requested": self._watch_requested,
                 "watch_pause_reason": self._watch_pause_reason,
                 "stopping": alive and self._watch_stop.is_set(),

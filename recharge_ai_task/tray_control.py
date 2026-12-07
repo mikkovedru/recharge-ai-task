@@ -15,7 +15,7 @@ MAX_MESSAGE = 65536
 
 
 def watch_settings(config):
-    targets = config.targets()
+    targets = config.monitored_targets()
     providers = {target.provider for target in targets}
     return {"targets": [list(row) for row in sorted((t.key, *t.signal_actions()) for t in targets)],
             "recipient_policies": [[t.key, t.custom_prompt, t.prompt_limit, t.goal_limit, t.custom_prompt_once] for t in sorted(targets, key=lambda t: t.key)],

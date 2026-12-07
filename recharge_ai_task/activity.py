@@ -62,7 +62,14 @@ def target_label(target):
 
 
 def display_event(event):
-    action = {"prompt": "Message", "goal": "Goal", "signals": "Signals"}.get(event["action"], event["action"])
+    action = {
+        "prompt": "Message",
+        "goal": "Goal",
+        "signals": "Signals",
+        "followup_prompt": "Queued message",
+        "followup_goal": "Queued goal",
+        "native_queue": "Native queue",
+    }.get(event["action"], event["action"])
     status = event["status"]
     project = event.get("project_name") or "not available"
     provider = {"codex": "Codex", "claude": "Claude", "muse": "Muse", "gemini": "Gemini", "antigravity": "Antigravity", "opencode": "OpenCode"}.get(event.get("provider"), "Provider unknown")

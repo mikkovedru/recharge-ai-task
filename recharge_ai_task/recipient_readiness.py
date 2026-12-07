@@ -29,12 +29,19 @@ class RecipientReadiness:
         return any(action.ready for action in self.actions)
 
 
-def target_health(target, readiness):
-    """One eligible action keeps the target healthy; each action retains its issue."""
+def target_health(target, readiness, *, queued_followups=0, followup_issue=""):
+    """One eligible action (or active follow-up queue) keeps the target healthy; each action retains its issue."""
+    if followup_issue in {"failed", "uncertain"}:
+        return False
     running_goal = target.goal_status == "Active" and target.task_status in {"Running", "Idle", "Waiting for input"}
-    return any(not action.warning and (action.ready or
-               running_goal and action.action == "goal" and action.issue in {"goal_status", "task_status"})
-               for action in readiness.actions)
+    if any(not action.warning and (action.ready or
+           running_goal and action.action == "goal" and action.issue in {"goal_status", "task_status"})
+           for action in readiness.actions):
+        return True
+    if queued_followups > 0 and not readiness.actions:
+        from .followup_queue import provider_queue_capability
+        return provider_queue_capability(target).supported and not target.status.startswith("Unavailable")
+    return False
 
 
 def _message_readiness(target, *, manual):
