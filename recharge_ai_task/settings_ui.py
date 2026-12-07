@@ -69,7 +69,7 @@ class SettingsDialog(Gtk.Dialog):
         self.google_fields = {}
         for provider, label, executable, tip in (
             ("gemini", "Gemini CLI", "gemini", "Optional path to Google Gemini CLI (gemini); wrapped interactive terminal support. Dashboard quota and chat delivery are unavailable."),
-            ("antigravity", "Antigravity CLI", "agy", "Optional path to Google Antigravity CLI (agy); quota checks run agy usage --json and saved agy sessions resume by conversation ID."),
+            ("antigravity", "Antigravity CLI", "agy", "Optional path to Google Antigravity CLI (agy); checks quota via agy usage --json and sends messages and /goal resumes to both CLI and unstarted Desktop chats."),
         ):
             path = Gtk.Entry(text=getattr(config, provider + "_path") or "", placeholder_text="Auto-detect " + executable)
             path.set_tooltip_text(tip)

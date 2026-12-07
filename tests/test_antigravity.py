@@ -646,8 +646,8 @@ def test_antigravity_active_session_allows_interactive_agy_and_blocks_only_same_
     assert session_delivery.active_session(target) is True
 
 
-def test_antigravity_goal_recovery_and_desktop_inactive_guard(tmp_path, monkeypatch):
-    from recharge_ai_task import goal_control, target_delivery
+def test_antigravity_goal_recovery_and_unstarted_desktop_acp_delivery(tmp_path, monkeypatch):
+    from recharge_ai_task import goal_control, recipient_readiness, target_delivery
 
     home, cid, cwd = _make_agy_home(tmp_path, title="Quota goal chat")
     monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
@@ -679,10 +679,121 @@ def test_antigravity_goal_recovery_and_desktop_inactive_guard(tmp_path, monkeypa
     assert res_done.success and res_done.skipped and res_done.terminal_state == "complete"
     monkeypatch.setattr(session_delivery, "continue_session", real_continue)
 
-    # Inactive Antigravity Desktop session is never sent to the wrong tab.
+    # Automatic message on a completed goal skips cleanly; manual Send now still proceeds.
+    completed_cli = replace(session_catalog.discover_sessions("antigravity").targets[0], send_prompt=True, send_goal=False)
+    readiness_auto = recipient_readiness.recipient_readiness(completed_cli, AppConfig(), {}, "Continue", manual=False)
+    assert readiness_auto.actions[0].state == "passive"
+    msg_skip = target_delivery.deliver_targets([completed_cli], "Continue", manual=False)[0]
+    assert msg_skip.success and msg_skip.skipped and msg_skip.terminal_state == "complete"
+
+    # Unstarted Antigravity Desktop chat (no open Antigravity window) delivers BOTH messages and
+    # Resume goal headlessly via `agy acp --gemini-dir=... --app-data-dir=antigravity --stdio`,
+    # declining interactive permission requests without escalating privileges.
     app_home = tmp_path / "antigravity"
     monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(app_home))
     (app_home / "conversations").mkdir(parents=True)
+    desk_id = str(uuid.uuid4())
+    _make_steps_db(app_home / "conversations" / f"{desk_id}.db", [
+        (0, 14, _pb_bytes(1, _pb_bytes(2, b"/goal Unstarted desktop goal"))),
+        (1, 17, b"RESOURCE_EXHAUSTED (code 429): quota reached"),
+    ])
+    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+        db.execute("""CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
+            workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)", (
+            desk_id, "Unstarted Desktop Chat", "Unstarted Desktop Chat", "2026-12-06 12:00:00+00:00",
+            json.dumps([cwd.as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", 0,
+        ))
+
+    trace_path = tmp_path / "acp_trace.jsonl"
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"trace = open({str(trace_path)!r}, 'a', encoding='utf-8')\n"
+        "trace.write(json.dumps({'argv': sys.argv[1:]}) + '\\n')\n"
+        "trace.flush()\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    trace.write(json.dumps(msg) + '\\n')\n"
+        "    trace.flush()\n"
+        "    method = msg.get('method')\n"
+        "    rid = msg.get('id')\n"
+        "    if method == 'initialize':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': 1}}), flush=True)\n"
+        "    elif method == 'session/resume':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'sessionId': msg['params']['sessionId']}}), flush=True)\n"
+        "    elif method == 'session/prompt':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'update': {'sessionUpdate': 'agent_thought_chunk'}}}), flush=True)\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': 99, 'method': 'session/request_permission', 'params': {'options': [{'optionId': 'allow', 'kind': 'allow_once'}, {'optionId': 'deny', 'kind': 'reject_once'}]}}), flush=True)\n"
+        "        perm_reply = json.loads(sys.stdin.readline())\n"
+        "        trace.write(json.dumps({'perm_reply': perm_reply}) + '\\n')\n"
+        "        trace.flush()\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn'}}), flush=True)\n"
+        "    elif method == 'session/close':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    AppConfig(antigravity_path=str(fake_agy)).save()
+    monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [])
+
+    desk_target = [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0]
+    assert desk_target.status == "Saved Antigravity Desktop chat"
+    assert desk_target.goal_status == "Stopped by quota"
+    # Readiness reports Ready for BOTH Message and Resume goal even when Antigravity Desktop is unstarted.
+    desk_both = replace(desk_target, send_prompt=True, send_goal=True)
+    readiness_desk = recipient_readiness.recipient_readiness(desk_both, AppConfig(), {}, "Continue", manual=False)
+    assert all(action.ready for action in readiness_desk.actions)
+
+    # 1. Message delivery via headless ACP when Desktop is unstarted.
+    msg_res = target_delivery.deliver_targets([desk_target], "Continue unstarted desktop", manual=False)[0]
+    assert msg_res.success and "via ACP" in msg_res.detail
+    proc = session_delivery._jobs.get(desk_target.key)
+    if proc is not None:
+        proc.wait(timeout=10)
+    # Wait briefly for reader thread to release _jobs/claim.
+    deadline = time.monotonic() + 5
+    while desk_target.key in session_delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    # 2. Resume goal via headless ACP when Desktop is unstarted.
+    goal_res = target_delivery.recover_target(desk_target, "", manual=False, send_prompt=False, require_goal=True)
+    assert goal_res.success and not goal_res.skipped and "via ACP" in goal_res.detail
+    proc = session_delivery._jobs.get(desk_target.key)
+    if proc is not None:
+        proc.wait(timeout=10)
+    deadline = time.monotonic() + 5
+    while desk_target.key in session_delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    argvs = [r["argv"] for r in records if "argv" in r]
+    assert len(argvs) == 2
+    for argv in argvs:
+        assert argv[:3] == ["acp", f"--gemini-dir={app_home.resolve().parent}", f"--app-data-dir={app_home.resolve().name}"]
+        assert "--stdio" in argv
+        assert "--dangerously-skip-permissions" not in argv
+    prompts = [r["params"]["prompt"][0]["text"] for r in records if r.get("method") == "session/prompt"]
+    assert prompts == ["Continue unstarted desktop", target_delivery.ANTIGRAVITY_GOAL_RESUME_PROMPT]
+    perm_replies = [r["perm_reply"] for r in records if "perm_reply" in r]
+    assert len(perm_replies) == 2
+    assert all(p["result"]["outcome"] == {"outcome": "selected", "optionId": "deny"} for p in perm_replies)
+    closes = [r for r in records if r.get("method") == "session/close"]
+    assert len(closes) == 2
+
+
+def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_path, monkeypatch):
+    import fcntl, os
+    from recharge_ai_task import target_delivery
+
+    app_home = tmp_path / "antigravity"
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(app_home))
+    (app_home / "conversations").mkdir(parents=True)
+    (app_home / "presence").mkdir(parents=True)
     desk_id = str(uuid.uuid4())
     _make_steps_db(app_home / "conversations" / f"{desk_id}.db", [])
     with sqlite3.connect(app_home / "conversation_summaries.db") as db:
@@ -690,12 +801,85 @@ def test_antigravity_goal_recovery_and_desktop_inactive_guard(tmp_path, monkeypa
             conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
             workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
         db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)", (
-            desk_id, "Background Desktop Chat", "Background Desktop Chat", "2026-12-06 12:00:00+00:00",
+            desk_id, "Desktop Routing Chat", "Desktop Routing Chat", "2026-12-06 12:00:00+00:00",
             json.dumps([cwd.as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", 0,
         ))
+
+    # 1. ACP prompt error surfaces cleanly and does not report success.
+    err_agy = tmp_path / "agy-err"
+    err_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    m, rid = msg.get('method'), msg.get('id')\n"
+        "    if m in ('initialize', 'session/resume'):\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n"
+        "    elif m == 'session/prompt':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32603, 'message': 'Model quota exceeded'}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    err_agy.chmod(0o755)
+    AppConfig(antigravity_path=str(err_agy)).save()
+    monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [])
     desk_target = [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0]
-    with pytest.raises(RuntimeError, match="not the active tab"):
+    with pytest.raises(RuntimeError, match="Model quota exceeded"):
         session_delivery.continue_session(desk_target, "Continue", manual=True)
+    deadline = time.monotonic() + 5
+    while desk_target.key in session_delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    # 2. Concurrent second delivery while ACP job is still active is blocked cleanly.
+    slow_agy = tmp_path / "agy-slow"
+    slow_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    m, rid = msg.get('method'), msg.get('id')\n"
+        "    if m in ('initialize', 'session/resume'):\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n"
+        "    elif m == 'session/prompt':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'update': {'sessionUpdate': 'agent_thought_chunk'}}}), flush=True)\n"
+        "        time.sleep(1.5)\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn'}}), flush=True)\n"
+        "    elif m == 'session/close':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    slow_agy.chmod(0o755)
+    AppConfig(antigravity_path=str(slow_agy)).save()
+    detail = session_delivery.continue_session(desk_target, "First message", manual=True)
+    assert "via ACP" in detail
+    try:
+        with pytest.raises(RuntimeError, match="Another headless continuation is already running"):
+            session_delivery.continue_session(desk_target, "Duplicate message", manual=True)
+    finally:
+        proc = session_delivery._jobs.get(desk_target.key)
+        if proc is not None:
+            proc.wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while desk_target.key in session_delivery._jobs and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    # 3. Active Desktop tab with unique matching Desktop window uses window delivery (not ACP).
+    lock_path = app_home / "presence" / f"{desk_id}.lock"
+    lock_path.touch()
+    lock_fd = os.open(lock_path, os.O_RDWR)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    window_sent = []
+    try:
+        win = Target("window", "777", "Desktop Routing Chat", instance="atspi:antigravity:1", pid=77, provider="antigravity")
+        monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [win] if provider == "antigravity" else [])
+        monkeypatch.setattr(target_delivery, "_send_window", lambda w, msg, ep, kd: window_sent.append((w.id, msg)))
+        active_target = [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0]
+        assert active_target.status == "Open in Antigravity Desktop"
+        win_detail = session_delivery.continue_session(active_target, "Active tab message", manual=True)
+        assert "Antigravity Desktop window accepted" in win_detail
+        assert window_sent == [("777", "Active tab message")]
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
 
 
 def test_antigravity_queued_chat_creates_and_promotes_native_session(tmp_path, monkeypatch):

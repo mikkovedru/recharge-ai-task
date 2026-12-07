@@ -58,6 +58,14 @@ def _message_readiness(target, *, manual):
         if not manual and not continuation_allowed(task):
             return ActionReadiness("prompt", "passive",
                 f"Task {task.lower()} — automatic Message skipped; Send now may steer after live verification", "task_status")
+    elif target.kind == "session" and target.provider == "antigravity":
+        task, goal = target.task_status, target.goal_status
+        if not manual and goal in {"Complete", "Paused"}:
+            return ActionReadiness("prompt", "passive",
+                f"Goal {goal.lower()} — automatic Message skipped; Send now may send after live verification", "goal_status")
+        if not manual and task in {"Running", "Stopping"}:
+            return ActionReadiness("prompt", "passive",
+                f"Task {task.lower()} — automatic Message skipped; Send now may send after live verification", "task_status")
     return ActionReadiness("prompt", "ready", ready)
 
 
@@ -131,12 +139,6 @@ def recipient_readiness(target, config, usage, message, *, manual=False, ledger_
             return remaining("blocked", "Local chat transcript or project directory is unavailable; refresh", "routing")
         if goal and target.provider != "antigravity":
             return remaining("blocked", "Native Goal activation is only available for Codex and Antigravity chats", "routing")
-        if target.provider == "antigravity":
-            from .session_delivery import is_antigravity_desktop_session
-            if is_antigravity_desktop_session(target) and target.status != "Open in Antigravity Desktop":
-                return remaining("uncertain",
-                    "Antigravity Desktop chat is not the active tab; focus it in Antigravity Desktop before sending, or use an agy CLI chat",
-                    "desktop")
     elif target.kind == "thread":
         if not target.endpoint:
             return remaining("blocked", "Desktop routing unavailable; open Codex and refresh", "routing")
