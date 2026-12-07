@@ -249,7 +249,7 @@ def status_advice(target, *, manual=False):
     prompt, goal = target.signal_actions()
     if not goal:
         return "Message delivery attempted regardless of task/goal status" if prompt else "No actions selected"
-    if target.kind != "thread":
+    if target.kind != "thread" and not (target.kind == "session" and target.provider == "antigravity"):
         return "Goal requires a chat ID"
     if target.goal_status in {"Blocked", "Budget limited", "Complete", "No goal"}:
         return f"Goal skipped: {target.goal_status.lower()}" + ("; message still selected" if prompt else "")

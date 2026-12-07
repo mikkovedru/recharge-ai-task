@@ -9,7 +9,7 @@ from recharge_ai_task.config import AppConfig
 from recharge_ai_task.new_chat import NewChatRequest, NewChatError
 
 
-@pytest.mark.parametrize('provider', ['claude', 'muse', 'gemini', 'antigravity', 'opencode'])
+@pytest.mark.parametrize('provider', ['claude', 'muse', 'gemini', 'opencode'])
 def test_fresh_terminal_launch_uses_selected_project_and_no_saved_resume(provider, tmp_path, monkeypatch):
     project = tmp_path / 'project with spaces'
     project.mkdir()
@@ -33,7 +33,7 @@ def test_fresh_terminal_launch_uses_selected_project_and_no_saved_resume(provide
         assert args[1] == '--session-id' and args[-2:] == ['--', prompt]
     elif provider in ('codex', 'muse'):
         assert args[-2:] == ['--', prompt]
-    elif provider in ('gemini', 'antigravity'):
+    elif provider == 'gemini':
         assert args[-1] == '-i=' + prompt
     else:
         assert args[-1] == '--prompt=' + prompt
@@ -44,6 +44,48 @@ def test_fresh_terminal_launch_uses_selected_project_and_no_saved_resume(provide
     assert cli.main(wrapped[wrapped.index('run'):]) == 0
     assert parsed[0].provider == provider and not parsed[0].goal_mode
     assert getattr(parsed[0], provider + '_args') == args[1:]
+
+
+@pytest.mark.parametrize('mode', ['message', 'goal', 'both'])
+def test_antigravity_native_chat_creation_supports_project_and_goal(mode, tmp_path, monkeypatch):
+    import json, sys, uuid
+
+    project = tmp_path / 'ag-project'
+    project.mkdir()
+    cid = str(uuid.uuid4())
+    message = 'Initial detail' if mode != 'goal' else ''
+    goal = 'Ship the feature' if mode != 'message' else ''
+    expected_prompt = (
+        f'/goal {goal}\n\n{message}' if mode == 'both' else
+        f'/goal {goal}' if mode == 'goal' else
+        message
+    )
+    fake_agy = tmp_path / 'agy'
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        f"assert args == ['--project', 'proj-123', '--output-format', 'stream-json', '--print=' + {expected_prompt!r}], args\n"
+        f"print(json.dumps({{'event': 'init', 'conversation_id': {cid!r}}}), flush=True)\n"
+        f"print(json.dumps({{'event': 'step_update', 'step_update': {{'conversation_id': {cid!r}, 'step_index': 0, 'state': 'DONE', 'step_type': 'user_input'}}}}), flush=True)\n",
+        encoding='utf-8',
+    )
+    fake_agy.chmod(0o755)
+    AppConfig(antigravity_path=str(fake_agy), antigravity_args=['--conversation', 'old']).save()
+
+    req = NewChatRequest('antigravity', str(project), message=message, goal=goal,
+                         project_id='proj-123', project_name='My AG Project')
+    cmd = new_chat.terminal_command(req, AppConfig.load())
+    assert cmd == [str(fake_agy), '--project', 'proj-123', '-i=' + expected_prompt]
+
+    allocated = []
+    result = new_chat.start_chat(req, allocated=allocated.append)
+    assert len(allocated) == 1 and allocated[0].id == cid
+    assert result.target is not None
+    assert result.target.id == cid
+    assert result.target.provider == 'antigravity'
+    assert result.target.project_name == 'My AG Project'
+    assert result.target.goal_status == ('Active' if goal else 'No goal')
 
 
 @pytest.mark.parametrize('values', [

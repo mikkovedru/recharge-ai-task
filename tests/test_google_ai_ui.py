@@ -55,6 +55,23 @@ try:
         ))
     w._render_provider_views();pump(w)
     assert 'Quota exhausted' in ag_page.get_text()
+    # Antigravity session row has Resume goal enabled (not greyed out) and toggles cleanly.
+    ag_chat=Target('session','ag-chat-1','AG Goal Chat',instance='/tmp/agy',endpoint='/tmp/agy/conversations/ag-chat-1.db',
+                   cwd='/tmp',status='Saved agy CLI conversation',task_status='Idle',goal_status='Stopped by quota',
+                   provider='antigravity',project_name='AGProj',last_active_at=now)
+    w._apply_inventory(Inventory([a,b,ag_chat],providers=('codex','gemini','antigravity','opencode'),
+                                 installed_providers=('codex','gemini','antigravity','opencode')))
+    pump(w)
+    assert len(w.filtered)==1
+    it=w.filtered.get_iter_first()
+    toggle_renderer=Gtk.CellRendererToggle()
+    w._goal_cell(None,toggle_renderer,w.filtered,it,None)
+    assert toggle_renderer.get_property('activatable') is True
+    assert toggle_renderer.get_property('sensitive') is True
+    w._toggle(None,'0','send_goal');pump(w)
+    assert w.selected[ag_chat.key].send_goal is True
+    w.recipient_panel.select_recipient(ag_chat.key);pump(w)
+    assert w.recipient_panel.goal_limit.modes['unlimited'].get_sensitive() is True
     dialog=settings_ui.SettingsDialog(w)
     dialog.show_all();pump(w)
     for provider in ('gemini','antigravity'):

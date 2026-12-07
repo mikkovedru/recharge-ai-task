@@ -137,12 +137,89 @@ def _send_thread(target, text, *, manual=False, initial_goal=False):
         return target
 
 
+ANTIGRAVITY_GOAL_RESUME_PROMPT = "Continue working on the active goal until it is complete."
+
+
+def _call_continue_session(target, message, *, manual=False, enter_presses=1, key_delay=0.12):
+    from .session_delivery import continue_session
+    if getattr(continue_session, "__module__", "") == "recharge_ai_task.session_delivery":
+        return continue_session(target, message, manual=manual,
+                                enter_presses=enter_presses, key_delay=key_delay)
+    return continue_session(target, message)
+
+
+def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True, require_goal=False,
+                                 enter_presses=1, key_delay=.12, actions=None):
+    """Resume an unfinished Antigravity /goal using verified live SQLite conversation state."""
+    from .session_catalog import validate_session
+
+    def perform(action, operation):
+        return operation() if actions is None else actions.perform(action, operation)
+
+    try:
+        fresh = validate_session(target)
+        if actions is not None:
+            actions.target = fresh
+        if send_prompt and not text.strip():
+            raise ValueError("Signal text cannot be empty")
+        if fresh.goal_status == "Complete":
+            return DeliveryResult(fresh, True, "Skipped — goal is complete", skipped=True, terminal_state="complete")
+        if fresh.goal_status == "No goal" and require_goal:
+            return DeliveryResult(fresh, True, "Skipped — chat has no goal", skipped=True)
+        if fresh.goal_status == "Unavailable":
+            raise RuntimeError("Current Antigravity goal status is unavailable; no signal sent")
+        if fresh.goal_status == "Paused" and not manual:
+            return DeliveryResult(fresh, True, "Skipped — goal is paused", skipped=True)
+        if fresh.task_status in {"Running", "Stopping"} and not manual:
+            return DeliveryResult(fresh, True, "Skipped — task is already running", skipped=True)
+        if fresh.goal_status == "Active":
+            if not send_prompt:
+                return DeliveryResult(fresh, True, "Goal already active — no activation sent", skipped=True)
+            detail = perform("prompt", lambda: _call_continue_session(
+                fresh, actions.message if actions is not None else text,
+                manual=manual, enter_presses=enter_presses, key_delay=key_delay))
+            if actions is not None:
+                actions.confirm_goal()
+            return DeliveryResult(fresh, True, f"Goal already active; {detail}")
+        if fresh.goal_status in {"Stopped by quota", "Error", "Paused"}:
+            if send_prompt:
+                # Continuing an Antigravity chat with an unfinished /goal re-enters its
+                # active goal_accumulator loop in the same turn, avoiding duplicate turns.
+                detail = perform("prompt", lambda: _call_continue_session(
+                    fresh, actions.message if actions is not None else text,
+                    manual=manual, enter_presses=enter_presses, key_delay=key_delay))
+                if actions is not None:
+                    perform("goal", lambda: "Antigravity goal resumed with continuation message")
+                    actions.confirm_goal()
+                return DeliveryResult(fresh, True, f"Antigravity goal resumed; {detail}")
+            detail = perform("goal", lambda: _call_continue_session(
+                fresh, ANTIGRAVITY_GOAL_RESUME_PROMPT,
+                manual=manual, enter_presses=enter_presses, key_delay=key_delay))
+            if actions is not None:
+                actions.confirm_goal()
+            return DeliveryResult(fresh, True, f"Antigravity goal resumed; {detail}")
+        return DeliveryResult(fresh, True, f"Skipped — goal is {fresh.goal_status}", skipped=True)
+    except DeliverySkipped as exc:
+        return DeliveryResult(exc.target or target, True, "Skipped — live status: " + str(exc), skipped=True, terminal_state=exc.terminal_state)
+    except (DeliveryUncertain, LimitReached) as exc:
+        return DeliveryResult(target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
+    except Exception as exc:
+        unconfirmed = (actions is not None and "goal" not in actions.completed
+                       and actions.outcomes.get("goal") in {"accepted", "uncertain"})
+        return DeliveryResult(target, False, str(exc), retryable=not unconfirmed, uncertain=unconfirmed)
+
+
 def recover_target(target, text, *, manual=False, send_prompt=True, require_goal=False, enter_presses=1, key_delay=.12, actions=None):
     """Activate quota-stopped goals, then continue in the desktop owner.
 
     Explicit manual recovery may also resume paused goals. Automatic recovery
     respects pauses. Window identities cannot identify an individual goal.
     """
+    if target.provider == "antigravity" and target.kind == "session":
+        return _recover_antigravity_session(
+            target, text, manual=manual, send_prompt=send_prompt, require_goal=require_goal,
+            enter_presses=enter_presses, key_delay=key_delay, actions=actions,
+        )
     if target.kind != "thread" or target.provider != "codex":
         return DeliveryResult(target, False,
             "Native goal recovery requires a chat ID; select a chat or turn off Goal for this target", retryable=False)
@@ -330,8 +407,8 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
                 if isinstance(updated, Target):
                     live_target = updated
             elif target.kind == "session":
-                from .session_delivery import continue_session
-                detail = continue_session(target, text)
+                detail = _call_continue_session(target, text, manual=manual,
+                                                enter_presses=enter_presses, key_delay=key_delay)
                 result = DeliveryResult(live_target, True, detail)
             elif target.kind == "window":
                 _send_window(target, text, enter_presses, key_delay)

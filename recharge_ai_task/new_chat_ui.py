@@ -120,33 +120,49 @@ class NewChatDialog(Gtk.Dialog):
     def request(self):
         mode = self.mode.get_active_id()
         project = self.projects.selected()
-        return NewChatRequest(self.provider.get_active_id(), self.folder.get_child().get_text(),
+        provider = self.provider.get_active_id()
+        native_project_id = (
+            project.id
+            if project and project.provider == provider and provider in ("codex", "antigravity")
+            and not project.id.startswith("folder:")
+            else ""
+        )
+        return NewChatRequest(provider, self.folder.get_child().get_text(),
             message=self._text(self.message) if mode in ("message", "both") else "",
             goal=self._text(self.goal) if mode in ("goal", "both") else "",
-            profile=self.profile.get_child().get_text() if self.provider.get_active_id() == "codex" else "",
-            project_id=project.id if project and project.provider == "codex" and self.provider.get_active_id() == "codex" else "",
-            legacy_project=bool(project and project.legacy and self.provider.get_active_id() == "codex"),
+            profile=self.profile.get_child().get_text() if provider == "codex" else "",
+            project_id=native_project_id,
+            legacy_project=bool(project and project.legacy and provider == "codex"),
             project_name=project.name if project else "")
 
     def _provider_changed(self, *_):
         previous = self.mode.get_active_id()
+        provider = self.provider.get_active_id()
         self.mode.remove_all()
         self.mode.append("message", "Message")
-        native = self.provider.get_active_id() == "codex"
-        if native:
+        goal_supported = provider in ("codex", "antigravity")
+        if goal_supported:
             self.mode.append("goal", "Goal")
             self.mode.append("both", "Message and Goal")
-        self.mode.set_active_id(previous if native and previous else "message")
-        self.profile_box.set_no_show_all(not native)
-        self.profile_box.set_visible(native)
+        self.mode.set_active_id(previous if goal_supported and previous else "message")
+        codex = provider == "codex"
+        self.profile_box.set_no_show_all(not codex)
+        self.profile_box.set_visible(codex)
+        self.goal.set_tooltip_text(
+            ("Native Antigravity /goal objective for this new chat" if provider == "antigravity"
+             else "Native Codex Goal objective for this new chat")
+            + " (Ctrl+Enter to start; Enter inserts a line)"
+        )
         self.projects.change_context()
         self._mode_changed()
 
     def _mode_changed(self, *_):
         mode = self.mode.get_active_id()
+        provider = self.provider.get_active_id()
         self.hint.set_text("This adds a pending target. The chat and its instructions wait for monitoring, verified provider quota and the recovery grace period. " +
-            ("This provider has no verified quota endpoint, so it will remain queued." if self.provider.get_active_id() in TERMINAL_PROVIDERS else
-             "Native Goal startup requires Codex desktop accessibility." if mode in ("goal", "both") else ""))
+            ("This provider has no verified quota endpoint, so it will remain queued." if provider in TERMINAL_PROVIDERS else
+             "Starts a new Antigravity chat with /goal after quota verification." if provider == "antigravity" and mode in ("goal", "both") else
+             "Native Goal startup requires Codex desktop accessibility." if provider == "codex" and mode in ("goal", "both") else ""))
         for box, visible in ((self.message_box, mode in ("message", "both")),
                              (self.goal_box, mode in ("goal", "both"))):
             box.set_no_show_all(not visible)

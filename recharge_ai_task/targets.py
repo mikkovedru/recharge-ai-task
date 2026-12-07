@@ -54,9 +54,14 @@ class Target:
             ("send_prompt", "send_goal", "custom_prompt", "custom_prompt_once", "prompt_limit", "goal_limit")})
 
     def signal_actions(self, legacy_goal=False):
+        goal_supported = (
+            self.provider == "codex"
+            or (self.provider == "antigravity" and self.kind in ("session", "new_chat"))
+        )
+        default_goal = legacy_goal and self.kind in ("thread", "session")
         return (True if self.send_prompt is None else self.send_prompt,
-                (legacy_goal and self.kind == "thread" if self.send_goal is None else self.send_goal)
-                if self.provider == "codex" else False)
+                (default_goal if self.send_goal is None else self.send_goal)
+                if goal_supported else False)
 
     @property
     def key(self):

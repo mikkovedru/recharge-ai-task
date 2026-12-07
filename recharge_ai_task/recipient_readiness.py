@@ -124,10 +124,19 @@ def recipient_readiness(target, config, usage, message, *, manual=False, ledger_
         return remaining("blocked", target.routing_error or
             "Codex desktop unavailable — open the desktop app for this profile and refresh before sending", "desktop")
     if target.kind == "session":
-        if not target.endpoint or not target.cwd or not Path(target.endpoint).is_file() or not Path(target.cwd).is_dir():
+        missing_cwd = bool(target.cwd) and not Path(target.cwd).is_dir()
+        if target.provider != "antigravity":
+            missing_cwd = not target.cwd or not Path(target.cwd).is_dir()
+        if not target.endpoint or not Path(target.endpoint).is_file() or missing_cwd:
             return remaining("blocked", "Local chat transcript or project directory is unavailable; refresh", "routing")
-        if goal:
-            return remaining("blocked", "Native Goal activation is only available for Codex chats", "routing")
+        if goal and target.provider != "antigravity":
+            return remaining("blocked", "Native Goal activation is only available for Codex and Antigravity chats", "routing")
+        if target.provider == "antigravity":
+            from .session_delivery import is_antigravity_desktop_session
+            if is_antigravity_desktop_session(target) and target.status != "Open in Antigravity Desktop":
+                return remaining("uncertain",
+                    "Antigravity Desktop chat is not the active tab; focus it in Antigravity Desktop before sending, or use an agy CLI chat",
+                    "desktop")
     elif target.kind == "thread":
         if not target.endpoint:
             return remaining("blocked", "Desktop routing unavailable; open Codex and refresh", "routing")

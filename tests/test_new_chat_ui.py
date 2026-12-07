@@ -42,12 +42,21 @@ try:
     assert not d.create.get_sensitive()
     d.goal.get_buffer().set_text('Native objective')
     assert d.create.get_sensitive() and d.request().goal=='Native objective'
-    for provider in ('claude','muse','gemini','antigravity','opencode'):
+    for provider in ('claude','muse','gemini','opencode'):
         d.provider.set_active_id(provider);pump(w)
         assert d.mode.get_active_id()=='message'
         assert len(d.mode.get_model())==1
         assert not d.goal_box.get_visible() and not d.profile_box.get_visible()
         assert d.request().goal=='' and d.create.get_sensitive()
+    d.provider.set_active_id('antigravity');pump(w)
+    assert len(d.mode.get_model())==3
+    assert not d.profile_box.get_visible()
+    d.mode.set_active_id('goal');pump(w)
+    assert not d.message_box.get_visible() and d.goal_box.get_visible()
+    assert d.request().goal=='Native objective' and d.create.get_sensitive()
+    d.mode.set_active_id('both');pump(w)
+    assert d.message_box.get_visible() and d.goal_box.get_visible()
+    assert d.request().message.startswith('Initial message') and d.request().goal=='Native objective'
     d.provider.set_active_id('codex');d.mode.set_active_id('goal');pump(w)
     assert not d.message_box.get_visible() and d.request().message==''
     assert d.goal_box.get_visible() and d.request().goal=='Native objective'

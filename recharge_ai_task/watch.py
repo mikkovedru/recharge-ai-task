@@ -358,7 +358,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 elif target.send_goal is not None or target.send_prompt is not None:
                     result = send_signals([remaining_target(delivery_target)], message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
-                elif config.goal_mode and config.provider == "codex":
+                elif config.goal_mode and config.provider in ("codex", "antigravity"):
                     result = recover_target(delivery_target, message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)
                 else:

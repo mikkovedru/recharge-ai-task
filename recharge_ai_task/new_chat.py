@@ -36,10 +36,10 @@ class NewChatRequest:
             raise ValueError("Message and Goal text cannot be blank")
         if "\0" in self.message + self.goal + self.cwd + self.profile + self.project_id:
             raise ValueError("Chat text and paths cannot contain NUL characters")
-        if self.goal and self.provider != "codex":
+        if self.goal and self.provider not in ("codex", "antigravity"):
             raise ValueError("This provider has no supported native Goal feature; choose Message")
-        if self.project_id and self.provider != "codex":
-            raise ValueError("Native project identities are currently supported only for Codex")
+        if self.project_id and self.provider not in ("codex", "antigravity"):
+            raise ValueError("Native project identities are currently supported only for Codex and Antigravity")
         if self.provider == "codex" and self.profile and not Path(self.profile).expanduser().is_dir():
             raise ValueError("Choose an existing Codex profile folder")
 
@@ -57,6 +57,17 @@ class NewChatError(RuntimeError):
         self.attempted = attempted
 
 
+def antigravity_prompt(request):
+    """Build the native Antigravity prompt, using /goal when a Goal objective is requested."""
+    goal = request.goal.strip()
+    message = request.message.strip()
+    if goal and message:
+        return f"/goal {goal}\n\n{message}"
+    if goal:
+        return f"/goal {goal}"
+    return request.message
+
+
 def terminal_command(request, config):
     """Use explicit fresh-session arguments, keeping native permissions intact."""
     provider, message = request.provider, request.message
@@ -69,7 +80,14 @@ def terminal_command(request, config):
     if provider == "muse":
         from .muse import discover_muse
         return [discover_muse(config.muse_path), "--", message]
-    if provider in ("gemini", "antigravity"):
+    if provider == "antigravity":
+        from .google_ai import discover_google_cli
+        args = [discover_google_cli(provider, getattr(config, provider + "_path"))]
+        if request.project_id:
+            args += ["--project", request.project_id]
+        args.append("-i=" + antigravity_prompt(request))
+        return args
+    if provider == "gemini":
         from .google_ai import discover_google_cli
         return [discover_google_cli(provider, getattr(config, provider + "_path")), "-i=" + message]
     if provider == "opencode":
@@ -154,11 +172,131 @@ def _create_codex(request, cwd, *, send_initial=True, allocated=None):
                            "Open this chat to inspect it before sending again.", target=target, attempted=True) from exc
 
 
+def _create_antigravity(request, cwd, *, allocated=None, timeout=45):
+    """Create a fresh Antigravity CLI chat natively via stream-json and verify acceptance."""
+    import json
+    import tempfile
+    import threading
+    import time
+
+    from .antigravity import antigravity_cli_home, discover_antigravity, load_antigravity_projects
+    from .codex_ipc import DeliveryUncertain
+    from .config import config_dir
+    from .session_catalog import _read_antigravity_sessions
+    from .session_delivery import _accepted, _antigravity_result_error
+
+    config = AppConfig.load()
+    executable = discover_antigravity(config.antigravity_path)
+    prompt = antigravity_prompt(request)
+    args = [executable]
+    project_name = request.project_name
+    if request.project_id:
+        native = load_antigravity_projects().get(request.project_id)
+        if native is not None and not project_name:
+            project_name = native.name
+        args += ["--project", request.project_id]
+    args += ["--output-format", "stream-json", "--print=" + prompt]
+
+    home = antigravity_cli_home().resolve()
+    env = {**os.environ, "ANTIGRAVITY_CLI_HOME": str(home)}
+    directory = config_dir() / "session-runs"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    descriptor, filename = tempfile.mkstemp(prefix=time.strftime("%Y-%m-%d_") + "antigravity-new-", suffix=".log", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            process = subprocess.Popen(
+                args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT,
+                start_new_session=sys.platform != "win32",
+            )
+    except OSError as exc:
+        raise NewChatError(f"Could not launch Antigravity CLI: {exc}") from exc
+
+    threading.Thread(target=process.wait, daemon=True).start()
+
+    target = None
+    deadline = time.monotonic() + timeout
+    offset = 0
+    exited = False
+    last_error = ""
+    title_fallback = (request.message or request.goal).strip().splitlines()[0][:80]
+    while True:
+        with open(filename, "r", encoding="utf-8", errors="replace") as stream:
+            stream.seek(offset)
+            while True:
+                line = stream.readline()
+                if not line or not line.endswith("\n"):
+                    break
+                offset = stream.tell()
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                cid = record.get("conversation_id")
+                if target is None and isinstance(cid, str) and cid:
+                    try:
+                        uuid.UUID(cid)
+                    except ValueError:
+                        cid = ""
+                    if cid:
+                        target = Target(
+                            "session", cid, title_fallback,
+                            instance=str(home),
+                            endpoint=str((home / "conversations" / f"{cid}.db").resolve()),
+                            cwd=cwd,
+                            status="Saved agy CLI conversation",
+                            task_status="Running",
+                            goal_status="Active" if request.goal else "No goal",
+                            last_active_at=time.time(),
+                            provider="antigravity",
+                            project_name=project_name or Path(cwd).name,
+                            send_prompt=False,
+                            send_goal=False,
+                        )
+                        if allocated:
+                            allocated(target)
+                if target is not None and _accepted(record, target, prompt):
+                    try:
+                        matches = _read_antigravity_sessions(home, conversation_id=target.id)
+                        if len(matches) == 1:
+                            target = replace(matches[0], send_prompt=False, send_goal=False)
+                    except Exception:
+                        pass
+                    detail = (
+                        "Created Antigravity chat with /goal; prompt accepted."
+                        if request.goal else
+                        "Created Antigravity chat; message accepted."
+                    )
+                    return NewChatResult(detail, target)
+                err = _antigravity_result_error(record)
+                if err:
+                    last_error = err
+        if process.poll() is not None:
+            if not exited:
+                exited = True
+                continue
+            detail = (
+                f"Antigravity rejected the new chat: {last_error}. See {filename}"
+                if last_error else
+                f"Antigravity exited before confirming the new chat. See {filename}"
+            )
+            raise NewChatError(detail, target=target, attempted=True)
+        if time.monotonic() >= deadline:
+            raise DeliveryUncertain(
+                f"Antigravity chat startup did not confirm acceptance in time. Check {filename} before retrying."
+            )
+        time.sleep(0.05)
+
+
 def start_chat(request, *, send_initial=True, allocated=None):
     request.validate()
     cwd = str(Path(request.cwd).expanduser().resolve())
     if request.provider == "codex":
         return _create_codex(request, cwd, send_initial=send_initial, allocated=allocated)
+    if request.provider == "antigravity":
+        return _create_antigravity(request, cwd, allocated=allocated)
     args = terminal_command(request, AppConfig.load())
     env = dict(os.environ)
     if request.provider == "codex":

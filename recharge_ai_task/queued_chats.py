@@ -157,6 +157,20 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
                 actual = created.target
                 phase = "created"
                 _update(target.key, phase=phase, actual=actual, completed=completed, owner=os.getpid())
+            elif target.provider == "antigravity":
+                primary_action = "goal" if goal and not prompt else "prompt"
+                created = budget.perform(primary_action, lambda: start_chat(request, allocated=allocated))
+                actual = created.target
+                completed.add(primary_action)
+                if goal and prompt:
+                    budget.perform("goal", lambda: "Antigravity /goal started with initial message")
+                    budget.confirm_goal()
+                    completed.add("goal")
+                elif goal:
+                    budget.confirm_goal()
+                phase = "started"
+                _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=os.getpid())
+                return DeliveryResult(hydrate(target), True, created.detail, completed_actions=tuple(sorted(completed)))
             else:
                 def launch():
                     result = start_chat(request)

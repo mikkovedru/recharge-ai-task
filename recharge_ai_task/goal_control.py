@@ -98,6 +98,15 @@ def quota_stopped_targets(targets, stop=None):
         for target in targets:
             if stop is not None and stop.is_set():
                 break
+            if target.kind == "session" and target.provider == "antigravity":
+                try:
+                    from .session_catalog import validate_session
+                    fresh = validate_session(target)
+                    if fresh.goal_status in {"Stopped by quota", "Error"}:
+                        candidates.add(target.key)
+                except Exception as exc:
+                    errors.append(f"{target_label(target)} [{target.id}]: goal recovery check failed: {exc}")
+                continue
             if target.kind != "thread":
                 continue
             try:

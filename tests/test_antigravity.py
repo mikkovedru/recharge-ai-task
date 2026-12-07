@@ -620,3 +620,108 @@ def test_antigravity_goal_status_detection_avoids_false_positives_and_tracks_lif
     cancelled_db = tmp_path / "cancelled_goal.db"
     _make_steps_db(cancelled_db, [start_step, (1, 15, b"Stopping\n<!-- GOAL_CANCELLED -->")])
     assert antigravity.read_goal_status(cancelled_db, "CASCADE_RUN_STATUS_IDLE") == "No goal"
+
+
+def test_antigravity_active_session_allows_interactive_agy_and_blocks_only_same_headless_print(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    home, cid, cwd = _make_agy_home(tmp_path, title="Live CLI chat")
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    target = session_catalog.discover_sessions("antigravity").targets[0]
+
+    def fake_procs(procs):
+        monkeypatch.setattr(session_delivery.psutil, "Process", lambda: SimpleNamespace(username=lambda: "user"))
+        monkeypatch.setattr(session_delivery.psutil, "process_iter", lambda *_: procs)
+
+    # Interactive `agy` in the same folder or even on the same conversation does NOT block delivery.
+    interactive_same_dir = SimpleNamespace(info={"name": "agy"}, username=lambda: "user", cmdline=lambda: ["agy"], cwd=lambda: str(cwd))
+    interactive_same_cid = SimpleNamespace(info={"name": "agy"}, username=lambda: "user", cmdline=lambda: ["agy", "--conversation", cid], cwd=lambda: str(cwd))
+    headless_other_cid = SimpleNamespace(info={"name": "agy"}, username=lambda: "user", cmdline=lambda: ["agy", "--conversation", str(uuid.uuid4()), "--print=hi"], cwd=lambda: str(cwd))
+    headless_same_cid = SimpleNamespace(info={"name": "agy"}, username=lambda: "user", cmdline=lambda: ["agy", "--conversation", cid, "--output-format", "stream-json", "--print=Continue"], cwd=lambda: str(cwd))
+
+    fake_procs([interactive_same_dir, interactive_same_cid, headless_other_cid])
+    assert session_delivery.active_session(target) is False
+
+    fake_procs([headless_same_cid])
+    assert session_delivery.active_session(target) is True
+
+
+def test_antigravity_goal_recovery_and_desktop_inactive_guard(tmp_path, monkeypatch):
+    from recharge_ai_task import goal_control, target_delivery
+
+    home, cid, cwd = _make_agy_home(tmp_path, title="Quota goal chat")
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    _make_steps_db(home / "conversations" / f"{cid}.db", [
+        (0, 14, _pb_bytes(1, _pb_bytes(2, b"/goal Finish work"))),
+        (1, 17, b"RESOURCE_EXHAUSTED (code 429): quota reached"),
+    ])
+    target = replace(session_catalog.discover_sessions("antigravity").targets[0], send_prompt=False, send_goal=True)
+    assert target.goal_status == "Stopped by quota"
+    assert target.signal_actions() == (False, True)
+
+    # Startup quota-stopped scan includes quota-stopped Antigravity sessions.
+    candidates, errors = goal_control.quota_stopped_targets([target])
+    assert candidates == {target.key} and not errors
+
+    sent = []
+    real_continue = session_delivery.continue_session
+    monkeypatch.setattr(session_delivery, "continue_session", lambda t, msg, **kw: sent.append((t.id, msg)) or f"Antigravity accepted {t.id}")
+    res = target_delivery.recover_target(target, "", manual=False, send_prompt=False, require_goal=True)
+    assert res.success and not res.skipped
+    assert sent == [(cid, target_delivery.ANTIGRAVITY_GOAL_RESUME_PROMPT)]
+
+    # Completed goal is skipped automatically and manually.
+    _make_steps_db(home / "conversations" / f"{cid}.db", [
+        (0, 14, _pb_bytes(1, _pb_bytes(2, b"/goal Finish work"))),
+        (1, 15, b"Done\n<!-- GOAL_COMPLETE -->"),
+    ])
+    res_done = target_delivery.recover_target(target, "", manual=True, send_prompt=False, require_goal=True)
+    assert res_done.success and res_done.skipped and res_done.terminal_state == "complete"
+    monkeypatch.setattr(session_delivery, "continue_session", real_continue)
+
+    # Inactive Antigravity Desktop session is never sent to the wrong tab.
+    app_home = tmp_path / "antigravity"
+    monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(app_home))
+    (app_home / "conversations").mkdir(parents=True)
+    desk_id = str(uuid.uuid4())
+    _make_steps_db(app_home / "conversations" / f"{desk_id}.db", [])
+    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+        db.execute("""CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
+            workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)", (
+            desk_id, "Background Desktop Chat", "Background Desktop Chat", "2026-12-06 12:00:00+00:00",
+            json.dumps([cwd.as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", 0,
+        ))
+    desk_target = [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0]
+    with pytest.raises(RuntimeError, match="not the active tab"):
+        session_delivery.continue_session(desk_target, "Continue", manual=True)
+
+
+def test_antigravity_queued_chat_creates_and_promotes_native_session(tmp_path, monkeypatch):
+    home = tmp_path / "antigravity-cli"
+    home.mkdir()
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    project_dir = tmp_path / "new-proj"
+    project_dir.mkdir()
+    cid = str(uuid.uuid4())
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"print(json.dumps({{'event': 'init', 'conversation_id': {cid!r}}}), flush=True)\n"
+        f"print(json.dumps({{'event': 'step_update', 'step_update': {{'conversation_id': {cid!r}, 'step_index': 0, 'state': 'DONE', 'step_type': 'user_input'}}}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    AppConfig(antigravity_path=str(fake_agy)).save()
+
+    req = NewChatRequest("antigravity", str(project_dir), message="Hello", goal="Complete goal", project_id="proj-1", project_name="Proj 1")
+    queued = queued_chats.queue_chat(req).target
+    assert queued.signal_actions() == (True, True)
+    result = queued_chats.execute(queued, "fallback")
+    assert result.success and not result.uncertain
+    state = queued_chats.snapshot(queued.key)
+    assert state["phase"] == "started"
+    assert state["actual"]["id"] == cid
+    assert set(state["completed"]) == {"goal", "prompt"}

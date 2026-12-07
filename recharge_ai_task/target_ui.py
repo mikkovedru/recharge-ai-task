@@ -693,7 +693,11 @@ class TargetPicker(Gtk.Window):
 
     @staticmethod
     def _goal_cell(_column, renderer, model, iterator, _data):
-        available = model[iterator][2] in ("thread", "new_chat") and model[iterator][16] == "codex"
+        kind, provider = model[iterator][2], model[iterator][16]
+        available = (
+            (provider == "codex" and kind in ("thread", "new_chat"))
+            or (provider == "antigravity" and kind in ("session", "new_chat"))
+        )
         renderer.set_property("activatable", available)
         renderer.set_property("sensitive", available)
 
@@ -702,8 +706,13 @@ class TargetPicker(Gtk.Window):
             return
         row = self.filtered[path]
         target = self.targets[row[17]]
-        if action == "send_goal" and target.kind != "thread" and not (target.kind == "new_chat" and target.new_chat.get("goal")):
-            self._message("Resume goal needs a chat ID. Window targets support Send message only.", "warning")
+        goal_ok = (
+            (target.provider == "codex" and target.kind == "thread")
+            or (target.provider == "antigravity" and target.kind == "session")
+            or (target.kind == "new_chat" and target.provider in ("codex", "antigravity") and bool((target.new_chat or {}).get("goal")))
+        )
+        if action == "send_goal" and not goal_ok:
+            self._message("Resume goal needs a Codex or Antigravity chat ID. Window targets support Send message only.", "warning")
             return
         prompt, goal = row[0], row[12]
         self.update_recipient(replace(target,
