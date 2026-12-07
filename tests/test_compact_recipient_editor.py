@@ -128,7 +128,7 @@ try:
         w.draw(cairo.Context(surface))
         surface.write_to_png('/tmp/2026-11-06_compact-'+('dark' if dark else 'light')+'.png')
     # Delivery acknowledgement clears the one-use override and the checkbox.
-    sent=[];target_delivery._send_thread=lambda t,text:sent.append(text)
+    sent=[];target_delivery._send_thread=lambda t,text,**_kw:sent.append(text)
     notices_before=log().count('Changes differ from saved settings')
     assert target_delivery.send_signals([w.selected[a.key]],w._prompt_text(),manual=True)[0].success
     w._summary();pump(w)

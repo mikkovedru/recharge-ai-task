@@ -91,6 +91,9 @@ class TargetPicker(Gtk.Window):
         self._watch_border_on = None
         self._inventory_notice = ""
         self._quota_notice = ""
+        self._followup_counts = {}
+        self._followup_issues = {}
+        self._refresh_followup_cache()
         self.saved_signature = self._signature(self.config.targets(), self.config.continue_prompt) if config_path().exists() else None
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(14)
@@ -256,6 +259,11 @@ class TargetPicker(Gtk.Window):
             header.show()
             column.set_widget(header)
             column.set_cell_data_func(checkbox, self._action_cell, index)
+            if action == "send_goal":
+                unavailable = Gtk.CellRendererText()
+                unavailable.set_property("xalign", 0.5)
+                column.pack_start(unavailable, True)
+                column.set_cell_data_func(unavailable, self._goal_unavailable_cell, None)
             self.table.append_column(column)
             self.table_layout.register(action, column, index, 95)
         columns = [("Provider", 16, 90), ("Title", 1, 230), ("Last active", 14, 155), ("Message status", 10, 125), ("Goal status", 11, 105),
@@ -529,6 +537,13 @@ class TargetPicker(Gtk.Window):
             tooltip.set_text(f"Last active: {row[14]}\nLast chat update recorded by Codex, shown in local time.")
             table.set_tooltip_cell(tooltip, path, column, None)
             return True
+        if name == "Resume goal" and not self._goal_row_available(row[2], row[16]):
+            tooltip.set_text(
+                "Resume goal is not available for this row.\n"
+                "Native Goal recovery requires a Codex or Antigravity chat ID; desktop windows and Claude/Muse sessions support Send message only."
+            )
+            table.set_tooltip_cell(tooltip, path, column, None)
+            return True
         if name in ("Message status", "Goal status"):
             index = 11 if name == "Goal status" else 10
             if hasattr(tooltip,"set_markup"):
@@ -539,7 +554,13 @@ class TargetPicker(Gtk.Window):
             return True
         membership = ("Passive target — Goal and Message are off." if row[18] and not (row[0] or row[12]) else
                       "Target — actions are enabled." if row[18] else "Not in Targets & actions.")
-        tooltip.set_text(f"{row[1]}\n{membership}\nMessage status: {message_status_label(row[10])}\nGoal: {row[11]}\nLast active: {row[14]}\nID: {row[4]}\nPID: {row[5] or '—'}\nInstance: {row[6]}\n{row[7]}\nProject: {row[13] or '—'}\nProject path: {row[8]}\nDesktop client: {row[9]}\nDouble-click or Enter to add or remove this item in Targets & actions. Removing turns its actions off.")
+        kind_desc = {
+            "window": "Desktop window (targets whichever chat is active in this window; cannot verify goal or follow-up completion)",
+            "new_chat": "Queued new chat (creates a fresh chat when monitoring and quota are ready)",
+        }.get(row[2], f"Chat ID ({row[2]})")
+        fu_count = self._followup_counts.get(row[17], 0)
+        fu_line = f"\nQueued follow-ups: {fu_count} item(s) waiting to send after current work" if fu_count else ""
+        tooltip.set_text(f"{row[1]}\nType: {kind_desc}\n{membership}{fu_line}\nMessage status: {message_status_label(row[10])}\nGoal: {row[11]}\nLast active: {row[14]}\nID: {row[4]}\nPID: {row[5] or '—'}\nInstance: {row[6]}\n{row[7]}\nProject: {row[13] or '—'}\nProject path: {row[8]}\nDesktop client: {row[9]}\nDouble-click or Enter to add or remove this item in Targets & actions. Removing turns its actions off.")
         table.set_tooltip_row(tooltip, path)
         return True
 
@@ -569,6 +590,31 @@ class TargetPicker(Gtk.Window):
             renderer.set_property("style", Pango.Style.NORMAL)
         return passive
 
+    def _refresh_followup_cache(self):
+        from .followup_queue import list_followups
+        counts = {}
+        issues = {}
+        try:
+            items = list_followups()
+        except Exception:
+            items = []
+        for item in items:
+            if item.status in {"queued", "dispatching", "native_queued"}:
+                counts[item.target_key] = counts.get(item.target_key, 0) + 1
+            if item.status in {"failed", "uncertain"} and issues.get(item.target_key) != "uncertain":
+                issues[item.target_key] = item.status
+        changed = (counts != self._followup_counts) or (issues != self._followup_issues)
+        self._followup_counts = counts
+        self._followup_issues = issues
+        return changed
+
+    def _followups_changed(self):
+        self._refresh_followup_cache()
+        if hasattr(self, "table"):
+            self.table.queue_draw()
+        self._summary()
+        self._reload_saved_settings()
+
     def _chat_cell(self, column, renderer, model, iterator, index):
         row = model[iterator]
         passive = self._passive_cell(renderer, row)
@@ -577,8 +623,32 @@ class TargetPicker(Gtk.Window):
             return
         renderer.set_property("foreground-set", False)
         text = row[index]
+        if index == 1:
+            kind = row[2]
+            key = row[17]
+            count = self._followup_counts.get(key, 0)
+            issue = self._followup_issues.get(key, "")
+            if kind in ("window", "new_chat") or count or issue:
+                colors = status_colors(self.table)
+                dark = colors["success"] != "#137333"
+                accent = "#64b5f6" if dark else "#0b57d0"
+                parts = []
+                if kind == "window":
+                    parts.append(f"<span foreground='{colors['warning']}' weight='bold'>[Window]</span> ")
+                elif kind == "new_chat":
+                    parts.append(f"<span foreground='{accent}' weight='bold'>[New chat]</span> ")
+                parts.append(GLib.markup_escape_text(str(text)))
+                if count or issue:
+                    badge_color = colors["error"] if issue in {"failed", "uncertain"} else accent
+                    if count:
+                        suffix = f"  ↳ {count} queued" + (" ⚠" if issue in {"failed", "uncertain"} else "")
+                    else:
+                        suffix = "  ↳ Queue needs attention ⚠"
+                    parts.append(f"<span foreground='{badge_color}' weight='bold'>{GLib.markup_escape_text(suffix)}</span>")
+                renderer.set_property("markup", "".join(parts))
+                return
         if index == 16:
-            text = {"codex": "Codex", "claude": "Claude", "muse": "Muse Code"}.get(text, text)
+            text = {"codex": "Codex", "claude": "Claude", "muse": "Muse Code", "antigravity": "Antigravity"}.get(text, text)
         renderer.set_property("text", text)
 
     def _draw_target_borders(self, table, cr):
@@ -692,14 +762,28 @@ class TargetPicker(Gtk.Window):
                         self.table_layout._wrap(column, None, cell)
 
     @staticmethod
-    def _goal_cell(_column, renderer, model, iterator, _data):
-        kind, provider = model[iterator][2], model[iterator][16]
-        available = (
+    def _goal_row_available(kind, provider):
+        return (
             (provider == "codex" and kind in ("thread", "new_chat"))
             or (provider == "antigravity" and kind in ("session", "new_chat"))
         )
+
+    @staticmethod
+    def _goal_cell(_column, renderer, model, iterator, _data):
+        kind, provider = model[iterator][2], model[iterator][16]
+        available = TargetPicker._goal_row_available(kind, provider)
+        renderer.set_property("visible", available)
         renderer.set_property("activatable", available)
         renderer.set_property("sensitive", available)
+
+    def _goal_unavailable_cell(self, _column, renderer, model, iterator, _data):
+        row = model[iterator]
+        self._passive_cell(renderer, row)
+        available = self._goal_row_available(row[2], row[16])
+        renderer.set_property("visible", not available)
+        renderer.set_property("foreground-set", False)
+        if not available:
+            renderer.set_property("markup", "<span alpha='65%'>⊘</span>")
 
     def _toggle(self, _renderer, path, action="send_prompt"):
         if self.busy:
@@ -779,11 +863,17 @@ class TargetPicker(Gtk.Window):
                     self.targets[identity] = self.targets[identity].with_preferences(normalized)
         if consumed_settings is not None:
             self.saved_signature = self._signature(consumed_settings.chosen_targets(), consumed_settings.continue_prompt)
+        if self._refresh_followup_cache() and hasattr(self, "table"):
+            self.table.queue_draw()
         prompts = sum(t.signal_actions()[0] for t in self.selected.values())
         goals = sum(t.signal_actions()[1] for t in self.selected.values())
+        queued_next = sum(self._followup_counts.get(t.key, 0) for t in self.selected.values())
         count = len(self.selected)
         recipients = f"{count} " + ("target" if count == 1 else "targets")
-        self.summary.set_text(f"{recipients} · Send message: {prompts} · Resume goal: {goals}.")
+        summary_text = f"{recipients} · Send message: {prompts} · Resume goal: {goals}"
+        if queued_next:
+            summary_text += f" · Queued next: {queued_next}"
+        self.summary.set_text(summary_text + ".")
         send_label = f"Send now\n({goals} goals, {prompts} messages)"
         if self.send_button.get_label() != send_label:
             self.send_button.set_label(send_label)
@@ -1040,7 +1130,8 @@ class TargetPicker(Gtk.Window):
             chooser.destroy()
 
     def toggle_watch(self, *_, ensure_started=False, wait_for_block=False):
-        active_recipients = [t for t in self.selected.values() if any(t.signal_actions())]
+        from .followup_queue import has_pending_followups
+        active_recipients = [t for t in self.selected.values() if any(t.signal_actions()) or has_pending_followups(t.key)]
         if ensure_started and self.runtime and (self.runtime.get("desktop_watch") or self.runtime.get("watch_requested") or self.runtime.get("restarting")):
             return
         if self.runtime and (self.runtime.get("desktop_watch") or self.runtime.get("watch_requested")):
@@ -1049,7 +1140,7 @@ class TargetPicker(Gtk.Window):
             if self.dirty() and not self.save():
                 return
             if not active_recipients:
-                self._message("Enable Send message or Resume goal for at least one target before starting Desktop watch.", "warning")
+                self._message("Enable Send message, Resume goal, or queue a follow-up for at least one target before starting Desktop watch.", "warning")
                 return
             if not self._messages_ready():
                 return
@@ -1085,6 +1176,8 @@ class TargetPicker(Gtk.Window):
                 raise RuntimeError("Restart the tray to enforce target messages and continuation limits.")
             if starting and any(t.custom_prompt_once for t in active_recipients) and not live.get("one_use_messages"):
                 raise RuntimeError("Restart the tray to use Send only once custom messages.")
+            if starting and any(has_pending_followups(t.key) for t in active_recipients) and not live.get("followup_queue"):
+                raise RuntimeError("Restart the tray to run queued follow-up monitoring.")
             if ensure_started and (live.get("desktop_watch") or live.get("watch_requested") or live.get("restarting")):
                 return live
             return tray_control.request(command)
@@ -1683,7 +1776,19 @@ class TargetPicker(Gtk.Window):
         if not self._messages_ready():
             return
         self._message(f"Sending now to {len(selected)} selected targets…", "success")
-        def show(results):
+        def deliver_and_push():
+            from .followup_queue import push_ready_native_followups
+            results = send_signals(selected, text, manual=True)
+            native_notes = []
+            for result in results:
+                if (result.success and not result.skipped and result.target.provider == "codex"
+                        and "goal" not in result.completed_actions and result.target.goal_status != "Active"):
+                    for outcome in push_ready_native_followups(result.target, source="manual", require_active=False):
+                        native_notes.append((result.target, outcome))
+            return results, native_notes
+
+        def show(payload):
+            results, native_notes = payload
             accepted = sum(r.success and not r.skipped for r in results)
             skipped = sum(r.skipped for r in results)
             failed = sum(not r.success for r in results)
@@ -1691,11 +1796,15 @@ class TargetPicker(Gtk.Window):
             for result in results:
                 self._message(f"{result.target.title} [{result.target.id}]: {append_status(result.detail, result.target)}",
                               "error" if not result.success else "warning" if result.skipped else "success", provider=result.target.provider)
+            for target_item, outcome in native_notes:
+                level = "error" if outcome.status in {"failed", "uncertain"} else "warning" if outcome.status in {"skipped", "fallback"} else "success"
+                self._message(f"{target_item.title} [{target_item.id}]: {outcome.detail}", level, provider=target_item.provider)
             self._message(f"Signals: {accepted} accepted, {skipped} skipped, {failed} failed.",
                           "error" if failed else "warning" if skipped else "success")
+            self._refresh_followup_cache()
             self.poll_activity()
             self.refresh_statuses()
-        self._work(lambda: send_signals(selected, text, manual=True), show)
+        self._work(deliver_and_push, show)
 
 
 def main(*, settings=False):

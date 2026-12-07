@@ -120,7 +120,7 @@ This package uses the Freedesktop 26.08 runtime and launches Recharge as your us
 
 1. Open your AI app and sign in. For Codex quota checks, install and sign in to [Codex CLI](https://github.com/openai/codex) with the corresponding account. Claude Code uses its subscription login. Muse Code requires a subscription and a working `muse usage --json` command (integration tested with 1.4.13). Google Antigravity uses `agy usage --json` for quota checks (live-tested with `agy 1.5.25`).
 2. Open Recharge AI-task. Select the chats to receive recovery signals and enable **Send message**, **Resume goal** (Codex and Antigravity), or both in **Targets & actions**. With both enabled, Goal handling finishes first, then the message is attempted even if Goal activation fails or is unconfirmed. Each action uses its own allowance.
-3. Review each target's message, grace period and signal allowances, then start monitoring. Provider filters change visibility; hidden targets retain their plans.
+3. Review each target's message, grace period and signal allowances, and optionally add ordered follow-up messages or goals in the **Queued next** tab (pushed natively into Codex's thread queue while running, or dispatched automatically by Recharge when the current turn/goal finishes on Antigravity, Claude Code, Muse Code, and Codex goals), then start monitoring. Provider filters change visibility; hidden targets retain their plans. Window and queued new-chat rows are badged `[Window]` and `[New chat]` in the lists, while follow-ups stay grouped under their parent chat card in a visually separated strip.
 4. Recharge waits for exhausted quota to become usable, waits the grace period (60 seconds by default), and checks again before sending the selected actions. Monitor progress and failures in the provider status and activity log.
 
 Local Claude Code, Muse Code, and Antigravity CLI (`agy`) sessions can be resumed by their exact session/conversation ID. For Claude and Muse, an already active session is not taken over; use a wrapped terminal for an interactive session that should keep running. For Antigravity, both `agy` CLI chats (`agy --conversation <id> --print=...`) and Antigravity Desktop chats (`agy acp --gemini-dir=... --app-data-dir=antigravity --stdio`) deliver messages and `/goal` resumes headlessly even when Antigravity Desktop or `agy` has not been started by the user; when an Antigravity Desktop chat is already open as the active tab, Recharge delivers directly to the active Desktop window using its configured send shortcut (`Enter` or `Ctrl+Enter`) and verifies in SQLite that a new user turn started before logging success. Claude Desktop uses selected window targets (the currently open chat with a focused composer). Muse consumer app/browser chats are not supported targets.
@@ -184,6 +184,7 @@ If you encounter problems, please fix and make a PR. Let's make this program com
 
 - [Target discovery, delivery and compatibility](docs/target-selection.md)
 - [Provider integration design](doc/architecture/2026-11-07_unified-provider-chats.md)
+- [Queued follow-up messages/goals and chat UX decisions](doc/decisions/2026-12-07_queued-followups-and-chat-ux.md)
 - [Builds, release formats and publishing](RELEASE.md)
 - [Contributing and source setup](CONTRIBUTING.md)
 - [Source distribution and license](OPEN_SOURCE.md)

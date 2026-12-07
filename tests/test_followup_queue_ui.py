@@ -1,0 +1,259 @@
+"""GTK GUI tests for follow-up queue UI and distinct chat/window/queued presentation."""
+from __future__ import annotations
+
+import os
+import pytest
+from test_monitoring_status_ui import run_gui
+
+pytestmark = pytest.mark.skipif(os.environ.get("RECHARGE_AI_TASK_GUI_TESTS") != "1", reason="Requires GTK/X11")
+
+
+def test_chat_distinction_badges_followup_strip_and_single_row_per_chat():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+tmp = config_dir()
+
+agy_session = Target(
+    "session", "11111111-1111-4111-8111-111111111111", "Shared Title",
+    instance=str(tmp), endpoint=str(tmp / "agy.db"), cwd=str(tmp),
+    provider="antigravity", project_name="Demo",
+    task_status="Idle", goal_status="No goal", last_active_at=1700000000,
+    send_prompt=False, send_goal=False,
+)
+(tmp / "agy.db").write_text("db")
+agy_window = Target(
+    "window", "9999", "Shared Title",
+    instance=":0:1234", pid=1234,
+    provider="antigravity", project_name="Demo",
+    task_status="Idle", goal_status="No goal", last_active_at=1700000000,
+    send_prompt=False, send_goal=False,
+)
+codex_chat = replace(a, title="Codex Main", send_prompt=False, send_goal=False)
+new_chat = Target(
+    "new_chat", "22222222-2222-4222-8222-222222222222", "Fresh Feature",
+    instance=str(tmp), cwd=str(tmp), provider="codex", project_name="Demo",
+    task_status="Queued", goal_status="No goal", last_active_at=1700000100,
+    send_prompt=True, send_goal=False,
+)
+claude_chat = Target(
+    "session", "33333333-3333-4333-8333-333333333333", "Claude Helper",
+    instance=str(tmp), endpoint=str(tmp / "claude.jsonl"), cwd=str(tmp),
+    provider="claude", project_name="Demo",
+    task_status="Saved", goal_status="Unavailable", last_active_at=1700000200,
+    send_prompt=False, send_goal=False,
+)
+(tmp / "claude.jsonl").write_text("{}")
+
+target_ui.discover_targets = lambda: Inventory(
+    [agy_window, agy_session, codex_chat, new_chat, claude_chat],
+    providers=("codex", "antigravity", "claude"),
+    installed_providers=("codex", "antigravity", "claude"),
+)
+w = make()
+p = w.recipient_panel
+try:
+    for item in (agy_window, agy_session, codex_chat, new_chat, claude_chat):
+        w.update_recipient(item)
+    w._apply_inventory(target_ui.discover_targets()); pump(w)
+
+    # Available chats renders [Window] and [New chat] tags to distinguish identical titles.
+    col = w.title_column
+    cell = col.get_cells()[0]
+    rendered_titles = {}
+    for row in w.filtered:
+        col.cell_set_cell_data(w.filtered, row.iter, False, False)
+        rendered_titles[row[17]] = cell.get_property("text")
+    assert rendered_titles[agy_window.key].startswith("[Window] Shared Title")
+    assert rendered_titles[agy_session.key] == "Shared Title"
+    assert rendered_titles[new_chat.key].startswith("[New chat] Fresh Feature")
+
+    # Disabled Resume goal rows hide the checkbox and render an unmistakable ⊘ marker (both selected and unselected).
+    goal_col = w.table_layout.columns["send_goal"][0]
+    toggle_cell, unavailable_cell = goal_col.get_cells()
+    for target_item, expect_avail in ((agy_window, False), (claude_chat, False), (agy_session, True), (codex_chat, True)):
+        row_it = next(r.iter for r in w.filtered if r[17] == target_item.key)
+        goal_col.cell_set_cell_data(w.filtered, row_it, False, False)
+        assert toggle_cell.get_property("visible") is expect_avail
+        assert toggle_cell.get_property("activatable") is expect_avail
+        assert unavailable_cell.get_property("visible") is (not expect_avail)
+        if not expect_avail:
+            assert unavailable_cell.get_property("text") == "⊘"
+
+    # Targets & actions cards show distinct kind pills for Window and New chat, hidden for regular chats.
+    assert p.rows[agy_window.key].kind_badge.get_visible() and p.rows[agy_window.key].kind_badge.get_text() == "Window"
+    assert p.rows[new_chat.key].kind_badge.get_visible() and p.rows[new_chat.key].kind_badge.get_text() == "New chat"
+    assert not p.rows[agy_session.key].kind_badge.get_visible()
+    assert not p.rows[codex_chat.key].kind_badge.get_visible()
+    assert not p.rows[codex_chat.key].followup_box.get_visible()
+
+    # Add two follow-ups to codex_chat (one native message, one watched goal).
+    # Must NOT duplicate rows in Available chats or Targets & actions!
+    row_count_before = len(w.store)
+    card_count_before = len(p.rows)
+    fq.add_followup(codex_chat, kind="message", text="Run regression tests", trigger="after_turn")
+    fq.add_followup(codex_chat, kind="goal", text="Refactor error handling", trigger="after_goal")
+    w._followups_changed(); pump(w)
+
+    assert len(w.store) == row_count_before
+    assert len(p.rows) == card_count_before
+
+    # Available chats now displays inline queued badge on the chat's single row.
+    it = next(r.iter for r in w.filtered if r[17] == codex_chat.key)
+    col.cell_set_cell_data(w.filtered, it, False, False)
+    assert "↳ 2 queued" in cell.get_property("text")
+
+    # Card displays separated Zone 1 (Recovery off) and Zone 2 (Follow-Up Queue Strip).
+    card = p.rows[codex_chat.key]
+    assert card.passive_badge.get_visible() and card.passive_badge.get_text() == "Recovery off"
+    assert card.followup_box.get_visible()
+    assert "Queued next (2)" in card.followup_header.get_text()
+    assert "Hybrid (Codex + Watch)" in card.followup_header.get_text()
+    strip_text = card.followup_items_label.get_text()
+    assert "#1" in strip_text and "Run regression tests" in strip_text
+    assert "#2" in strip_text and "Refactor error handling" in strip_text
+    assert card.health_ok is True  # Follow-up queue keeps recovery-off chat healthy!
+
+    # Clicking Manage on the card jumps directly to Tab 1 (Queued next) for that chat.
+    assert p.editor_tabs.get_current_page() == 0
+    card.followup_manage.clicked(); pump(w)
+    assert p.selected_key == codex_chat.key
+    assert p.editor_tabs.get_current_page() == 1
+    assert p.followup_tab_label.get_text() == "Queued next (2)"
+finally:
+    w.destroy()
+''')
+
+
+def test_followup_editor_keyboard_crud_provider_capabilities_and_responsive_layout():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+tmp = config_dir()
+
+codex_chat = replace(a, title="Codex Flow", send_prompt=True, send_goal=False)
+claude_chat = Target(
+    "session", "44444444-4444-4444-8444-444444444444", "Claude Flow",
+    instance=str(tmp), endpoint=str(tmp / "claude2.jsonl"), cwd=str(tmp),
+    provider="claude", project_name="Demo",
+    task_status="Saved", goal_status="Unavailable", last_active_at=1700000300,
+    send_prompt=False, send_goal=False,
+)
+(tmp / "claude2.jsonl").write_text("{}")
+win_target = Target(
+    "window", "8888", "Desktop Window",
+    instance=":0:888", pid=888, provider="codex", project_name="Demo",
+    send_prompt=False, send_goal=False,
+)
+
+target_ui.discover_targets = lambda: Inventory(
+    [codex_chat, claude_chat, win_target],
+    providers=("codex", "claude"),
+    installed_providers=("codex", "claude"),
+)
+w = make()
+p = w.recipient_panel
+send_calls = []
+w.send = lambda *_: send_calls.append(True)
+try:
+    for item in (codex_chat, claude_chat, win_target):
+        w.update_recipient(item)
+    w._apply_inventory(target_ui.discover_targets()); pump(w)
+
+    # Bordered tabs check and window minimum size constraint (<= 1120x820).
+    assert p.editor_tabs.get_show_border() is True
+    assert p.editor_tabs.get_style_context().has_class("target-editor-tabs")
+    min_size, _nat = w.get_preferred_size()
+    assert min_size.width <= 1120 and min_size.height <= 820, (min_size.width, min_size.height)
+
+    # Select Codex chat and switch to Queued next tab.
+    p.select_recipient(codex_chat.key)
+    p.editor_tabs.set_current_page(1); pump(w)
+    assert p.followup_composer.get_sensitive()
+    assert p.followup_native.get_visible() and p.followup_native.get_active()
+
+    # Add item #1 via Ctrl+Enter inside followup_text (must NOT trigger Send now!).
+    p.followup_text_buffer.set_text("First queued message")
+    event = Gdk.EventKey()
+    event.type = Gdk.EventType.KEY_PRESS
+    event.keyval = Gdk.KEY_Return
+    event.state = Gdk.ModifierType.CONTROL_MASK
+    handled = p._followup_text_keypress(p.followup_text, event)
+    pump(w)
+    assert handled is True
+    assert not send_calls
+    items = fq.list_followups(codex_chat.key)
+    assert len(items) == 1 and items[0].text == "First queued message" and items[0].delivery_mode == "native"
+
+    # Switch Kind to Goal -> trigger auto-switches to after_goal and Codex native checkbox hides!
+    p.followup_kind.set_active_id("goal"); pump(w)
+    assert p.followup_trigger.get_active_id() == "after_goal"
+    assert not p.followup_native.get_visible()
+    p.followup_text_buffer.set_text("Second queued goal")
+    p.followup_add_button.clicked(); pump(w)
+    items = fq.list_followups(codex_chat.key)
+    assert len(items) == 2 and items[1].kind == "goal" and items[1].delivery_mode == "watched"
+
+    # Reorder: move second item up.
+    second_id = items[1].id
+    p.followup_item_rows[second_id].up_button.clicked(); pump(w)
+    reordered = fq.list_followups(codex_chat.key)
+    assert reordered[0].id == second_id
+
+    # Edit first item, then save edit.
+    p.followup_item_rows[second_id].edit_button.clicked(); pump(w)
+    assert p.editing_followup_id == second_id
+    assert p.followup_cancel_edit_button.get_visible()
+    p.followup_text_buffer.set_text("Edited queued goal")
+    p.followup_add_button.clicked(); pump(w)
+    assert fq.get_followup(second_id).text == "Edited queued goal"
+    assert p.editing_followup_id is None
+
+    # Mark an item failed -> Retry button appears, health turns unhealthy, then Retry restores it.
+    fq._finish_item(second_id, status="failed", detail="Simulated failure")
+    w._followups_changed(); pump(w)
+    assert "⚠" in p.followup_tab_label.get_text()
+    assert p.rows[codex_chat.key].health_ok is False
+    p.followup_item_rows[second_id].retry_button.clicked(); pump(w)
+    assert fq.get_followup(second_id).status == "queued"
+
+    # Mark an item sent -> Clear finished removes it.
+    fq._finish_item(second_id, status="sent", detail="Delivered", dispatched=True)
+    w._followups_changed(); pump(w)
+    assert p.followup_clear_button.get_visible()
+    p.followup_clear_button.clicked(); pump(w)
+    assert len(fq.list_followups(codex_chat.key)) == 1
+
+    # Delete remaining item.
+    rem_id = fq.list_followups(codex_chat.key)[0].id
+    p.followup_item_rows[rem_id].delete_button.clicked(); pump(w)
+    assert fq.list_followups(codex_chat.key) == []
+    assert p.followup_empty_label.get_visible()
+
+    # Claude chat: no Goal option, no Codex native checkbox.
+    p.select_recipient(claude_chat.key); pump(w)
+    claude_kinds = [row[1] for row in p.followup_kind.get_model()]
+    assert claude_kinds == ["message"]
+    assert not p.followup_native.get_visible()
+    assert "Claude Code" in p.followup_banner.get_text()
+
+    # Window target: composer disabled, read-only grey appearance, passive tab pill, and clear unsupported banner shown.
+    p.select_recipient(win_target.key); pump(w)
+    assert not p.followup_composer.get_sensitive()
+    assert not p.followup_text.get_editable()
+    assert p.followup_text.get_style_context().has_class("inherited-message")
+    assert p.followup_tab_header.get_style_context().has_class("editor-tab-passive")
+    assert "Window targets" in p.followup_banner.get_text()
+
+    # Verify responsive sizing and theme-adaptive tab label colors in both light and dark Adwaita themes.
+    p.select_recipient(codex_chat.key)
+    for dark in (False, True):
+        Gtk.Settings.get_default().set_property("gtk-theme-name", "Adwaita")
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", dark)
+        for width, height in ((1920, 1080), (1120, 820)):
+            w.resize(width, height); pump(w)
+            min_s, _ = w.get_preferred_size()
+            assert min_s.width <= 1120 and min_s.height <= 820
+        expected_color = "#73d99b" if dark else "#137333"
+        assert expected_color in p.recovery_tab_label.get_label(), (dark, p.recovery_tab_label.get_label())
+finally:
+    w.destroy()
+''')
