@@ -1,13 +1,19 @@
 """Google Antigravity (desktop app and agy CLI) discovery and machine-readable quota."""
 from __future__ import annotations
 
+from contextlib import closing
+from dataclasses import dataclass
 import datetime as dt
 import json
 import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
+import sys
+import tempfile
+from urllib.parse import quote, unquote, urlparse
 
 from .google_ai import discover_google_cli
 from .quota import Quota, RateWindow
@@ -30,6 +36,15 @@ NONINTERACTIVE_SUBCOMMANDS = frozenset({
     "usage",
 })
 
+_goal_status_cache: dict[tuple[str, tuple[int, int, int], tuple[int, int], str], str] = {}
+
+
+@dataclass(frozen=True)
+class AntigravityProject:
+    id: str
+    name: str
+    roots: tuple[str, ...] = ()
+
 
 def antigravity_cli_home() -> Path:
     explicit = os.environ.get("ANTIGRAVITY_CLI_HOME")
@@ -39,6 +54,397 @@ def antigravity_cli_home() -> Path:
 def antigravity_app_home() -> Path:
     explicit = os.environ.get("ANTIGRAVITY_APP_HOME")
     return Path(explicit).expanduser() if explicit else Path.home() / ".gemini" / "antigravity"
+
+
+def antigravity_config_home() -> Path:
+    explicit = os.environ.get("ANTIGRAVITY_CONFIG_HOME")
+    if explicit:
+        return Path(explicit).expanduser()
+    if os.environ.get("ANTIGRAVITY_CLI_HOME") or os.environ.get("ANTIGRAVITY_APP_HOME"):
+        base = antigravity_cli_home() if os.environ.get("ANTIGRAVITY_CLI_HOME") else antigravity_app_home()
+        return base.parent / "config"
+    return Path.home() / ".gemini" / "config"
+
+
+def file_uri_to_path(uri: object) -> str:
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return ""
+    parsed = urlparse(uri)
+    if parsed.scheme != "file":
+        return ""
+    path = unquote(parsed.path)
+    if re.match(r"^/[A-Za-z]:/", path):
+        path = path[1:]
+    return path
+
+
+def _canonical_path(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return path
+
+
+def load_antigravity_projects(config_home: Path | None = None) -> dict[str, AntigravityProject]:
+    """Read native Antigravity projects from ~/.gemini/config/projects/*.json."""
+    projects_dir = (config_home or antigravity_config_home()) / "projects"
+    if not projects_dir.is_dir():
+        return {}
+    resolved_dir = projects_dir.resolve()
+    projects: dict[str, AntigravityProject] = {}
+    for entry in sorted(projects_dir.glob("*.json")):
+        try:
+            if entry.is_symlink() or not entry.resolve().is_relative_to(resolved_dir):
+                continue
+            data = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("sidecar"):
+            continue
+        pid = str(data.get("id") or "").strip()
+        name = " ".join(str(data.get("name") or "").split())
+        if not pid or not name:
+            continue
+        roots: list[str] = []
+        seen_roots: set[str] = set()
+        resources = (data.get("projectResources") or {}).get("resources") if isinstance(data.get("projectResources"), dict) else None
+        if isinstance(resources, list):
+            for item in resources:
+                if not isinstance(item, dict):
+                    continue
+                git_folder = item.get("gitFolder") if isinstance(item.get("gitFolder"), dict) else {}
+                uri = git_folder.get("folderUri") or item.get("folderUri")
+                local = file_uri_to_path(uri)
+                if local and local not in seen_roots:
+                    seen_roots.add(local)
+                    roots.append(local)
+        projects[pid] = AntigravityProject(pid, name, tuple(roots))
+    return projects
+
+
+def create_antigravity_project(project_id: str, name: str, root: Path, config_home: Path | None = None) -> AntigravityProject:
+    """Create a native Antigravity project JSON shared by agy CLI and Antigravity Desktop."""
+    projects_dir = (config_home or antigravity_config_home()) / "projects"
+    projects_dir.mkdir(parents=True, exist_ok=True)
+    resolved_dir = projects_dir.resolve()
+    target_path = projects_dir / f"{project_id}.json"
+    if target_path.exists():
+        existing = load_antigravity_projects(config_home).get(project_id)
+        if existing is not None:
+            return existing
+    resolved_root = Path(root).expanduser().resolve()
+    payload = {
+        "id": project_id,
+        "name": name.strip(),
+        "projectResources": {
+            "resources": [
+                {"folderUri": resolved_root.as_uri()},
+            ],
+        },
+        "isWorkspaceOnly": False,
+    }
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=resolved_dir,
+                                         prefix="project-", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        os.replace(temporary, target_path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return AntigravityProject(project_id, name.strip(), (str(resolved_root),))
+
+
+def _unescape_pbtxt_string(raw: str) -> str:
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    simple = {"n": b"\n", "r": b"\r", "t": b"\t", "\\": b"\\", '"': b'"', "'": b"'"}
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in simple:
+                out.extend(simple[nxt])
+                i += 2
+                continue
+            if nxt in "01234567":
+                digits = nxt
+                j = i + 2
+                while j < min(n, i + 4) and raw[j] in "01234567":
+                    digits += raw[j]
+                    j += 1
+                out.append(int(digits, 8) & 0xFF)
+                i = j
+                continue
+            if nxt == "x" and i + 3 < n:
+                try:
+                    out.append(int(raw[i + 2:i + 4], 16))
+                    i += 4
+                    continue
+                except ValueError:
+                    pass
+            if nxt == "u" and i + 5 < n:
+                try:
+                    out.extend(chr(int(raw[i + 2:i + 6], 16)).encode("utf-8"))
+                    i += 6
+                    continue
+                except ValueError:
+                    pass
+        out.extend(ch.encode("utf-8"))
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def read_annotation(home: Path, conversation_id: str) -> dict[str, object]:
+    """Read optional user annotations (custom title, archived flag) from annotations/<id>.pbtxt."""
+    ann_dir = Path(home) / "annotations"
+    ann_file = ann_dir / f"{conversation_id}.pbtxt"
+    try:
+        if not ann_file.is_file() or ann_file.is_symlink() or not ann_file.resolve().is_relative_to(ann_dir.resolve()):
+            return {}
+        text = ann_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    result: dict[str, object] = {}
+    title_match = re.search(r'(?:^|\s)title\s*:\s*"((?:\\.|[^"\\])*)"', text)
+    if title_match:
+        result["title"] = _unescape_pbtxt_string(title_match.group(1))
+    archived_match = re.search(r"(?:^|\s)archived\s*:\s*(true|false)\b", text, re.IGNORECASE)
+    if archived_match:
+        result["archived"] = archived_match.group(1).lower() == "true"
+    return result
+
+
+def is_presence_locked(home: Path, conversation_id: str) -> bool:
+    """Check whether Antigravity Desktop or agy currently holds presence/<id>.lock."""
+    if sys.platform == "win32":
+        return False
+    import fcntl
+
+    lock_dir = Path(home) / "presence"
+    lock_file = lock_dir / f"{conversation_id}.lock"
+    try:
+        if not lock_file.is_file() or lock_file.is_symlink() or not lock_file.resolve().is_relative_to(lock_dir.resolve()):
+            return False
+        fd = os.open(lock_file, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except BlockingIOError:
+            return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def select_primary_cwd(paths: list[str], project: AntigravityProject | None = None) -> str:
+    """Choose the true project folder when Antigravity records parent + child workspace URIs."""
+    unique: list[str] = []
+    seen: set[str] = set()
+    for path in paths:
+        cleaned = path.strip() if isinstance(path, str) else ""
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            unique.append(cleaned)
+    if project and project.roots:
+        project_real = {_canonical_path(root): root for root in project.roots}
+        for path in unique:
+            if _canonical_path(path) in project_real:
+                return project_real[_canonical_path(path)]
+        for root in project.roots:
+            if Path(root).is_dir():
+                return root
+        return project.roots[0]
+    if not unique:
+        return ""
+    existing = [p for p in unique if Path(p).is_dir()]
+    candidates = existing or unique
+    # Drop strict ancestor folders when a deeper child workspace (e.g. Tiny4Linux under linux) is also present.
+    canon = [(p, Path(_canonical_path(p))) for p in candidates]
+    specific = [
+        p for p, cp in canon
+        if not any(other_cp != cp and other_cp.is_relative_to(cp) for _other_p, other_cp in canon)
+    ]
+    if specific:
+        candidates = specific
+    # Prefer a git repository root when multiple unrelated workspaces are attached.
+    for path in candidates:
+        if (Path(path) / ".git").exists():
+            return path
+    return candidates[0]
+
+
+def _pb_strings(buf: bytes, *, max_depth: int = 2, depth: int = 0) -> list[tuple[int, int, str]]:
+    """Extract UTF-8 length-delimited strings from protobuf wire bytes without external deps."""
+    out: list[tuple[int, int, str]] = []
+    i = 0
+    n = len(buf)
+    while i < n:
+        tag = 0
+        shift = 0
+        while i < n:
+            b = buf[i]
+            i += 1
+            tag |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+            if shift > 63:
+                return out
+        else:
+            break
+        field = tag >> 3
+        wt = tag & 7
+        if wt == 0:
+            while i < n and (buf[i] & 0x80):
+                i += 1
+            i += 1
+        elif wt == 1:
+            i += 8
+        elif wt == 2:
+            length = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                length |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+                if shift > 63:
+                    return out
+            else:
+                break
+            if length < 0 or i + length > n:
+                break
+            chunk = buf[i:i + length]
+            i += length
+            try:
+                text = chunk.decode("utf-8")
+                if text and all(ord(c) >= 32 or c in "\n\r\t" for c in text):
+                    out.append((depth, field, text))
+                    continue
+            except UnicodeDecodeError:
+                pass
+            if depth < max_depth:
+                out.extend(_pb_strings(chunk, max_depth=max_depth, depth=depth + 1))
+        elif wt == 5:
+            i += 4
+        else:
+            break
+    return out
+
+
+def _user_input_starts_goal(payload: bytes) -> bool:
+    for depth, field, text in _pb_strings(payload, max_depth=2):
+        if depth <= 1 and field == 2 and re.match(r"^/goal(?:\s|$)", text.lstrip()):
+            return True
+    return False
+
+
+def _system_message_starts_goal(payload: bytes) -> bool:
+    for _depth, _field, text in _pb_strings(payload, max_depth=3):
+        if text.lstrip().startswith("The user has marked this task with /goal"):
+            return True
+    return False
+
+
+def read_goal_status(db_file: Path, run_status: str = "") -> str:
+    """Infer Antigravity /goal status from persisted conversation steps (read-only, cached)."""
+    try:
+        st = db_file.stat()
+    except OSError:
+        return "Unavailable"
+    wal_file = db_file.with_name(db_file.name + "-wal")
+    try:
+        wst = wal_file.stat()
+        wal_sig = (wst.st_size, wst.st_mtime_ns)
+    except OSError:
+        wal_sig = (0, 0)
+    cache_key = (str(db_file), (st.st_ino, st.st_size, st.st_mtime_ns), wal_sig, run_status)
+    cached = _goal_status_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        with closing(sqlite3.connect(f"file:{quote(str(db_file))}?mode=ro", uri=True, timeout=1)) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(steps)")}
+            if not {"idx", "step_type", "step_payload"} <= columns:
+                return "Unavailable"
+            rows = db.execute(
+                "SELECT step_type, step_payload FROM steps WHERE step_type IN (14, 15, 17, 101) ORDER BY idx ASC"
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return "Unavailable"
+
+    state = "No goal"
+    for step_type, payload in rows:
+        if not isinstance(payload, (bytes, bytearray)):
+            continue
+        raw = bytes(payload)
+        if step_type == 14:
+            if _user_input_starts_goal(raw):
+                state = "Active"
+        elif step_type == 101:
+            if _system_message_starts_goal(raw):
+                state = "Active"
+        elif step_type == 15 and state != "No goal":
+            if b"<!-- GOAL_COMPLETE -->" in raw:
+                state = "Complete"
+            elif b"<!-- GOAL_CANCELLED -->" in raw:
+                state = "No goal"
+        elif step_type == 17 and state in {"Active", "Paused", "Error", "Stopped by quota"}:
+            lowered = raw.lower()
+            if (b"resource_exhausted" in lowered or b"quota" in lowered
+                    or b"rate limit" in lowered or b"429" in lowered):
+                state = "Stopped by quota"
+            else:
+                state = "Error"
+
+    if state in {"No goal", "Complete"}:
+        result = state
+    elif run_status == "CASCADE_RUN_STATUS_RUNNING":
+        result = "Active"
+    elif state in {"Stopped by quota", "Error"}:
+        result = state
+    else:
+        result = "Paused"
+
+    if len(_goal_status_cache) > 5000:
+        _goal_status_cache.clear()
+    _goal_status_cache[cache_key] = result
+    return result
+
+
+def match_window_session(window_title: str, desktop_sessions: list) -> object | None:
+    """Match an Antigravity Desktop window title (often ellipsized) to its active Desktop session."""
+    if not desktop_sessions:
+        return None
+    raw = (window_title or "").strip()
+    active = [s for s in desktop_sessions if s.status == "Open in Antigravity Desktop"]
+    candidates = active or desktop_sessions
+    prefix = re.sub(r"(?:\.{3}|…)\s*$", "", raw).strip()
+    if prefix and prefix.lower() != "antigravity":
+        exact = [s for s in candidates if s.title == raw]
+        if len(exact) == 1:
+            return exact[0]
+        prefixed = [s for s in candidates if s.title.startswith(prefix)]
+        if len(prefixed) == 1:
+            return prefixed[0]
+        if len(prefixed) > 1:
+            active_prefixed = [s for s in prefixed if s.status == "Open in Antigravity Desktop"]
+            if len(active_prefixed) == 1:
+                return active_prefixed[0]
+    if len(active) == 1:
+        return active[0]
+    return None
 
 
 def discover_antigravity(explicit: str | None = None) -> str:

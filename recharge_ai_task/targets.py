@@ -451,6 +451,26 @@ def discover_targets(provider="codex"):
     if provider in ("claude", "antigravity"):
         from .session_catalog import discover_sessions
         sessions = discover_sessions(provider)
+        if provider == "antigravity" and inventory.targets and sessions.targets:
+            from .antigravity import antigravity_app_home, match_window_session
+            app_root = str(antigravity_app_home().resolve())
+            desktop_sessions = [s for s in sessions.targets if s.instance == app_root]
+            enriched = []
+            for item in inventory.targets:
+                if item.kind == "window":
+                    matched = match_window_session(item.title, desktop_sessions)
+                    if matched is not None:
+                        item = replace(
+                            item,
+                            title=matched.title,
+                            project_name=matched.project_name,
+                            cwd=matched.cwd,
+                            last_active_at=matched.last_active_at,
+                            task_status=matched.task_status,
+                            goal_status=matched.goal_status,
+                        )
+                enriched.append(item)
+            inventory.targets = enriched
         inventory.targets.extend(sessions.targets)
         inventory.warnings.extend(sessions.warnings)
         return inventory

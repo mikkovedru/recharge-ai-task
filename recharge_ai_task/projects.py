@@ -70,6 +70,38 @@ def _legacy(home):
 
 
 def load_projects(provider, profile="", targets=()):
+    if provider == "antigravity":
+        import os
+        from .antigravity import load_antigravity_projects
+        projects = []
+        seen_ids = set()
+        known_roots = set()
+        native = load_antigravity_projects()
+        ordered = sorted(
+            native.values(),
+            key=lambda p: (p.id in ("default-cli-project", "outside-of-project"), p.name.casefold()),
+        )
+        for proj in ordered:
+            if proj.id in ("default-cli-project", "outside-of-project") and not proj.roots:
+                continue
+            projects.append(Project(proj.id, proj.name, proj.roots, "antigravity"))
+            seen_ids.add(proj.id)
+            for root in proj.roots:
+                known_roots.add(os.path.realpath(root))
+        with closing(_database()) as db:
+            records = db.execute("SELECT id,name,cwd FROM workspaces WHERE provider=? ORDER BY name", (provider,)).fetchall()
+        for identity, name, cwd in records:
+            if identity in seen_ids or os.path.realpath(cwd) in known_roots:
+                continue
+            projects.append(Project(identity, name, (cwd,), provider))
+            seen_ids.add(identity)
+            known_roots.add(os.path.realpath(cwd))
+        for target in targets:
+            if target.provider == provider and target.cwd and os.path.realpath(target.cwd) not in known_roots:
+                projects.append(Project("folder:" + target.cwd, target.project_name or Path(target.cwd).name,
+                                        (target.cwd,), provider))
+                known_roots.add(os.path.realpath(target.cwd))
+        return ProjectCatalog(tuple(projects))
     if provider != "codex":
         with closing(_database()) as db:
             records = db.execute("SELECT id,name,cwd FROM workspaces WHERE provider=? ORDER BY name", (provider,)).fetchall()
@@ -177,6 +209,10 @@ def create_project(request):
         if project.name != name or project.roots != (str(path),):
             raise ValueError("Codex did not confirm the requested project; refresh projects before retrying")
         return project
+    if request.provider == "antigravity":
+        from .antigravity import create_antigravity_project
+        created = create_antigravity_project(key, name, path)
+        return Project(created.id, created.name, created.roots, "antigravity")
     with closing(_database()) as db, db:
         db.execute("INSERT OR IGNORE INTO workspaces VALUES (?,?,?,?)", (key, request.provider, name, str(path)))
     return Project(key, name, (str(path),), request.provider)

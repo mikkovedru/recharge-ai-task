@@ -148,7 +148,7 @@ class ProjectPicker(Gtk.Frame):
                     self.folder.get_child().set_text(folder)
                 self.missing_selection = selected if missing else None
                 self.notice.set_text(error or catalog.notice or
-                    ("Select a saved project or create a new one." if self.provider() == "codex" else
+                    ("Select a saved project or create a new one." if self.provider() in ("codex", "antigravity") else
                      "This provider uses folder-based workspaces. Named workspaces are remembered by Recharge."))
                 if missing:
                     self.notice.set_text("The selected project is unavailable. Refresh projects or choose another project. " + self.notice.get_text())
@@ -242,6 +242,7 @@ class NewProjectDialog(Gtk.Dialog):
         else:
             self.create.set_sensitive(True)
             self.status.set_text("Creates a native Codex project." if self.provider == "codex" else
+                                 "Creates a native Antigravity project." if self.provider == "antigravity" else
                                  "Saves a named workspace for this provider in Recharge.")
 
     def _response(self, _dialog, response):

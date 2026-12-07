@@ -120,6 +120,8 @@ def test_gemini_not_detected_when_only_antigravity_exists_under_dot_gemini(tmp_p
     (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
     (home / ".gemini" / "config").mkdir(parents=True)
     monkeypatch.setattr(Path, "home", lambda: home)
+    for var in ("ANTIGRAVITY_CLI_HOME", "ANTIGRAVITY_APP_HOME", "ANTIGRAVITY_CONFIG_HOME"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(providers, "codex_home", lambda: tmp_path / "codex")
     monkeypatch.setattr(claude, "claude_home", lambda: tmp_path / "claude")
     monkeypatch.setattr(session_catalog, "muse_home", lambda: tmp_path / "muse")

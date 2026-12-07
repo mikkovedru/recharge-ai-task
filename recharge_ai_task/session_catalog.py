@@ -27,24 +27,18 @@ def _title(value):
 def _timestamp(value):
     if not isinstance(value, str) or not value.strip():
         return None
-    cleaned = re.sub(r"(\.\d{6})\d+", r"\1", value.strip())
+    cleaned = value.strip().replace("Z", "+00:00")
+    cleaned = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1)[:6]).ljust(6, "0"), cleaned)
     try:
-        result = dt.datetime.fromisoformat(cleaned.replace("Z", "+00:00")).timestamp()
+        result = dt.datetime.fromisoformat(cleaned).timestamp()
         return result if 0 < result < 253402300800 else None
     except (ValueError, TypeError, AttributeError):
         return None
 
 
 def _file_uri_to_path(uri):
-    if not isinstance(uri, str) or not uri.startswith("file://"):
-        return ""
-    parsed = urlparse(uri)
-    if parsed.scheme != "file":
-        return ""
-    path = unquote(parsed.path)
-    if re.match(r"^/[A-Za-z]:/", path):
-        path = path[1:]
-    return path
+    from .antigravity import file_uri_to_path
+    return file_uri_to_path(uri)
 
 
 def _antigravity_status(value):
@@ -55,7 +49,15 @@ def _antigravity_status(value):
     }.get(value, "Saved")
 
 
-def _read_antigravity_sessions(home, *, conversation_id=None):
+def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
+    from .antigravity import (
+        is_presence_locked,
+        load_antigravity_projects,
+        read_annotation,
+        read_goal_status,
+        select_primary_cwd,
+    )
+
     home = Path(home)
     summary_db = home / "conversation_summaries.db"
     if not summary_db.is_file() or summary_db.is_symlink() or not summary_db.resolve().is_relative_to(home.resolve()):
@@ -67,8 +69,8 @@ def _read_antigravity_sessions(home, *, conversation_id=None):
         if not {"conversation_id", "workspace_uris"} <= columns:
             return []
         wanted = [col for col in (
-            "conversation_id", "title", "preview", "last_modified_time",
-            "workspace_uris", "status", "parent_conversation_id", "killed",
+            "conversation_id", "title", "preview", "last_modified_time", "last_user_input_time",
+            "workspace_uris", "status", "project_id", "source", "parent_conversation_id", "killed",
         ) if col in columns]
         query = f"SELECT {','.join(wanted)} FROM conversation_summaries"
         params = ()
@@ -80,12 +82,23 @@ def _read_antigravity_sessions(home, *, conversation_id=None):
         try:
             fts_cols = {row[1] for row in db.execute("PRAGMA table_info(conversations_fts)")}
             if {"conversation_id", "chunk_index"} <= fts_cols:
-                extra = [col for col in ("project", "archived") if col in fts_cols]
+                extra = [col for col in ("title", "project", "archived", "last_modified_time", "last_step_created_at") if col in fts_cols]
                 if extra:
                     for row in db.execute(f"SELECT conversation_id,{','.join(extra)} FROM conversations_fts WHERE chunk_index=-1"):
                         fts_meta[row["conversation_id"]] = dict(row)
         except sqlite3.Error:
             pass
+
+    native_projects = load_antigravity_projects()
+    root_to_project = {}
+    for proj in native_projects.values():
+        if proj.id in ("default-cli-project", "outside-of-project"):
+            continue
+        for root in proj.roots:
+            try:
+                root_to_project[os.path.realpath(root)] = proj.name
+            except OSError:
+                root_to_project[root] = proj.name
 
     targets = []
     resolved_home = home.resolve()
@@ -101,7 +114,8 @@ def _read_antigravity_sessions(home, *, conversation_id=None):
         if row.get("parent_conversation_id") or row.get("killed"):
             continue
         meta = fts_meta.get(cid, {})
-        if meta.get("archived"):
+        annotation = read_annotation(home, cid)
+        if meta.get("archived") or annotation.get("archived"):
             continue
         db_file = conversations_dir / f"{cid}.db"
         if not db_file.is_file() or db_file.is_symlink() or not db_file.resolve().is_relative_to(resolved_conv_dir):
@@ -110,19 +124,69 @@ def _read_antigravity_sessions(home, *, conversation_id=None):
             uris = json.loads(row.get("workspace_uris") or "[]")
         except (ValueError, TypeError):
             uris = []
-        cwd = next((path for uri in (uris if isinstance(uris, list) else []) if (path := _file_uri_to_path(uri))), "")
-        if not cwd:
-            continue
-        title = _title(row.get("title")) or _title(row.get("preview")) or cid
-        updated = _timestamp(row.get("last_modified_time"))
-        if updated is None:
-            try:
-                updated = db_file.stat().st_mtime
-            except OSError:
-                updated = None
-        project = _title(meta.get("project"))
-        if not project or project == "CLI Project":
+        paths = [path for uri in (uris if isinstance(uris, list) else []) if (path := _file_uri_to_path(uri))]
+        project_id = str(row.get("project_id") or "").strip()
+        native_proj = native_projects.get(project_id)
+        explicit_proj = native_proj if project_id not in ("", "default-cli-project", "outside-of-project") else None
+        cwd = select_primary_cwd(paths, explicit_proj)
+
+        title = (
+            _title(annotation.get("title"))
+            or _title(row.get("title"))
+            or _title(meta.get("title"))
+            or _title(row.get("preview"))
+            or cid
+        )
+
+        # Combine summary, FTS, WAL, and DB timestamps for accurate live/idle Last active.
+        candidates = []
+        for ts_raw in (row.get("last_modified_time"), row.get("last_user_input_time")):
+            ts_val = _timestamp(ts_raw)
+            if ts_val is not None:
+                candidates.append(ts_val)
+        for ns_key in ("last_modified_time", "last_step_created_at"):
+            ns_val = meta.get(ns_key)
+            if type(ns_val) is int and 0 < ns_val < 253402300800_000_000_000:
+                candidates.append(ns_val / 1_000_000_000)
+        wal_file = conversations_dir / f"{cid}.db-wal"
+        try:
+            if wal_file.is_file() and wal_file.stat().st_size > 0:
+                candidates.append(wal_file.stat().st_mtime)
+        except OSError:
+            pass
+        try:
+            db_mtime = db_file.stat().st_mtime
+        except OSError:
+            db_mtime = None
+        run_status = row.get("status") or ""
+        if db_mtime is not None and (
+            not candidates
+            or run_status == "CASCADE_RUN_STATUS_RUNNING"
+            or db_mtime - max(candidates) > 60
+        ):
+            candidates.append(db_mtime)
+        updated = max(candidates) if candidates else None
+
+        fts_project = _title(meta.get("project"))
+        if explicit_proj and explicit_proj.name:
+            project = explicit_proj.name
+        elif fts_project and fts_project not in ("CLI Project", "default-cli-project"):
+            project = fts_project
+        elif cwd and os.path.realpath(cwd) in root_to_project:
+            project = root_to_project[os.path.realpath(cwd)]
+        elif cwd:
             project = Path(cwd).name
+        elif native_proj and native_proj.name:
+            project = native_proj.name
+        else:
+            project = ""
+
+        locked = is_presence_locked(home, cid)
+        if desktop:
+            session_status = "Open in Antigravity Desktop" if locked else "Saved Antigravity Desktop chat"
+        else:
+            session_status = "Open in agy CLI" if locked else "Saved agy CLI conversation"
+
         targets.append(Target(
             "session",
             cid,
@@ -130,9 +194,9 @@ def _read_antigravity_sessions(home, *, conversation_id=None):
             instance=str(resolved_home),
             endpoint=str(db_file.resolve()),
             cwd=cwd,
-            status="Saved agy CLI conversation",
-            task_status=_antigravity_status(row.get("status")),
-            goal_status="Unavailable",
+            status=session_status,
+            task_status=_antigravity_status(run_status),
+            goal_status=read_goal_status(db_file, run_status),
             last_active_at=updated,
             provider="antigravity",
             project_name=project,
@@ -224,12 +288,19 @@ def read_session(path, provider, home):
 
 def discover_sessions(provider):
     if provider == "antigravity":
-        from .antigravity import antigravity_cli_home
+        from .antigravity import antigravity_app_home, antigravity_cli_home
         result = Inventory()
-        try:
-            result.targets.extend(_read_antigravity_sessions(antigravity_cli_home()))
-        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
-            result.warnings.append(f"Antigravity session metadata unavailable: {exc}")
+        cli_home = antigravity_cli_home()
+        app_home = antigravity_app_home()
+        stores = [(cli_home, False)]
+        if app_home.resolve() != cli_home.resolve():
+            stores.append((app_home, True))
+        for store_home, is_desktop in stores:
+            try:
+                result.targets.extend(_read_antigravity_sessions(store_home, desktop=is_desktop))
+            except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+                label = "Antigravity Desktop" if is_desktop else "Antigravity CLI"
+                result.warnings.append(f"{label} session metadata unavailable: {exc}")
         return result
     if provider == "claude":
         from .claude import claude_home
@@ -257,12 +328,19 @@ def validate_session(target):
     path = Path(target.endpoint)
     root = Path(target.instance)
     if target.provider == "antigravity":
+        from .antigravity import antigravity_app_home
         expected = root / "conversations"
         if not path.resolve().is_relative_to(expected.resolve()) or path.is_symlink():
             raise ValueError("Session transcript does not belong to its provider profile")
-        matches = _read_antigravity_sessions(root, conversation_id=target.id)
+        is_desktop = root.resolve() == antigravity_app_home().resolve()
+        matches = _read_antigravity_sessions(root, conversation_id=target.id, desktop=is_desktop)
         fresh = matches[0] if len(matches) == 1 else None
-        if fresh is None or fresh.id != target.id or fresh.cwd != target.cwd:
+        if fresh is None or fresh.id != target.id:
+            raise ValueError("Session identity or project changed; refresh the chat list")
+        if target.cwd and fresh.cwd:
+            if os.path.realpath(fresh.cwd) != os.path.realpath(target.cwd):
+                raise ValueError("Session identity or project changed; refresh the chat list")
+        elif bool(target.cwd) != bool(fresh.cwd):
             raise ValueError("Session identity or project changed; refresh the chat list")
         return fresh
     expected = root / ("projects" if target.provider == "claude" else "sessions")
@@ -287,8 +365,11 @@ def quota_profile_matches(target):
     elif target.provider == "muse":
         expected = muse_home()
     elif target.provider == "antigravity":
-        from .antigravity import antigravity_cli_home
-        expected = antigravity_cli_home()
+        from .antigravity import antigravity_app_home, antigravity_cli_home
+        if not target.instance:
+            return False
+        resolved = Path(target.instance).resolve()
+        return resolved in {antigravity_cli_home().resolve(), antigravity_app_home().resolve()}
     else:
         return True
     return bool(target.instance) and Path(target.instance).resolve() == expected.resolve()

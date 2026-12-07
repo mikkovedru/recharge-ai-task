@@ -423,3 +423,200 @@ def test_antigravity_watch_and_queued_chat_use_antigravity_quota(tmp_path, monke
     queued = queued_chats.queue_chat(NewChatRequest("antigravity", str(cwd), "Start task")).target
     assert queued.instance == str(home)
     assert "verified quota unavailable" not in queued_chats.hydrate(queued).status
+
+
+def _pb_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _pb_bytes(field_no: int, data: bytes) -> bytes:
+    return _pb_varint((field_no << 3) | 2) + _pb_varint(len(data)) + data
+
+
+def _make_steps_db(path: Path, steps: list[tuple[int, int, bytes]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)")
+        db.executemany("INSERT INTO steps VALUES (?,?,?)", steps)
+
+
+def test_antigravity_desktop_and_cli_discovery_titles_projects_and_last_active(tmp_path, monkeypatch):
+    import fcntl, os
+    from recharge_ai_task import projects
+
+    cli_home = tmp_path / "antigravity-cli"
+    app_home = tmp_path / "antigravity"
+    cfg_home = tmp_path / "config"
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(cli_home))
+    monkeypatch.setenv("ANTIGRAVITY_APP_HOME", str(app_home))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_HOME", str(cfg_home))
+
+    # Native projects (gitFolder, folderUri, default-cli-project, and an internal sidecar to ignore).
+    proj_dir = cfg_home / "projects"
+    proj_dir.mkdir(parents=True)
+    repo_a = tmp_path / "overhype"
+    repo_a.mkdir()
+    parent_dir = tmp_path / "linux"
+    child_repo = parent_dir / "Tiny4Linux"
+    (child_repo / ".git").mkdir(parents=True)
+    (proj_dir / "proj-overhype.json").write_text(json.dumps({
+        "id": "proj-overhype",
+        "name": "Overhype Custom Name",
+        "projectResources": {"resources": [{"gitFolder": {"folderUri": repo_a.as_uri()}}]},
+    }), encoding="utf-8")
+    (proj_dir / "default-cli-project.json").write_text(json.dumps({
+        "id": "default-cli-project",
+        "name": "CLI Project",
+        "projectResources": {},
+    }), encoding="utf-8")
+    (proj_dir / "sidecar.json").write_text(json.dumps({
+        "id": "sidecar-1",
+        "name": "swarm/swarm_board",
+        "sidecar": {"sidecarId": "swarm/swarm_board"},
+    }), encoding="utf-8")
+
+    # CLI store: one chat with ancestor+child URIs, one workspace-less chat with custom annotation title.
+    cid_cli = str(uuid.uuid4())
+    cid_noworkspace = str(uuid.uuid4())
+    (cli_home / "conversations").mkdir(parents=True)
+    (cli_home / "annotations").mkdir(parents=True)
+    _make_steps_db(cli_home / "conversations" / f"{cid_cli}.db", [])
+    _make_steps_db(cli_home / "conversations" / f"{cid_noworkspace}.db", [])
+    # Make workspace-less db mtime much newer than last_modified_time to verify mtime pickup.
+    newer_ts = 1796590000.0
+    os.utime(cli_home / "conversations" / f"{cid_noworkspace}.db", (newer_ts, newer_ts))
+    (cli_home / "annotations" / f"{cid_noworkspace}.pbtxt").write_text('title:"Test T\\303\\265\\303\\244 Chat"', encoding="utf-8")
+
+    with sqlite3.connect(cli_home / "conversation_summaries.db") as db:
+        db.execute("""CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
+            last_user_input_time TEXT, workspace_uris TEXT, status TEXT, project_id TEXT,
+            source TEXT, parent_conversation_id TEXT, killed INTEGER)""")
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+            cid_cli, "", "Continue work", "2026-12-06 17:16:21.217485694+00:00", "",
+            json.dumps([parent_dir.as_uri(), child_repo.as_uri()]), "CASCADE_RUN_STATUS_IDLE",
+            "default-cli-project", "", "", 0,
+        ))
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+            cid_noworkspace, "", "test", "2026-12-05 18:57:03.32497+00:00", "",
+            "", "CASCADE_RUN_STATUS_IDLE", "default-cli-project", "", "", 0,
+        ))
+
+    # Desktop store: one active desktop chat (locked in presence/) + mirrored CLI row (no local .db) + archived annotation.
+    cid_desk = str(uuid.uuid4())
+    cid_arch = str(uuid.uuid4())
+    (app_home / "conversations").mkdir(parents=True)
+    (app_home / "annotations").mkdir(parents=True)
+    (app_home / "presence").mkdir(parents=True)
+    _make_steps_db(app_home / "conversations" / f"{cid_desk}.db", [])
+    _make_steps_db(app_home / "conversations" / f"{cid_arch}.db", [])
+    (app_home / "annotations" / f"{cid_desk}.pbtxt").write_text('title:"Antigravity Full Desktop Title"', encoding="utf-8")
+    (app_home / "annotations" / f"{cid_arch}.pbtxt").write_text('title:"Archived"\narchived: true\n', encoding="utf-8")
+    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+        db.execute("""CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
+            last_user_input_time TEXT, workspace_uris TEXT, status TEXT, project_id TEXT,
+            source TEXT, parent_conversation_id TEXT, killed INTEGER)""")
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+            cid_desk, "Old Auto Title", "Old Auto Title", "2026-12-06 12:55:33.271162125+00:00", "",
+            json.dumps([repo_a.as_uri()]), "CASCADE_RUN_STATUS_RUNNING", "proj-overhype", "", "", 0,
+        ))
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+            cid_arch, "Archived", "Archived", "2026-12-06 12:00:00+00:00", "",
+            json.dumps([repo_a.as_uri()]), "CASCADE_RUN_STATUS_IDLE", "proj-overhype", "", "", 0,
+        ))
+        # Mirrored CLI row in Desktop DB must not create a duplicate.
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+            cid_cli, "", "Continue work", "2026-12-06 17:16:21+00:00", "",
+            json.dumps([parent_dir.as_uri(), child_repo.as_uri()]), "CASCADE_RUN_STATUS_IDLE",
+            "default-cli-project", "CORTEX_TRAJECTORY_SOURCE_CLI", "", 0,
+        ))
+
+    lock_path = app_home / "presence" / f"{cid_desk}.lock"
+    lock_path.touch()
+    lock_fd = os.open(lock_path, os.O_RDWR)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        window = Target("window", "999", "Antigravity Full Desk...", instance=":1:42", pid=42, provider="antigravity")
+        monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [window] if provider == "antigravity" else [])
+        inventory = targets.discover_targets("antigravity")
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+    by_id = {t.id: t for t in inventory.targets}
+    assert set(by_id) == {"999", cid_cli, cid_noworkspace, cid_desk}
+    # Child git repo wins over parent folder ("Tiny4Linux", not "linux").
+    assert by_id[cid_cli].project_name == "Tiny4Linux"
+    assert by_id[cid_cli].cwd == str(child_repo)
+    # Workspace-less chat is retained with UTF-8 unescaped annotation title, CLI Project name, and newer db mtime.
+    assert by_id[cid_noworkspace].title == "Test Tõä Chat"
+    assert by_id[cid_noworkspace].project_name == "CLI Project"
+    assert by_id[cid_noworkspace].last_active_at == pytest.approx(newer_ts, abs=1.0)
+    # Desktop chat uses annotation title, native project name, active status, and real goal status.
+    assert by_id[cid_desk].title == "Antigravity Full Desktop Title"
+    assert by_id[cid_desk].project_name == "Overhype Custom Name"
+    assert by_id[cid_desk].status == "Open in Antigravity Desktop"
+    assert by_id[cid_desk].goal_status == "No goal"
+    assert session_catalog.quota_profile_matches(by_id[cid_desk])
+    # Ellipsized Desktop window is enriched with full title, project, and last_active_at.
+    assert by_id["999"].title == "Antigravity Full Desktop Title"
+    assert by_id["999"].project_name == "Overhype Custom Name"
+    assert by_id["999"].last_active_at == by_id[cid_desk].last_active_at
+
+    # Native projects list excludes internal sidecars and includes both native and target workspaces.
+    catalog = projects.load_projects("antigravity", targets=inventory.targets)
+    names = {p.name for p in catalog.projects}
+    assert {"Overhype Custom Name", "Tiny4Linux"} <= names
+    assert "swarm/swarm_board" not in names
+
+    # Creating a native Antigravity project writes ~/.gemini/config/projects/<id>.json idempotently.
+    new_dir = tmp_path / "brand-new-proj"
+    req = projects.ProjectRequest("antigravity", "Brand New Project", str(new_dir), create_folder=True)
+    created = projects.create_project(req)
+    assert created == projects.create_project(req)
+    assert new_dir.is_dir()
+    assert (proj_dir / f"{created.id}.json").is_file()
+    reloaded = projects.load_projects("antigravity")
+    assert any(p.id == created.id and p.name == "Brand New Project" for p in reloaded.projects)
+
+
+def test_antigravity_goal_status_detection_avoids_false_positives_and_tracks_lifecycle(tmp_path):
+    # Tool output (step_type=132) or background task notification (step_type=101 starting with [Message])
+    # mentioning `/goal` or `GOAL_COMPLETE` must NOT falsely mark a chat as having a goal.
+    non_goal_db = tmp_path / "non_goal.db"
+    _make_steps_db(non_goal_db, [
+        (0, 14, _pb_bytes(1, _pb_bytes(2, b"Check /goal support in code"))),
+        (1, 132, b"grep output: The user has marked this task with /goal <!-- GOAL_COMPLETE -->"),
+        (2, 101, _pb_bytes(1, _pb_bytes(1, b"[Message] timestamp=2026-12-07 Task finished: The user has marked this task with /goal"))),
+        (3, 15, _pb_bytes(1, b"Explaining <!-- GOAL_COMPLETE -->")),
+    ])
+    assert antigravity.read_goal_status(non_goal_db, "CASCADE_RUN_STATUS_RUNNING") == "No goal"
+
+    # Real /goal active while running, paused when idle, stopped by quota on 429, complete on marker, cancelled -> No goal.
+    goal_db = tmp_path / "goal.db"
+    start_step = (0, 14, _pb_bytes(1, _pb_bytes(2, b"/goal Finish overnight migration")))
+    _make_steps_db(goal_db, [start_step])
+    assert antigravity.read_goal_status(goal_db, "CASCADE_RUN_STATUS_RUNNING") == "Active"
+    assert antigravity.read_goal_status(goal_db, "CASCADE_RUN_STATUS_IDLE") == "Paused"
+
+    quota_db = tmp_path / "quota_goal.db"
+    _make_steps_db(quota_db, [start_step, (1, 17, b"RESOURCE_EXHAUSTED (code 429): quota reached")])
+    assert antigravity.read_goal_status(quota_db, "CASCADE_RUN_STATUS_IDLE") == "Stopped by quota"
+
+    complete_db = tmp_path / "complete_goal.db"
+    _make_steps_db(complete_db, [start_step, (1, 15, b"All done\n<!-- GOAL_COMPLETE -->")])
+    assert antigravity.read_goal_status(complete_db, "CASCADE_RUN_STATUS_IDLE") == "Complete"
+
+    cancelled_db = tmp_path / "cancelled_goal.db"
+    _make_steps_db(cancelled_db, [start_step, (1, 15, b"Stopping\n<!-- GOAL_CANCELLED -->")])
+    assert antigravity.read_goal_status(cancelled_db, "CASCADE_RUN_STATUS_IDLE") == "No goal"
