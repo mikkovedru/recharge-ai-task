@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import replace
 import datetime as dt
 import json
 import os
@@ -14,6 +15,76 @@ import uuid
 from .targets import Target, Inventory
 
 _cache = {}
+_CLAUDE_WRAPPER_PREFIXES = (
+    "<command-name>",
+    "<command-message>",
+    "<local-command-stdout>",
+    "<local-command-caveat>",
+    "<system-reminder>",
+    "<task-notification>",
+)
+
+
+def _claude_prompt_text(content):
+    if isinstance(content, list):
+        text = " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    elif isinstance(content, str):
+        text = content
+    else:
+        return ""
+    stripped = text.lstrip()
+    if stripped.lower().startswith(_CLAUDE_WRAPPER_PREFIXES):
+        return ""
+    return _title(text)
+
+
+def _claude_project_index(project_dir, home):
+    index_file = Path(project_dir) / "sessions-index.json"
+    try:
+        if not index_file.is_file() or index_file.is_symlink() or not index_file.resolve().is_relative_to(Path(home).resolve()):
+            return {}
+        data = json.loads(index_file.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return {}
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return {}
+    result = {}
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("sessionId"), str):
+            result[entry["sessionId"]] = entry
+    return result
+
+
+def _live_claude_sessions(home):
+    sessions_dir = Path(home) / "sessions"
+    if not sessions_dir.is_dir():
+        return {}
+    try:
+        import psutil
+        owner = psutil.Process().username()
+    except Exception:
+        return {}
+    resolved_home = Path(home).resolve()
+    live = {}
+    for entry in sessions_dir.glob("*.json"):
+        try:
+            if entry.is_symlink() or not entry.resolve().is_relative_to(resolved_home):
+                continue
+            data = json.loads(entry.read_text(encoding="utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                continue
+            pid = data.get("pid")
+            sid = data.get("sessionId")
+            if type(pid) is not int or not isinstance(sid, str) or not sid:
+                continue
+            proc = psutil.Process(pid)
+            if proc.username() != owner or not proc.name().lower().startswith("claude"):
+                continue
+            live[sid] = data
+        except Exception:
+            continue
+    return live
 
 
 def muse_home():
@@ -225,36 +296,51 @@ def _records(path):
             yield value
 
 
-def read_session(path, provider, home):
+def read_session(path, provider, home, *, claude_index=None):
     path, home = Path(path), Path(home)
     session_id = path.stem if provider == "claude" else path.parent.name
     try:
         uuid.UUID(session_id)
     except ValueError:
         return None
+    if provider == "claude" and isinstance(claude_index, dict) and claude_index.get("isSidechain") is True:
+        return None
     stat = path.stat()
     cache_key = (provider, str(home), str(path))
-    signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    index_sig = None
+    if provider == "claude" and isinstance(claude_index, dict):
+        index_sig = (
+            claude_index.get("customTitle"),
+            claude_index.get("summary"),
+            claude_index.get("firstPrompt"),
+            claude_index.get("projectPath"),
+            claude_index.get("modified"),
+        )
+    signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns, index_sig)
     cached = _cache.get(cache_key)
     if cached and cached[0] == signature:
         return cached[1]
-    title = prompt = cwd = ""
+    title = explicit_title = auto_title = prompt = last_prompt = cwd = ""
     updated = None
     status = "Saved local session"
     for record in _records(path):
         if provider == "claude":
             if record.get("sessionId", session_id) != session_id or record.get("isSidechain"):
                 continue
-            if isinstance(record.get("cwd"), str):
+            if isinstance(record.get("cwd"), str) and record["cwd"].strip():
                 cwd = record["cwd"]
-            updated = _timestamp(record.get("timestamp")) or updated
-            if record.get("type") in ("custom-title", "summary"):
-                title = _title(record.get("customTitle") or record.get("summary")) or title
-            if record.get("type") == "user" and not record.get("isMeta") and not prompt:
-                content = (record.get("message") or {}).get("content")
-                if isinstance(content, list):
-                    content = " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-                prompt = _title(content)
+            stamp = _timestamp(record.get("timestamp"))
+            if stamp is not None:
+                updated = max(updated, stamp) if updated is not None else stamp
+            rec_type = record.get("type")
+            if rec_type in ("custom-title", "agent-name"):
+                explicit_title = _title(record.get("customTitle") or record.get("agentName")) or explicit_title
+            elif rec_type in ("ai-title", "summary"):
+                auto_title = _title(record.get("aiTitle") or record.get("summary")) or auto_title
+            elif rec_type == "last-prompt":
+                last_prompt = _claude_prompt_text(record.get("lastPrompt")) or last_prompt
+            if rec_type == "user" and not record.get("isMeta") and not prompt:
+                prompt = _claude_prompt_text((record.get("message") or {}).get("content"))
         else:
             payload = record.get("payload")
             if not isinstance(payload, dict):
@@ -274,6 +360,19 @@ def read_session(path, provider, home):
             event = payload.get("event") or {}
             if not prompt:
                 prompt = _title(payload.get("prompt") or event.get("prompt"))
+    if provider == "claude":
+        if isinstance(claude_index, dict):
+            if not cwd and isinstance(claude_index.get("projectPath"), str) and claude_index["projectPath"].strip():
+                cwd = claude_index["projectPath"]
+            explicit_title = explicit_title or _title(claude_index.get("customTitle"))
+            auto_title = auto_title or _title(claude_index.get("summary"))
+            prompt = prompt or _claude_prompt_text(claude_index.get("firstPrompt"))
+            idx_stamp = _timestamp(claude_index.get("modified"))
+            if idx_stamp is not None:
+                updated = max(updated, idx_stamp) if updated is not None else idx_stamp
+        if updated is None:
+            updated = stat.st_mtime
+        title = explicit_title or auto_title or prompt or last_prompt
     if not cwd:
         return None  # Do not guess project paths by decoding directory names.
     result = Target("session", session_id, title or prompt or session_id,
@@ -306,9 +405,13 @@ def discover_sessions(provider):
         from .claude import claude_home
         home = claude_home()
         paths = (home / "projects").glob("*/*.jsonl")
+        live_claude = _live_claude_sessions(home)
+        project_indexes = {}
     elif provider == "muse":
         home = muse_home()
         paths = (home / "sessions").glob("*/*/*/*/session.jsonl")
+        live_claude = {}
+        project_indexes = {}
     else:
         raise ValueError("Unsupported local session provider")
     result = Inventory()
@@ -316,8 +419,16 @@ def discover_sessions(provider):
         try:
             if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()):
                 continue
-            target = read_session(path, provider, home)
+            claude_entry = None
+            if provider == "claude":
+                parent_key = str(path.parent)
+                if parent_key not in project_indexes:
+                    project_indexes[parent_key] = _claude_project_index(path.parent, home)
+                claude_entry = project_indexes[parent_key].get(path.stem)
+            target = read_session(path, provider, home, claude_index=claude_entry)
             if target:
+                if provider == "claude" and target.id in live_claude:
+                    target = replace(target, status="Open in Claude Code")
                 result.targets.append(target)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             result.warnings.append(f"{provider.title()} session metadata unavailable: {exc}")
@@ -346,9 +457,12 @@ def validate_session(target):
     expected = root / ("projects" if target.provider == "claude" else "sessions")
     if not path.resolve().is_relative_to(expected.resolve()) or path.is_symlink():
         raise ValueError("Session transcript does not belong to its provider profile")
-    fresh = read_session(path, target.provider, root)
+    claude_entry = _claude_project_index(path.parent, root).get(path.stem) if target.provider == "claude" else None
+    fresh = read_session(path, target.provider, root, claude_index=claude_entry)
     if fresh is None or fresh.id != target.id or fresh.cwd != target.cwd:
         raise ValueError("Session identity or project changed; refresh the chat list")
+    if target.provider == "claude" and fresh.id in _live_claude_sessions(root):
+        fresh = replace(fresh, status="Open in Claude Code")
     return fresh
 
 

@@ -103,15 +103,35 @@ def load_projects(provider, profile="", targets=()):
                 known_roots.add(os.path.realpath(target.cwd))
         return ProjectCatalog(tuple(projects))
     if provider != "codex":
+        import os
         with closing(_database()) as db:
             records = db.execute("SELECT id,name,cwd FROM workspaces WHERE provider=? ORDER BY name", (provider,)).fetchall()
         projects = [Project(identity, name, (cwd,), provider) for identity, name, cwd in records]
-        known = {root for project in projects for root in project.roots}
+        known = {os.path.realpath(root) for project in projects for root in project.roots}
+        if provider == "claude":
+            from .claude import claude_state_path
+            try:
+                state = json.loads(claude_state_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                state = {}
+            claude_projects = state.get("projects") if isinstance(state, dict) else None
+            if isinstance(claude_projects, dict):
+                for raw_path in sorted(claude_projects):
+                    if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+                        continue
+                    resolved_dir = Path(raw_path)
+                    if not resolved_dir.is_dir():
+                        continue
+                    canon = os.path.realpath(raw_path)
+                    if canon in known:
+                        continue
+                    projects.append(Project("claude:" + raw_path, resolved_dir.name or raw_path, (raw_path,), provider))
+                    known.add(canon)
         for target in targets:
-            if target.provider == provider and target.cwd and target.cwd not in known:
+            if target.provider == provider and target.cwd and os.path.realpath(target.cwd) not in known:
                 projects.append(Project("folder:" + target.cwd, target.project_name or Path(target.cwd).name,
                                         (target.cwd,), provider))
-                known.add(target.cwd)
+                known.add(os.path.realpath(target.cwd))
         return ProjectCatalog(tuple(projects))
     home = profile_home(profile)
     notices = []

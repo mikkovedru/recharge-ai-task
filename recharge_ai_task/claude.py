@@ -13,12 +13,19 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import __version__
 from .parser import LimitWatcher, parse_duration, strip_ansi
 from .quota import Quota, RateWindow
 
 
 def claude_home():
     return Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))).expanduser()
+
+
+def claude_state_path():
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        return claude_home() / ".claude.json"
+    return Path.home() / ".claude.json"
 
 
 def discover_claude(explicit=None):
@@ -126,10 +133,11 @@ class _NoRedirect(HTTPRedirectHandler):
 def parse_usage(data, plan="Claude subscription"):
     if not isinstance(data, dict):
         raise RuntimeError("Claude usage returned an invalid response")
+    keys = [key for key in data if key == "five_hour" or key.startswith("seven_day")]
+    keys.sort(key=lambda key: (0 if key == "five_hour" else 1 if key == "seven_day" else 2, key))
     windows = []
-    for key, value in data.items():
-        if key != "five_hour" and not key.startswith("seven_day"):
-            continue
+    for key in keys:
+        value = data[key]
         if value is None:
             continue
         try:
@@ -137,7 +145,11 @@ def parse_usage(data, plan="Claude subscription"):
             if not math.isfinite(used) or used < 0:
                 raise ValueError()
             raw_reset = value["resets_at"]
-            reset = dt.datetime.fromisoformat(raw_reset.replace("Z", "+00:00")) if raw_reset is not None else None
+            if raw_reset is not None:
+                cleaned = re.sub(r"(\.\d{6})\d+", r"\1", raw_reset.strip())
+                reset = dt.datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            else:
+                reset = None
             if (reset is None and used != 0) or (reset is not None and reset.tzinfo is None):
                 raise ValueError()
             windows.append(RateWindow(used, 300 if key == "five_hour" else 10080,
@@ -152,19 +164,31 @@ def parse_usage(data, plan="Claude subscription"):
 
 def fetch_claude_quota(timeout=15):
     """Read Claude's private /usage backend; never refresh or persist credentials."""
+    oauth = {}
+    token = ""
     try:
         data = json.loads((claude_home() / ".credentials.json").read_text(encoding="utf-8"))
         oauth = data["claudeAiOauth"]
-        token = oauth["accessToken"]
-        if not isinstance(token, str) or not token.strip():
+        candidate = oauth["accessToken"]
+        if not isinstance(candidate, str) or not candidate.strip():
             raise ValueError()
+        token = candidate.strip()
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise RuntimeError("Claude usage requires a Claude Code subscription login. Run claude auth login on this machine.") from exc
+        env_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
+        if env_token:
+            token = env_token
+            oauth = {}
+        else:
+            raise RuntimeError("Claude usage requires a Claude Code subscription login. Run claude auth login on this machine.") from exc
     expires = oauth.get("expiresAt")
     if isinstance(expires, (int, float)) and expires <= time.time() * 1000:
         raise RuntimeError("Claude login expired. Open Claude Code or run claude auth login to refresh it.")
     request = Request("https://api.anthropic.com/api/oauth/usage", headers={
-        "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20", "Accept": "application/json"})
+        "Authorization": f"Bearer {token}",
+        "anthropic-beta": "oauth-2025-04-20",
+        "Accept": "application/json",
+        "User-Agent": f"recharge-ai-task/{__version__}",
+    })
     try:
         with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
             result = json.loads(response.read(1024 * 1024))

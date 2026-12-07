@@ -349,3 +349,47 @@ def test_claude_checkpoint_is_scoped_to_login_directory(tmp_path, monkeypatch):
     assert watch_state.state_path(config) == first
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'two'))
     assert watch_state.state_path(config) != first
+
+
+def test_claude_usage_ordering_submicrosecond_reset_user_agent_and_env_token_fallback(tmp_path, monkeypatch):
+    from recharge_ai_task import projects
+    # Out-of-order JSON keys and nanosecond ISO timestamps normalize deterministically.
+    unordered = {
+        'seven_day_sonnet': {'utilization': 55, 'resets_at': '2026-11-11T18:00:00.123456789Z'},
+        'seven_day': {'utilization': 21, 'resets_at': '2026-11-10T18:00:00.987654321Z'},
+        'seven_day_opus': {'utilization': 10, 'resets_at': '2026-11-11T18:00:00Z'},
+        'five_hour': {'utilization': 70.5, 'resets_at': '2026-11-06T18:00:00.500000123Z'},
+    }
+    parsed = claude.parse_usage(unordered)
+    assert parsed.primary.label == 'Five hour'
+    assert parsed.secondary.label == 'Seven day'
+    assert [w.label for w in parsed.additional] == ['Seven day opus', 'Seven day sonnet']
+
+    # Empty .credentials.json falls back to CLAUDE_CODE_OAUTH_TOKEN and sets explicit User-Agent.
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    (tmp_path / '.credentials.json').write_text('{}', encoding='utf-8')
+    monkeypatch.setenv('CLAUDE_CODE_OAUTH_TOKEN', 'env-oauth-token')
+    captured = []
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def read(self, limit): return json.dumps(unordered).encode()
+    class Opener:
+        def open(self, request, timeout):
+            captured.append(request)
+            return Response()
+    monkeypatch.setattr(claude, 'build_opener', lambda *_: Opener())
+    fetched = claude.fetch_claude_quota()
+    assert fetched.plan_type == 'Claude subscription'
+    assert captured[0].get_header('Authorization') == 'Bearer env-oauth-token'
+    assert captured[0].get_header('User-agent').startswith('recharge-ai-task/')
+
+    # Claude projects from .claude.json surface existing directories and skip deleted ones.
+    existing = tmp_path / 'real-repo'
+    existing.mkdir()
+    missing = tmp_path / 'deleted-repo'
+    (tmp_path / '.claude.json').write_text(json.dumps({
+        'projects': {str(existing): {}, str(missing): {}},
+    }), encoding='utf-8')
+    loaded = projects.load_projects('claude').projects
+    assert [p.roots for p in loaded] == [(str(existing),)]

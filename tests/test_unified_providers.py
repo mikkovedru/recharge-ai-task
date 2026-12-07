@@ -376,3 +376,125 @@ def test_active_owner_detection_respects_provider_user_session_and_project(tmp_p
     monkeypatch.setattr(delivery.psutil,'Process',lambda:SimpleNamespace(username=lambda:'fixture-user'))
     monkeypatch.setattr(delivery.psutil,'process_iter',lambda *_:[process])
     assert delivery.active_session(target) is active
+
+
+def test_claude_v2_metadata_xml_skip_timestamps_index_and_live_status(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    project = tmp_path / 'my-repo'
+    project.mkdir()
+    root = tmp_path / 'claude'
+    sid = str(uuid.uuid4())
+    proj_dir = root / 'projects' / '-encoded'
+    proj_dir.mkdir(parents=True)
+    path = proj_dir / f'{sid}.jsonl'
+    # First user messages are XML wrappers with isMeta=None; timestamps are out of order;
+    # explicit custom-title must beat a later auto ai-title/summary.
+    records = [
+        dict(type='user', sessionId=sid, cwd=str(project), timestamp='2026-10-16T01:21:26.157Z',
+             message={'content': '<command-name>/exit</command-name>'}),
+        dict(type='user', sessionId=sid, cwd=str(project), timestamp='2026-10-16T01:21:26.141Z',
+             message={'content': '<local-command-stdout>(no content)</local-command-stdout>'}),
+        dict(type='user', sessionId=sid, cwd=str(project), timestamp='2026-10-16T01:21:20.000Z',
+             message={'content': [{'type': 'text', 'text': 'Real first prompt'}]}),
+        dict(type='custom-title', sessionId=sid, customTitle='My Explicit Title'),
+        dict(type='ai-title', sessionId=sid, aiTitle='Auto Generated Title'),
+    ]
+    path.write_text(''.join(json.dumps(r) + '\n' for r in records), encoding='utf-8')
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(root))
+
+    # Live session file under sessions/<pid>.json marks open status when PID is a same-user claude process.
+    (root / 'sessions').mkdir(parents=True)
+    (root / 'sessions' / '4242.json').write_text(json.dumps({'pid': 4242, 'sessionId': sid, 'cwd': str(project)}), encoding='utf-8')
+    import psutil
+    monkeypatch.setattr(psutil, 'Process', lambda pid=None: SimpleNamespace(
+        username=lambda: 'fixture-user', name=lambda: 'claude'))
+
+    inv = catalog.discover_sessions('claude')
+    assert len(inv.targets) == 1
+    target = inv.targets[0]
+    assert target.title == 'My Explicit Title'
+    assert target.status == 'Open in Claude Code'
+    # Out-of-order later record (01:21:26.141Z) must not overwrite newer 01:21:26.157Z.
+    assert target.last_active_at == pytest.approx(catalog._timestamp('2026-10-16T01:21:26.157Z'), abs=0.001)
+
+    # Without explicit custom-title, ai-title wins over prompt; XML-only transcript falls back to sessions-index.json.
+    sid2 = str(uuid.uuid4())
+    path2 = proj_dir / f'{sid2}.jsonl'
+    path2.write_text(json.dumps(dict(type='user', sessionId=sid2,
+                                     message={'content': '<command-name>/status</command-name>'})) + '\n', encoding='utf-8')
+    (proj_dir / 'sessions-index.json').write_text(json.dumps({'entries': [
+        {'sessionId': sid2, 'summary': 'Indexed Summary', 'projectPath': str(project), 'modified': '2026-10-17T00:00:00Z'},
+    ]}), encoding='utf-8')
+    inv2 = catalog.discover_sessions('claude')
+    by_id = {t.id: t for t in inv2.targets}
+    assert by_id[sid2].title == 'Indexed Summary'
+    assert by_id[sid2].cwd == str(project)
+
+
+def test_claude_delivery_assistant_acceptance_list_content_errors_and_active_subcommands(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    target = saved(tmp_path, 'claude')
+    monkeypatch.setattr(delivery, 'active_session', lambda _: False)
+
+    # 1. Assistant stream event confirms acceptance before turn completion.
+    stream_ok = tmp_path / 'claude_assistant.py'
+    stream_ok.write_text(
+        'import json, time\n'
+        f'print(json.dumps({{"type": "assistant", "session_id": {target.id!r}, "message": {{"content": []}}}}), flush=True)\n'
+        'time.sleep(0.3)\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(delivery, 'session_command', lambda *_a, **_kw: ([sys.executable, str(stream_ok)], os.environ.copy()))
+    assert 'accepted' in delivery.continue_session(target, 'Continue', timeout=2)
+    deadline = time.monotonic() + 3
+    while target.key in delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    # 2. List-formatted user content block in transcript JSONL confirms acceptance.
+    list_ok = tmp_path / 'claude_list.py'
+    list_ok.write_text(
+        'import json\n'
+        f'with open({target.endpoint!r}, "a", encoding="utf-8") as f:\n'
+        f'    f.write(json.dumps({{"type": "user", "sessionId": {target.id!r}, "message": {{"content": [{{"type": "text", "text": "Continue list"}}]}}}}) + "\\n")\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(delivery, 'session_command', lambda *_a, **_kw: ([sys.executable, str(list_ok)], os.environ.copy()))
+    assert 'accepted' in delivery.continue_session(target, 'Continue list', timeout=2)
+    deadline = time.monotonic() + 3
+    while target.key in delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    # 3. is_error result surfaces Claude's error message clearly.
+    err_proc = tmp_path / 'claude_err.py'
+    err_proc.write_text(
+        'import json\n'
+        f'print(json.dumps({{"type": "result", "session_id": {target.id!r}, "is_error": True, "result": "Session locked"}}), flush=True)\n'
+        'raise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(delivery, 'session_command', lambda *_a, **_kw: ([sys.executable, str(err_proc)], os.environ.copy()))
+    with pytest.raises(RuntimeError, match='Session locked'):
+        delivery.continue_session(target, 'Continue err', timeout=2)
+    deadline = time.monotonic() + 3
+    while target.key in delivery._jobs and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    # 4. active_session() handles = syntax, ignores non-session subcommands, and reads sessions/<pid>.json.
+    monkeypatch.setattr(delivery, 'active_session', delivery.active_session)
+    monkeypatch.undo()
+    (Path(target.instance) / 'sessions').mkdir(parents=True, exist_ok=True)
+    (Path(target.instance) / 'sessions' / '9001.json').write_text(json.dumps({'pid': 9001, 'sessionId': 'other-chat'}), encoding='utf-8')
+    (Path(target.instance) / 'sessions' / '9002.json').write_text(json.dumps({'pid': 9002, 'sessionId': target.id}), encoding='utf-8')
+    monkeypatch.setattr(delivery.psutil, 'Process', lambda: SimpleNamespace(username=lambda: 'u'))
+
+    daemon = SimpleNamespace(pid=100, info={'name': 'claude'}, username=lambda: 'u', cmdline=lambda: ['claude', 'daemon'], cwd=lambda: target.cwd)
+    other_pid = SimpleNamespace(pid=9001, info={'name': 'claude'}, username=lambda: 'u', cmdline=lambda: ['claude'], cwd=lambda: target.cwd)
+    same_eq = SimpleNamespace(pid=101, info={'name': 'claude'}, username=lambda: 'u', cmdline=lambda: ['claude', f'--resume={target.id}'], cwd=lambda: str(tmp_path))
+    same_pid = SimpleNamespace(pid=9002, info={'name': 'claude'}, username=lambda: 'u', cmdline=lambda: ['claude'], cwd=lambda: str(tmp_path))
+
+    monkeypatch.setattr(delivery.psutil, 'process_iter', lambda *_: [daemon, other_pid])
+    assert delivery.active_session(target) is False
+    monkeypatch.setattr(delivery.psutil, 'process_iter', lambda *_: [same_eq])
+    assert delivery.active_session(target) is True
+    monkeypatch.setattr(delivery.psutil, 'process_iter', lambda *_: [same_pid])
+    assert delivery.active_session(target) is True

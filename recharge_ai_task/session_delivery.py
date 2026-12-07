@@ -24,6 +24,60 @@ from .session_catalog import validate_session
 _lock = threading.RLock()
 _jobs = {}
 
+CLAUDE_NONINTERACTIVE_SUBCOMMANDS = frozenset({
+    "agents",
+    "attach",
+    "auth",
+    "auto-mode",
+    "daemon",
+    "doctor",
+    "gateway",
+    "import",
+    "install",
+    "kill",
+    "logs",
+    "mcp",
+    "plugin",
+    "plugins",
+    "purge",
+    "respawn",
+    "rm",
+    "schema",
+    "setup-token",
+    "stop",
+    "ultrareview",
+    "update",
+    "upgrade",
+    "usage",
+})
+
+
+def _claude_session_for_pid(home, pid):
+    if not home or type(pid) is not int or pid <= 0:
+        return ""
+    sessions_dir = Path(home) / "sessions"
+    entry = sessions_dir / f"{pid}.json"
+    try:
+        if not entry.is_file() or entry.is_symlink() or not entry.resolve().is_relative_to(Path(home).resolve()):
+            return ""
+        data = json.loads(entry.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return ""
+    if isinstance(data, dict) and data.get("pid") == pid and isinstance(data.get("sessionId"), str):
+        return data["sessionId"]
+    return ""
+
+
+def _extract_flag_values(args, flags):
+    values = []
+    prefixes = tuple(flag + "=" for flag in flags if flag.startswith("-"))
+    for i, arg in enumerate(args):
+        if arg in flags and i + 1 < len(args):
+            values.append(args[i + 1])
+        elif prefixes and arg.startswith(prefixes):
+            values.append(arg.split("=", 1)[1])
+    return values
+
 
 def is_antigravity_desktop_session(target):
     if target.provider != "antigravity" or not target.instance:
@@ -72,9 +126,23 @@ def active_session(target):
                 if target.id in ids and is_print:
                     return True
                 continue
+            if target.provider == "claude":
+                if any(arg in ("--version", "--help", "-h", *CLAUDE_NONINTERACTIVE_SUBCOMMANDS) for arg in args[1:2]):
+                    continue
+                if any(arg in ("--version", "--help") for arg in args[1:]):
+                    continue
+                ids = _extract_flag_values(args, ("--resume", "-r", "--session-id", "resume"))
+                pid_session = _claude_session_for_pid(target.instance, getattr(process, "pid", None))
+                if pid_session:
+                    ids.append(pid_session)
+                if target.id in ids:
+                    return True
+                if not ids and target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
+                    return True  # An interactive owner with an unknown chat is unsafe to duplicate.
+                continue
             if any(arg in ("--version", "--help", "usage", "schema", "auth") for arg in args[1:]):
                 continue
-            ids = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("--resume", "-r", "--session-id", "resume")]
+            ids = _extract_flag_values(args, ("--resume", "-r", "--session-id", "resume"))
             if target.id in ids:
                 return True
             if not ids and target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
@@ -156,8 +224,9 @@ def _accepted(record, target, message):
             return (isinstance(result, dict) and result.get("conversation_id") == target.id
                     and result.get("status") == "SUCCESS")
         return False
-    return (record.get("session_id") == target.id and record.get("type") == "result"
-            and record.get("is_error") is False)
+    return (record.get("session_id") == target.id and (
+            (record.get("type") == "result" and record.get("is_error") is False)
+            or record.get("type") == "assistant"))
 
 
 def _claim_session(target, directory):
@@ -176,6 +245,23 @@ def _claim_session(target, directory):
         os.close(descriptor)
         raise RuntimeError("This saved chat is already being continued by another worker") from exc
     return descriptor
+
+
+def _claude_result_error(record):
+    if record.get("type") == "result" and record.get("is_error") is True:
+        detail = str(record.get("result") or record.get("error") or "").strip()
+        return detail or "Claude returned an error before prompt acceptance"
+    return ""
+
+
+def _claude_message_matches(content, message):
+    if isinstance(content, str):
+        return content == message
+    if isinstance(content, list):
+        parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+        if parts:
+            return "".join(parts) == message or "\n".join(parts) == message
+    return False
 
 
 def _antigravity_result_error(record):
@@ -653,7 +739,7 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
     matching successful result. An uncertain launch is never retried automatically.
     """
     if timeout is None:
-        timeout = 45 if target.provider == "antigravity" else 10
+        timeout = 45 if target.provider in ("antigravity", "claude") else 10
     fresh = validate_session(target)
     if is_antigravity_desktop_session(fresh):
         return _deliver_antigravity_desktop(fresh, message, manual=manual,
@@ -740,6 +826,10 @@ def _wait_acceptance(target, message, process, filename, before, timeout):
                         err = _antigravity_result_error(record)
                         if err:
                             last_error = err
+                    elif target.provider == "claude":
+                        err = _claude_result_error(record)
+                        if err:
+                            last_error = err
         if target.provider == "claude" and Path(target.endpoint).stat().st_size > before:
             # Claude's transcript is authoritative for the submitted user turn;
             # system/init on stdout only proves initialization, not acceptance.
@@ -751,14 +841,14 @@ def _wait_acceptance(target, message, process, filename, before, timeout):
                     except ValueError:
                         continue
                     if (isinstance(record, dict) and record.get("type") == "user" and record.get("sessionId") == target.id
-                            and (record.get("message") or {}).get("content") == message):
+                            and _claude_message_matches((record.get("message") or {}).get("content"), message)):
                         return f"Claude accepted the message in saved chat {target.id}"
         if process.poll() is not None:
             if not exited:
                 exited = True
                 continue  # Read final flushed output once after process exit.
             if last_error:
-                raise RuntimeError(f"Antigravity rejected the continuation: {last_error}. See {filename}")
+                raise RuntimeError(f"{target.provider.title()} rejected the continuation: {last_error}. See {filename}")
             raise RuntimeError(f"The native continuation exited before prompt acceptance. See {filename}")
         if time.monotonic() >= deadline:
             raise DeliveryUncertain(f"Native continuation started but acceptance is unconfirmed. Check {filename} before retrying.")
