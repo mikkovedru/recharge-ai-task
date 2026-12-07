@@ -111,3 +111,41 @@ def test_epoch_observations_use_aware_timestamps_for_windows(monkeypatch):
     monkeypatch.setattr(provider_monitor, 'datetime', WindowsDatetime)
     data = status(quota=Quota('Plus', RateWindow(20, 300, 1300), None, False), checked_at=1)
     assert 'Updated' in data['freshness'] and 'resets' in data['windows'][0][2]
+
+
+def test_antigravity_dual_quota_providers_exhausted_only_when_both_exhausted():
+    partial = Quota(
+        'Antigravity',
+        RateWindow(2.0, 300, 1600, 'Gemini 5-hour', group='Gemini'),
+        RateWindow(27.0, 10080, 9000, 'Gemini Weekly', group='Gemini'),
+        False,
+        additional=(
+            RateWindow(0.0, 300, 0, 'Claude/GPT 5-hour', group='Claude/GPT', disabled=True),
+            RateWindow(100.0, 10080, 8000, 'Claude/GPT Weekly', group='Claude/GPT'),
+        ),
+    )
+    partial_status = status('antigravity', quota=partial, checked_at=999)
+    assert partial_status['availability'] == 'Quota available (Claude/GPT exhausted)'
+    assert partial_status['availability'] != 'Quota exhausted'
+    assert partial_status['state'] == 'warning'
+    assert [w[0] for w in partial_status['windows']] == [
+        'Gemini 5-hour',
+        'Gemini Weekly',
+        'Claude/GPT 5-hour',
+        'Claude/GPT Weekly',
+    ]
+    assert partial_status['windows'][2] == ('Claude/GPT 5-hour', None, 'weekly limit reached')
+
+    both = Quota(
+        'Antigravity',
+        RateWindow(100.0, 300, 1600, 'Gemini 5-hour', group='Gemini'),
+        RateWindow(27.0, 10080, 9000, 'Gemini Weekly', group='Gemini'),
+        True,
+        additional=(
+            RateWindow(0.0, 300, 0, 'Claude/GPT 5-hour', group='Claude/GPT', disabled=True),
+            RateWindow(100.0, 10080, 8000, 'Claude/GPT Weekly', group='Claude/GPT'),
+        ),
+    )
+    both_status = status('antigravity', quota=both, checked_at=999)
+    assert both_status['availability'] == 'Quota exhausted'
+    assert both_status['state'] == 'warning'

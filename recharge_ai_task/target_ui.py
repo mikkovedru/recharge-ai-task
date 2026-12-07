@@ -1193,9 +1193,15 @@ class TargetPicker(Gtk.Window):
         return True
 
     def _render_quota_summary(self):
+        from .quota import disabled_window_reason
         colors = status_colors(self.quota_label)
-        def window_text(window):
+        def window_text(quota, window):
             label = window.label or ("5-hour" if window.window_duration_mins == 300 else "Weekly" if window.window_duration_mins == 10080 else f"{window.window_duration_mins}-minute")
+            if getattr(window, "disabled", False):
+                reason = disabled_window_reason(quota, window)
+                text = GLib.markup_escape_text(f"{label}: disabled")
+                suffix = GLib.markup_escape_text(f" · {reason}") if reason else ""
+                return f'<span foreground="{colors["warning"]}">{text}</span>' + suffix
             if not window.resets_at:
                 return GLib.markup_escape_text(f"{label}: {window.remaining_percent:g}% left · window not started")
             remaining = max(0, int(window.resets_at - time.time()))
@@ -1224,7 +1230,7 @@ class TargetPicker(Gtk.Window):
             stale = (f' · <span foreground="{colors["error"]}">last known quota · refresh failed</span>'
                      if self.quota_errors.get(provider) else "")
             lines.append(title + stale + " · " +
-                         " · ".join(window_text(w) for w in quota_windows(quota)))
+                         " · ".join(window_text(quota, w) for w in quota_windows(quota)))
             if quota.has_credits or quota.unlimited_credits:
                 lines[-1] += " · Additional credits are available" + (" · backend still reports a limit" if quota.rate_limit_reached or quota.spend_control_reached else " · usable without waiting for the included window reset")
         lines.append(f"Quota checked per provider · automatic refresh every {self.quota_interval}s" + (" · Latest refresh failed · see provider tabs" if self.quota_error else ""))

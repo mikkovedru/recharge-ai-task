@@ -182,16 +182,34 @@ def test_parse_antigravity_usage_handles_disabled_bucket_without_reset_time():
     assert [w.label for w in quota.quota_windows(parsed)] == [
         "Gemini 5-hour",
         "Gemini Weekly",
+        "Claude/GPT 5-hour",
         "Claude/GPT Weekly",
     ]
     assert parsed.primary.used_percent == 43.0
     assert parsed.secondary.used_percent == 11.3
-    assert parsed.additional[0].used_percent == 100.0
-    assert parsed.additional[0].resets_at > 0
+    assert parsed.additional[0].label == "Claude/GPT 5-hour"
+    assert parsed.additional[0].disabled is True
+    assert parsed.additional[1].label == "Claude/GPT Weekly"
+    assert parsed.additional[1].used_percent == 100.0
+    assert parsed.additional[1].resets_at > 0
+    # Only Claude/GPT is exhausted while Gemini still has capacity: provider is NOT blocked.
+    assert not parsed.rate_limit_reached
+    assert not quota.quota_blocked(parsed)
+    assert quota.quota_partially_exhausted(parsed) == ["Claude/GPT"]
+    # Snapshot round-trip preserves independent group and disabled metadata.
+    restored = quota.quota_from_snapshot(quota.quota_to_snapshot(parsed))
+    assert restored == parsed
+    assert not quota.quota_blocked(restored)
+    assert quota.quota_partially_exhausted(restored) == ["Claude/GPT"]
+    # CLI formatting shows Claude/GPT 5-hour disabled and does not report the whole provider blocked.
+    formatted = quota.format_quota(parsed)
+    assert "Claude/GPT 5-hour: disabled (weekly limit reached)" in formatted
+    assert "Blocked:" not in formatted
+    assert "Partially exhausted (Claude/GPT)" in formatted
     # Unrelated Claude/GPT weekly exhaustion must not delay a Gemini or unnamed banner.
     assert antigravity.matching_reset_at(parsed, "Usage limit reached for gemini-pro. Resets in 30m.") is None
     assert antigravity.matching_reset_at(parsed, "Usage limit reached. Resets in 30m.") is None
-    assert antigravity.matching_reset_at(parsed, "Usage limit reached for claude-opus. Resets in 30m.") == parsed.additional[0].resets_at
+    assert antigravity.matching_reset_at(parsed, "Usage limit reached for claude-opus. Resets in 30m.") == parsed.additional[1].resets_at
 
     # All buckets disabled must still fail visibly rather than assume availability.
     all_disabled = {
@@ -213,11 +231,24 @@ def test_parse_antigravity_usage_never_falsely_rounds_tiny_remainder_to_exhauste
     assert not parsed.rate_limit_reached
     assert not quota.quota_blocked(parsed)
 
+    # Exhausting only Gemini while Claude/GPT still has capacity is partial exhaustion, not blocked.
     payload["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] = 0.0
-    exhausted = antigravity.parse_antigravity_usage(payload)
-    assert exhausted.primary.used_percent == 100.0
-    assert exhausted.rate_limit_reached
-    assert quota.quota_blocked(exhausted)
+    only_gemini = antigravity.parse_antigravity_usage(payload)
+    assert only_gemini.primary.used_percent == 100.0
+    assert not only_gemini.rate_limit_reached
+    assert not quota.quota_blocked(only_gemini)
+    assert quota.quota_partially_exhausted(only_gemini) == ["Gemini"]
+
+    # Exhausting BOTH Gemini and Claude/GPT marks Antigravity fully exhausted/blocked.
+    payload["command"]["data"]["groups"][1]["buckets"][0]["remaining_fraction"] = 0.0
+    payload["command"]["data"]["groups"][1]["buckets"][0]["reset_time"] = "2026-12-12T20:08:48Z"
+    both_exhausted = antigravity.parse_antigravity_usage(payload)
+    assert both_exhausted.rate_limit_reached
+    assert quota.quota_blocked(both_exhausted)
+    assert quota.quota_partially_exhausted(both_exhausted) == []
+    # Next recovery reset is the earliest group to recover (Gemini 5-hour), not the slower 7-day reset.
+    assert quota.next_recovery_reset_at(both_exhausted) == both_exhausted.primary.resets_at
+    assert "Blocked:" in quota.format_quota(both_exhausted)
 
 
 @pytest.mark.parametrize("bad", [

@@ -146,10 +146,12 @@ def parse_antigravity_usage(value: object) -> Quota:
         raise RuntimeError("Antigravity usage returned no quota groups; no recovery assumed.")
 
     windows: list[RateWindow] = []
+    active_by_group: dict[str, list[RateWindow]] = {}
     for group in groups:
         if not isinstance(group, dict):
             raise RuntimeError("Antigravity usage contains a malformed quota group; no recovery assumed.")
         group_name = str(group.get("name") or "").strip()
+        short_group = _short_group_name(group_name)
         buckets = group.get("buckets")
         if not isinstance(buckets, list):
             raise RuntimeError("Antigravity usage group is missing buckets; no recovery assumed.")
@@ -157,30 +159,45 @@ def parse_antigravity_usage(value: object) -> Quota:
         for bucket in buckets:
             if not isinstance(bucket, dict):
                 raise RuntimeError("Antigravity usage contains a malformed bucket; no recovery assumed.")
-            if bucket.get("disabled") is True:
-                # Antigravity marks a shorter bucket (for example 5h) disabled with no
-                # reset_time when its enclosing weekly limit is hit or the tier omits it.
-                continue
             raw_window = bucket.get("window")
             if not isinstance(raw_window, str) or not raw_window.strip():
                 raise RuntimeError("Antigravity usage bucket is missing its window; no recovery assumed.")
             duration_mins = _window_minutes(raw_window)
+            label = _bucket_label(group_name, duration_mins, str(bucket.get("name") or ""))
+            if bucket.get("disabled") is True:
+                # Antigravity marks a shorter bucket (for example 5h) disabled with no
+                # reset_time when its enclosing weekly limit is hit or the tier omits it.
+                # Retain the bucket as disabled so the dashboard still shows it honestly.
+                raw_fraction = bucket.get("remaining_fraction")
+                try:
+                    used = _used_percent_from_fraction(raw_fraction) if raw_fraction is not None else 100.0
+                except RuntimeError:
+                    used = 100.0
+                raw_reset = bucket.get("reset_time")
+                try:
+                    resets_at = _parse_reset_time(raw_reset, 0.0) if raw_reset else 0
+                except RuntimeError:
+                    resets_at = 0
+                group_windows.append(RateWindow(used, duration_mins, resets_at, label, group=short_group, disabled=True))
+                continue
             used = _used_percent_from_fraction(bucket.get("remaining_fraction"))
             resets_at = _parse_reset_time(bucket.get("reset_time"), used)
-            label = _bucket_label(group_name, duration_mins, str(bucket.get("name") or ""))
-            group_windows.append(RateWindow(used, duration_mins, resets_at, label))
+            window = RateWindow(used, duration_mins, resets_at, label, group=short_group)
+            group_windows.append(window)
+            active_by_group.setdefault(short_group, []).append(window)
         # Present shorter windows (5h) before longer windows (weekly) within each group.
         group_windows.sort(key=lambda item: item.window_duration_mins)
         windows.extend(group_windows)
 
-    if not windows:
+    if not active_by_group:
         raise RuntimeError("Antigravity usage returned no active quota windows; no recovery assumed.")
 
+    all_groups_exhausted = all(any(w.used_percent >= 100 for w in gw) for gw in active_by_group.values())
     return Quota(
         plan_type="Antigravity",
         primary=windows[0],
         secondary=windows[1] if len(windows) > 1 else None,
-        rate_limit_reached=any(w.used_percent >= 100 for w in windows),
+        rate_limit_reached=all_groups_exhausted,
         additional=tuple(windows[2:]),
     )
 
@@ -192,22 +209,22 @@ def matching_reset_at(quota: Quota, banner_text: str = "") -> int | None:
     exhausted weekly limit in one group must not push a wrapped terminal's
     explicit reset time for another group days into the future.
     """
-    from .quota import exhausted_windows
+    from .quota import active_quota_windows, exhausted_windows
 
     exhausted = exhausted_windows(quota)
     if not exhausted:
         return None
     lowered = banner_text.lower()
     if "claude" in lowered or "gpt" in lowered or "opus" in lowered or "sonnet" in lowered:
-        matched = [w for w in exhausted if "claude" in w.label.lower() or "gpt" in w.label.lower()]
+        matched = [w for w in exhausted if "claude" in (w.group or w.label).lower() or "gpt" in (w.group or w.label).lower()]
         return max((w.resets_at for w in matched if w.resets_at), default=None)
     if "gemini" in lowered:
-        matched = [w for w in exhausted if "gemini" in w.label.lower()]
+        matched = [w for w in exhausted if "gemini" in (w.group or w.label).lower()]
         return max((w.resets_at for w in matched if w.resets_at), default=None)
     # Without a model-group hint, do not apply a different group's exhaustion
     # when multiple groups exist and at least one group still has capacity.
-    groups = {w.label.split()[0].lower() for w in (quota.primary, quota.secondary, *quota.additional) if w is not None and w.label}
-    exhausted_groups = {w.label.split()[0].lower() for w in exhausted if w.label}
+    groups = {(w.group or w.label.split()[0]).lower() for w in active_quota_windows(quota) if (w.group or w.label)}
+    exhausted_groups = {(w.group or w.label.split()[0]).lower() for w in exhausted if (w.group or w.label)}
     if len(groups) > 1 and exhausted_groups != groups:
         return None
     return max((w.resets_at for w in exhausted if w.resets_at), default=None)

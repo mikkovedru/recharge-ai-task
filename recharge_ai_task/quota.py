@@ -24,6 +24,8 @@ class RateWindow:
     window_duration_mins: int
     resets_at: int  # unix seconds
     label: str = ""
+    group: str = ""
+    disabled: bool = False
 
     @property
     def remaining_percent(self) -> float:
@@ -46,6 +48,8 @@ class Quota:
     additional: tuple[RateWindow, ...] = ()
 
     def exhausted_window(self) -> RateWindow | None:
+        if not quota_blocked(self):
+            return None
         windows = exhausted_windows(self)
         return windows[0] if windows else None
 
@@ -57,6 +61,10 @@ def quota_to_snapshot(quota):
                   "resets_at": value.resets_at}
         if value.label:
             result["label"] = value.label
+        if getattr(value, "group", ""):
+            result["group"] = value.group
+        if getattr(value, "disabled", False):
+            result["disabled"] = True
         return result
     result = {"plan_type": getattr(quota, "plan_type", "unknown"), "primary": window(quota.primary),
               "secondary": window(quota.secondary) if quota.secondary else None}
@@ -70,7 +78,14 @@ def quota_to_snapshot(quota):
 def quota_from_snapshot(value):
     """Restore the worker's last successful quota observation for the dashboard."""
     def window(item):
-        return RateWindow(float(item["used_percent"]), int(item["window_duration_mins"]), int(item["resets_at"]), item.get("label", ""))
+        return RateWindow(
+            float(item["used_percent"]),
+            int(item["window_duration_mins"]),
+            int(item["resets_at"]),
+            item.get("label", ""),
+            item.get("group", ""),
+            bool(item.get("disabled", False)),
+        )
     return Quota(str(value["plan_type"]), window(value["primary"]),
                  window(value["secondary"]) if value.get("secondary") else None,
                  bool(value.get("rate_limit_reached")), bool(value.get("has_credits")),
@@ -82,18 +97,93 @@ def quota_windows(quota):
     return [w for w in (quota.primary, quota.secondary, *getattr(quota, "additional", ())) if w is not None]
 
 
+def active_quota_windows(quota):
+    return [w for w in quota_windows(quota) if not getattr(w, "disabled", False)]
+
+
+def _credits_unblock(quota):
+    credits = getattr(quota, "has_credits", False) or getattr(quota, "unlimited_credits", False)
+    return bool(credits and not getattr(quota, "rate_limit_reached", False)
+                and not getattr(quota, "spend_control_reached", False))
+
+
+def quota_groups(quota):
+    """Group active windows by independent quota provider/pool."""
+    active = active_quota_windows(quota)
+    if not any(getattr(w, "group", "") for w in active):
+        return {"": active} if active else {}
+    groups = {}
+    for window in active:
+        key = getattr(window, "group", "") or (window.label.split()[0] if window.label else "")
+        groups.setdefault(key, []).append(window)
+    return groups
+
+
 def exhausted_windows(quota):
     # Positive extra-credit information can make a full included allowance
     # usable. Explicit backend or spend-control blocks always take precedence.
-    credits = getattr(quota, "has_credits", False) or getattr(quota, "unlimited_credits", False)
-    if credits and not getattr(quota, "rate_limit_reached", False) and not getattr(quota, "spend_control_reached", False):
+    if _credits_unblock(quota):
         return []
-    return [w for w in quota_windows(quota) if w.used_percent >= 100]
+    return [w for w in active_quota_windows(quota) if w.used_percent >= 100]
+
+
+def exhausted_groups(quota):
+    if _credits_unblock(quota):
+        return []
+    return [name for name, windows in quota_groups(quota).items()
+            if windows and any(w.used_percent >= 100 for w in windows)]
 
 
 def quota_blocked(quota):
-    return bool(exhausted_windows(quota) or getattr(quota, "rate_limit_reached", False)
-                or getattr(quota, "spend_control_reached", False))
+    if getattr(quota, "rate_limit_reached", False) or getattr(quota, "spend_control_reached", False):
+        return True
+    if _credits_unblock(quota):
+        return False
+    groups = quota_groups(quota)
+    if not groups:
+        return False
+    return all(any(w.used_percent >= 100 for w in windows) for windows in groups.values())
+
+
+def quota_partially_exhausted(quota):
+    """Return exhausted group names when another independent group still has capacity."""
+    if quota_blocked(quota):
+        return []
+    groups = quota_groups(quota)
+    if len(groups) <= 1:
+        return []
+    return [name for name in exhausted_groups(quota) if name]
+
+
+def next_recovery_reset_at(quota):
+    """Return the earliest reset timestamp that restores at least one quota provider."""
+    if _credits_unblock(quota):
+        return None
+    groups = quota_groups(quota)
+    if len(groups) > 1:
+        group_resets = []
+        for windows in groups.values():
+            exhausted = [w for w in windows if w.used_percent >= 100]
+            if not exhausted:
+                return None
+            resets = [w.resets_at for w in exhausted if w.resets_at]
+            if resets:
+                group_resets.append(max(resets))
+        return min(group_resets, default=None)
+    exhausted = exhausted_windows(quota)
+    return max((w.resets_at for w in exhausted if w.resets_at), default=None)
+
+
+def disabled_window_reason(quota, window):
+    """Explain why a disabled bucket (such as 5-hour under an exhausted weekly cap) is inactive."""
+    group = getattr(window, "group", "")
+    peers = [w for w in active_quota_windows(quota) if getattr(w, "group", "") == group]
+    exhausted_peers = [w for w in peers if w.used_percent >= 100]
+    if any(w.window_duration_mins >= 10080 for w in exhausted_peers):
+        return "weekly limit reached"
+    if exhausted_peers:
+        return "limit reached"
+    return ""
 
 
 def parse_quota(limits):
@@ -262,32 +352,32 @@ def format_quota(quota: Quota) -> str:
         mins = rem // 60
         return f"{hours}h{mins}m"
 
+    def format_window(window: RateWindow) -> str:
+        label = window.label or _window_label(window.window_duration_mins)
+        if getattr(window, "disabled", False):
+            reason = disabled_window_reason(quota, window)
+            return f"{label}: disabled ({reason})" if reason else f"{label}: disabled"
+        return t(
+            "quota.remaining",
+            label=label,
+            percent=window.remaining_percent,
+            remaining=remaining(window.resets_at),
+        )
+
     lines = [
         ("Antigravity Quota" if quota.plan_type == "Antigravity" else
          f"{quota.plan_type.split()[0]} Quota ({quota.plan_type})"
          if quota.plan_type.startswith(("Claude ", "Muse ", "Antigravity ")) else t("quota.plan", plan=quota.plan_type)),
         "─" * 40,
-        t(
-            "quota.remaining",
-            label=quota.primary.label or _window_label(quota.primary.window_duration_mins),
-            percent=quota.primary.remaining_percent,
-            remaining=remaining(quota.primary.resets_at),
-        ),
+        *[format_window(window) for window in quota_windows(quota)],
     ]
-    for window in quota_windows(quota)[1:]:
-        lines.append(
-            t(
-                "quota.remaining",
-                label=window.label or _window_label(window.window_duration_mins),
-                percent=window.remaining_percent,
-                remaining=remaining(window.resets_at),
-            )
-        )
-    exhausted = quota.exhausted_window()
-    if exhausted:
-        reset_dt = time.strftime(
-            "%Y-%m-%d %H:%M:%S",
-            time.localtime(max(w.resets_at for w in exhausted_windows(quota))),
-        )
-        lines.append(t("quota.blocked", time=reset_dt))
+    if quota_blocked(quota):
+        reset_at = next_recovery_reset_at(quota)
+        if reset_at:
+            reset_dt = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(reset_at))
+            lines.append(t("quota.blocked", time=reset_dt))
+    else:
+        partial = quota_partially_exhausted(quota)
+        if partial:
+            lines.append(f"Partially exhausted ({', '.join(partial)}); another quota provider still has capacity.")
     return "\n".join(lines)

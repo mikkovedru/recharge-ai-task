@@ -187,10 +187,14 @@ class ProviderMonitor(Gtk.Notebook):
             identity += ' · Plan: '+escape(status['plan'])
             if installation:
                 identity += ' · '+installation
-            availability_level = ('error' if status['error'] else 'warning' if status['availability'] == 'Quota unavailable'
-                                  else 'error' if status['availability'] == 'Quota exhausted' else 'success')
+            availability_level = ('error' if status['error'] else
+                                  'warning' if status['availability'] == 'Quota unavailable' or status['availability'].startswith('Quota available (') else
+                                  'error' if status['availability'] == 'Quota exhausted' else 'success')
             quota = [tone(status['availability'], availability_level)+' · '+escape(status['freshness'])]
             for name, used, timing in status['windows']:
+                if used is None:
+                    quota.append(tone(f'{name}: disabled', 'warning') + (' · ' + escape(timing) if timing else ''))
+                    continue
                 left = max(0, min(100, 100-used))
                 quota.append(tone(f'{name}: {left:g}% left', 'error' if left <= 0 else 'warning' if left <= 15 else 'normal')+' · '+escape(timing))
             if status.get('credits'):

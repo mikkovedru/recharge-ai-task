@@ -26,6 +26,35 @@ try:
     assert 'Shared dashboard quota' not in ag_page.get_text()
     click(w.provider_filter.buttons['antigravity'],w)
     assert len(w.filtered)==0 and len(w.selected)==2
+    # Dual-provider Antigravity quota: partial exhaustion (only Claude/GPT) is NOT red Quota exhausted,
+    # and Claude/GPT 5-hour disabled bucket remains visible; red Quota exhausted appears only when both are exhausted.
+    from recharge_ai_task.quota import Quota, RateWindow
+    now=int(time.time())
+    w.quotas['antigravity']=Quota('Antigravity',
+        RateWindow(10.0,300,now+3600,'Gemini 5-hour',group='Gemini'),
+        RateWindow(25.0,10080,now+86400,'Gemini Weekly',group='Gemini'),
+        False,
+        additional=(
+            RateWindow(0.0,300,0,'Claude/GPT 5-hour',group='Claude/GPT',disabled=True),
+            RateWindow(100.0,10080,now+86400,'Claude/GPT Weekly',group='Claude/GPT'),
+        ))
+    w.quota_checked['antigravity']=now
+    w._render_provider_views();pump(w)
+    ag_text=ag_page.get_text()
+    assert 'Quota available (Claude/GPT exhausted)' in ag_text
+    assert 'Quota exhausted' not in ag_text
+    assert 'Claude/GPT 5-hour: disabled' in ag_text
+    assert 'Claude/GPT Weekly: 0% left' in ag_text
+    w.quotas['antigravity']=Quota('Antigravity',
+        RateWindow(100.0,300,now+3600,'Gemini 5-hour',group='Gemini'),
+        RateWindow(25.0,10080,now+86400,'Gemini Weekly',group='Gemini'),
+        True,
+        additional=(
+            RateWindow(0.0,300,0,'Claude/GPT 5-hour',group='Claude/GPT',disabled=True),
+            RateWindow(100.0,10080,now+86400,'Claude/GPT Weekly',group='Claude/GPT'),
+        ))
+    w._render_provider_views();pump(w)
+    assert 'Quota exhausted' in ag_page.get_text()
     dialog=settings_ui.SettingsDialog(w)
     dialog.show_all();pump(w)
     for provider in ('gemini','antigravity'):

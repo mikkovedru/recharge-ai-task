@@ -2,7 +2,13 @@
 from datetime import datetime, timezone
 from .config import PROVIDERS, PROVIDER_SHORT_NAMES, TERMINAL_PROVIDERS
 from .delivery_policy import Usage, effective_limit
-from .quota import quota_blocked, quota_windows
+from .quota import (
+    active_quota_windows,
+    disabled_window_reason,
+    quota_blocked,
+    quota_partially_exhausted,
+    quota_windows,
+)
 from .status_display import watch_check_summary, send_schedule_summary
 
 NAMES = PROVIDER_SHORT_NAMES
@@ -73,7 +79,7 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
     state = 'enabled' if enabled else 'off'
     if error:state = 'error' if enabled else 'warning'
     elif notices or usage_error or counts['uncertain']:state = 'warning'
-    elif quota and (quota_blocked(quota) or any(w.used_percent >= 85 for w in quota_windows(quota))):state = 'warning'
+    elif quota and (quota_blocked(quota) or any(w.used_percent >= 85 for w in active_quota_windows(quota))):state = 'warning'
     elif checked_at and now-checked_at>max(45,config.poll_seconds*2):state='warning'
     scoped = scoped_runtime(runtime, provider)
     check, check_detail = watch_check_summary(scoped, now)
@@ -90,19 +96,27 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
     if quota:
         for window in quota_windows(quota):
             name = window.label or ('5-hour' if window.window_duration_mins==300 else 'Weekly' if window.window_duration_mins==10080 else f'{window.window_duration_mins}-minute')
+            if getattr(window, 'disabled', False):
+                windows.append((name, None, disabled_window_reason(quota, window)))
+                continue
             if window.resets_at:
                 seconds=max(0,int(window.resets_at-now));days,remainder=divmod(seconds,86400);hours,remainder=divmod(remainder,3600);minutes,seconds=divmod(remainder,60)
                 reset=datetime.fromtimestamp(window.resets_at, timezone.utc).astimezone().strftime('%a %d %b %H:%M:%S')
                 timing=f'resets {reset} ({str(days)+"d " if days else ""}{hours:02}:{minutes:02}:{seconds:02})'
             else:timing='window not started'
             windows.append((name, window.used_percent, timing))
+    partial = quota_partially_exhausted(quota) if quota else []
+    availability = ('Quota unavailable' if error or quota is None else
+                    'Quota exhausted' if quota_blocked(quota) else
+                    f"Quota available ({', '.join(partial)} exhausted)" if partial else
+                    'Quota available')
     noun = "target" if counts["targets"] == 1 else "targets"
     details = f"{counts['targets']} selected {noun} · {counts['messages']} message / {counts['goals']} Goal actions with allowance remaining"
     stats = f"Used: {counts['used_messages']} messages · {counts['used_goals']} Goal activations · {counts['uncertain']} unconfirmed"
     if usage_error:stats='Usage statistics unavailable: '+usage_error
     return dict(provider=provider, state=state, counts=counts, enabled=enabled,
         plan=quota.plan_type if quota else 'Unavailable', windows=windows,
-        availability='Quota unavailable' if error or quota is None else 'Quota exhausted' if quota_blocked(quota) else 'Quota available',
+        availability=availability,
         error=error, notices=notices, freshness=freshness, check=check, check_detail=check_detail,
         recovery=recovery, countdown=countdown, actions=actions, selection=details, stats=stats,
         monitored=bool(scoped and scoped.get('desktop_watch')), installed=installed,

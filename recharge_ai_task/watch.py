@@ -15,7 +15,15 @@ from .activity import target_label
 from .target_delivery import DeliveryResult, deliver_targets, recover_target, send_signals
 from .goal_control import quota_stopped_targets
 from .i18n import t
-from .quota import discover_codex, fetch_quota, exhausted_windows, quota_blocked, quota_to_snapshot, quota_windows
+from .quota import (
+    active_quota_windows,
+    discover_codex,
+    exhausted_windows,
+    fetch_quota,
+    next_recovery_reset_at,
+    quota_blocked,
+    quota_to_snapshot,
+)
 from .pty_backend import StopEvent
 
 _log = logging.getLogger("recharge-ai-task.watch")
@@ -181,8 +189,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
 
         exhausted = exhausted_windows(quota)
         available = not quota_blocked(quota)
-        windows = quota_windows(quota)
-        used = max(w.used_percent for w in windows)
+        windows = active_quota_windows(quota)
+        used = max((w.used_percent for w in windows), default=0.0)
         if state.awaiting_initial_block:
             if available:
                 # Automatic startup must not resume a saved cycle or a stopped
@@ -230,7 +238,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             keys = {(w.window_duration_mins, w.resets_at) for w in exhausted}
             if not keys:
                 keys = {(-1, quota.primary.resets_at)}
-            state.expected_reset_at = max((w.resets_at for w in exhausted), default=None)
+            state.expected_reset_at = next_recovery_reset_at(quota)
             if keys == state.repeated_block:
                 state.repeated_block_count += 1
             else:
