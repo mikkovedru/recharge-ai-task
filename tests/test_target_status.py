@@ -257,6 +257,8 @@ def test_closed_desktop_does_not_report_unloaded_chat(monkeypatch, tmp_path, sta
     monkeypatch.setattr(targets, "_saved_threads", lambda _: [{"id": "one", "status": {"type": "notLoaded"}}])
     listener = None
     if stale_socket:
+        if not hasattr(socket, "AF_UNIX"):
+            pytest.skip("Unix domain sockets unavailable on this platform")
         (tmp_path / "ipc").mkdir()
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(str(tmp_path / "ipc/ipc.sock"))
@@ -279,6 +281,7 @@ def test_live_unloaded_chat_is_distinct_from_unreachable_desktop(monkeypatch, tm
     from recharge_ai_task import codex_ipc
     from recharge_ai_task.recipient_readiness import recipient_readiness
     from recharge_ai_task.config import AppConfig
+    monkeypatch.setattr(targets.sys, "platform", "linux")
     (tmp_path / "ipc").mkdir()
     (tmp_path / "ipc/ipc.sock").touch()
     monkeypatch.setattr(targets, "discover_homes", lambda: {tmp_path})

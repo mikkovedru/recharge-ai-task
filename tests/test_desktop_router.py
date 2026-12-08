@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 import subprocess
 
@@ -23,7 +24,7 @@ def target(tmp_path):
 def test_ready_does_not_launch(target, monkeypatch):
     monkeypatch.setattr(router, "_probe", lambda *args: True)
     monkeypatch.setattr(router.subprocess, "run", lambda *a, **k: pytest.fail("launched"))
-    assert router.ensure_router(target) == target.instance + "/ipc/ipc.sock"
+    assert router.ensure_router(target) == str(Path(target.instance) / "ipc" / "ipc.sock")
 
 
 def test_launches_correct_profile_and_waits_for_readiness(target, monkeypatch):
@@ -32,7 +33,7 @@ def test_launches_correct_profile_and_waits_for_readiness(target, monkeypatch):
     calls = []
     monkeypatch.setattr(router.subprocess, "run", lambda *a, **k: calls.append((a, k)) or SimpleNamespace(returncode=0))
     monkeypatch.setattr(router.time, "sleep", lambda _: None)
-    assert router.ensure_router(target) == target.instance + "/ipc/ipc.sock"
+    assert router.ensure_router(target) == str(Path(target.instance) / "ipc" / "ipc.sock")
     assert calls[0][0][0] == ["xdg-open", "codex://threads/chat%2Fid"]
     assert calls[0][1]["env"]["CODEX_HOME"] == target.instance
 

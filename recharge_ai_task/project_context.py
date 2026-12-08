@@ -1,7 +1,7 @@
 """Display workspace context without inventing native chat membership."""
 from contextlib import closing
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sqlite3
 from urllib.parse import quote
 
@@ -13,7 +13,7 @@ def project_label(target):
         return target.workspace_name.strip()
     cwd = target.cwd.strip() if isinstance(target.cwd, str) else ""
     if cwd:
-        path = PureWindowsPath(cwd) if "\\" in cwd or PureWindowsPath(cwd).drive else Path(cwd)
+        path = PureWindowsPath(cwd) if "\\" in cwd or PureWindowsPath(cwd).drive else PurePosixPath(cwd)
         return path.name or str(path)
     return "Project unavailable"
 

@@ -1,3 +1,7 @@
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 
 @pytest.fixture(autouse=True)
@@ -10,3 +14,27 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def windows_python_shebang_runner(monkeypatch):
+    """Allow test fixture CLI scripts with Python shebangs to execute on Windows."""
+    if sys.platform != "win32":
+        return
+    orig_popen = subprocess.Popen
+
+    class _ShebangPopen(orig_popen):
+        def __init__(self, args, *pargs, **kwargs):
+            if not kwargs.get("shell") and isinstance(args, (list, tuple)) and args:
+                first = Path(args[0])
+                try:
+                    if first.is_file():
+                        with first.open("rb") as fh:
+                            head = fh.readline(256)
+                        if head.startswith(b"#!") and b"python" in head.lower():
+                            args = [sys.executable, str(first), *args[1:]]
+                except OSError:
+                    pass
+            super().__init__(args, *pargs, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", _ShebangPopen)

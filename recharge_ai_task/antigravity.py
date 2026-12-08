@@ -128,6 +128,8 @@ def file_uri_to_path(uri: object) -> str:
     path = unquote(parsed.path)
     if re.match(r"^/[A-Za-z]:/", path):
         path = path[1:]
+        if os.name == "nt":
+            path = os.path.normpath(path)
     return path
 
 

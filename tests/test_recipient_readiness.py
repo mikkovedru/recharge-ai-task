@@ -168,8 +168,8 @@ def test_desktop_transport_failure_blocks_goal_and_message_independently(manual)
 
 
 
-def test_missing_desktop_previews_optional_startup_without_claiming_ready():
-    target = replace(T, desktop_available=False)
+def test_missing_desktop_previews_optional_startup_without_claiming_ready(tmp_path):
+    target = replace(T, instance=str(tmp_path), desktop_available=False)
     actions = preview(target)
     assert all(a.state == 'uncertain' and a.issue == 'desktop_start' for a in actions.values())
     assert all('automatic launch' in a.reason for a in actions.values())

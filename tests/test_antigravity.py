@@ -1,8 +1,10 @@
 """Tests for Google Antigravity desktop and agy CLI quota, session, window, and watch support."""
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -81,6 +83,41 @@ SAMPLE_USAGE = {
 }
 
 
+@contextmanager
+def _sqlite(path: Path):
+    with closing(sqlite3.connect(path)) as db:
+        with db:
+            yield db
+
+
+@contextmanager
+def _hold_presence_lock(monkeypatch, home: Path, conversation_id: str):
+    lock_path = Path(home) / "presence" / f"{conversation_id}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.touch()
+    if sys.platform == "win32":
+        orig = antigravity.is_presence_locked
+        target_home = Path(home).resolve()
+        monkeypatch.setattr(
+            antigravity,
+            "is_presence_locked",
+            lambda h, cid: (Path(h).resolve() == target_home and cid == conversation_id) or orig(h, cid),
+        )
+        try:
+            yield
+        finally:
+            monkeypatch.setattr(antigravity, "is_presence_locked", orig)
+        return
+    import fcntl
+    lock_fd = os.open(lock_path, os.O_RDWR)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        yield
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
 def _make_agy_home(tmp_path: Path, *, cid: str | None = None, cwd: Path | None = None,
                    title: str = "Refactor auth", preview: str = "First prompt",
                    status: str = "CASCADE_RUN_STATUS_IDLE", parent_id: str = "",
@@ -93,7 +130,7 @@ def _make_agy_home(tmp_path: Path, *, cid: str | None = None, cwd: Path | None =
     db_file = home / "conversations" / f"{cid}.db"
     db_file.write_bytes(b"sqlite-fixture")
     summary_db = home / "conversation_summaries.db"
-    with sqlite3.connect(summary_db) as db:
+    with _sqlite(summary_db) as db:
         db.execute(
             """CREATE TABLE IF NOT EXISTS conversation_summaries (
                 conversation_id TEXT PRIMARY KEY,
@@ -444,13 +481,12 @@ def _pb_bytes(field_no: int, data: bytes) -> bytes:
 def _make_steps_db(path: Path, steps: list[tuple[int, int, bytes]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
-    with sqlite3.connect(path) as db:
+    with _sqlite(path) as db:
         db.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)")
         db.executemany("INSERT INTO steps VALUES (?,?,?)", steps)
 
 
 def test_antigravity_desktop_and_cli_discovery_titles_projects_and_last_active(tmp_path, monkeypatch):
-    import fcntl, os
     from recharge_ai_task import projects
 
     cli_home = tmp_path / "antigravity-cli"
@@ -496,7 +532,7 @@ def test_antigravity_desktop_and_cli_discovery_titles_projects_and_last_active(t
     os.utime(cli_home / "conversations" / f"{cid_noworkspace}.db", (newer_ts, newer_ts))
     (cli_home / "annotations" / f"{cid_noworkspace}.pbtxt").write_text('title:"Test T\\303\\265\\303\\244 Chat"', encoding="utf-8")
 
-    with sqlite3.connect(cli_home / "conversation_summaries.db") as db:
+    with _sqlite(cli_home / "conversation_summaries.db") as db:
         db.execute("""CREATE TABLE conversation_summaries (
             conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
             last_user_input_time TEXT, workspace_uris TEXT, status TEXT, project_id TEXT,
@@ -521,7 +557,7 @@ def test_antigravity_desktop_and_cli_discovery_titles_projects_and_last_active(t
     _make_steps_db(app_home / "conversations" / f"{cid_arch}.db", [])
     (app_home / "annotations" / f"{cid_desk}.pbtxt").write_text('title:"Antigravity Full Desktop Title"', encoding="utf-8")
     (app_home / "annotations" / f"{cid_arch}.pbtxt").write_text('title:"Archived"\narchived: true\n', encoding="utf-8")
-    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+    with _sqlite(app_home / "conversation_summaries.db") as db:
         db.execute("""CREATE TABLE conversation_summaries (
             conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
             last_user_input_time TEXT, workspace_uris TEXT, status TEXT, project_id TEXT,
@@ -541,17 +577,10 @@ def test_antigravity_desktop_and_cli_discovery_titles_projects_and_last_active(t
             "default-cli-project", "CORTEX_TRAJECTORY_SOURCE_CLI", "", 0,
         ))
 
-    lock_path = app_home / "presence" / f"{cid_desk}.lock"
-    lock_path.touch()
-    lock_fd = os.open(lock_path, os.O_RDWR)
-    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    try:
+    with _hold_presence_lock(monkeypatch, app_home, cid_desk):
         window = Target("window", "999", "Antigravity Full Desk...", instance=":1:42", pid=42, provider="antigravity")
         monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [window] if provider == "antigravity" else [])
         inventory = targets.discover_targets("antigravity")
-    finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
 
     by_id = {t.id: t for t in inventory.targets}
     assert set(by_id) == {"999", cid_cli, cid_noworkspace, cid_desk}
@@ -697,7 +726,7 @@ def test_antigravity_goal_recovery_and_unstarted_desktop_acp_delivery(tmp_path, 
         (0, 14, _pb_bytes(1, _pb_bytes(2, b"/goal Unstarted desktop goal"))),
         (1, 17, b"RESOURCE_EXHAUSTED (code 429): quota reached"),
     ])
-    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+    with _sqlite(app_home / "conversation_summaries.db") as db:
         db.execute("""CREATE TABLE conversation_summaries (
             conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
             workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
@@ -785,7 +814,6 @@ def test_antigravity_goal_recovery_and_unstarted_desktop_acp_delivery(tmp_path, 
 
 
 def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_path, monkeypatch):
-    import fcntl, os
     from recharge_ai_task import target_delivery
 
     app_home = tmp_path / "antigravity"
@@ -796,7 +824,7 @@ def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_p
     (app_home / "presence").mkdir(parents=True)
     desk_id = str(uuid.uuid4())
     _make_steps_db(app_home / "conversations" / f"{desk_id}.db", [])
-    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+    with _sqlite(app_home / "conversation_summaries.db") as db:
         db.execute("""CREATE TABLE conversation_summaries (
             conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
             workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
@@ -864,17 +892,13 @@ def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_p
 
     # 3. Active Desktop tab with unique matching Desktop window uses window delivery (not ACP)
     # and verifies a new user_input step in SQLite before reporting success.
-    lock_path = app_home / "presence" / f"{desk_id}.lock"
-    lock_path.touch()
-    lock_fd = os.open(lock_path, os.O_RDWR)
-    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     window_sent = []
-    try:
+    with _hold_presence_lock(monkeypatch, app_home, desk_id):
         win = Target("window", "777", "Desktop Routing Chat", instance="atspi:antigravity:1", pid=77, provider="antigravity")
         monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [win] if provider == "antigravity" else [])
         def fake_send_and_record(w, msg, ep, kd):
             window_sent.append((w.id, msg))
-            with sqlite3.connect(app_home / "conversations" / f"{desk_id}.db") as db:
+            with _sqlite(app_home / "conversations" / f"{desk_id}.db") as db:
                 db.execute("INSERT INTO steps VALUES (?,?,?)", (1, 14, _pb_bytes(1, _pb_bytes(2, msg.encode("utf-8")))))
         monkeypatch.setattr(target_delivery, "_send_window", fake_send_and_record)
         active_target = [t for t in session_catalog.discover_sessions("antigravity").targets if t.id == desk_id][0]
@@ -882,13 +906,9 @@ def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_p
         win_detail = session_delivery.continue_session(active_target, "Active tab message", manual=True)
         assert "Antigravity Desktop window accepted" in win_detail
         assert window_sent == [("777", "Active tab message")]
-    finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
 
 
 def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsent(tmp_path, monkeypatch):
-    import fcntl, os
     from recharge_ai_task import activity, target_delivery
 
     app_home = tmp_path / "antigravity"
@@ -906,7 +926,7 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
     desk_id = str(uuid.uuid4())
     db_file = app_home / "conversations" / f"{desk_id}.db"
     _make_steps_db(db_file, [(0, 14, _pb_bytes(1, _pb_bytes(2, b"Initial prompt")))])
-    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+    with _sqlite(app_home / "conversation_summaries.db") as db:
         db.execute("""CREATE TABLE conversation_summaries (
             conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
             last_user_input_time TEXT, workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
@@ -915,11 +935,7 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
             "2026-12-07 12:00:00+00:00", json.dumps([cwd.as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", 0,
         ))
 
-    lock_path = app_home / "presence" / f"{desk_id}.lock"
-    lock_path.touch()
-    lock_fd = os.open(lock_path, os.O_RDWR)
-    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    try:
+    with _hold_presence_lock(monkeypatch, app_home, desk_id):
         win = Target("window", "4242", "Active Shortcut Chat", instance=":0:77", pid=77, provider="antigravity")
         monkeypatch.setattr(targets, "discover_windows", lambda provider="codex", **kw: [win] if provider == "antigravity" else [])
         monkeypatch.setattr(target_delivery, "discover_windows", lambda provider="codex", **kw: [win] if provider == "antigravity" else [])
@@ -934,7 +950,7 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
         def run_confirm(args, **_kw):
             commands.append(args)
             if args == ["xdotool", "keyup", "Control_L"]:
-                with sqlite3.connect(db_file) as db:
+                with _sqlite(db_file) as db:
                     db.execute("INSERT INTO steps VALUES (?,?,?)", (1, 14, _pb_bytes(1, _pb_bytes(2, b"Continue"))))
         monkeypatch.setattr(target_delivery.subprocess, "run", run_confirm)
 
@@ -962,7 +978,7 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
             if args == ["xdotool", "keyup", "Control_L"]:
                 retry_state["ups"] += 1
                 if retry_state["ups"] == 2:
-                    with sqlite3.connect(db_file) as db:
+                    with _sqlite(db_file) as db:
                         db.execute("INSERT INTO steps VALUES (?,?,?)", (2, 14, _pb_bytes(1, _pb_bytes(2, b"Retried"))))
         monkeypatch.setattr(target_delivery.subprocess, "run", run_retry)
         res_retry = target_delivery.deliver_targets([active_target], "Retried", manual=True, key_delay=0)[0]
@@ -1001,7 +1017,7 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
         def run_fallback(args, **_kw):
             fallback_cmds.append(args)
             if args == ["xdotool", "keyup", "Control_L"]:
-                with sqlite3.connect(db_file) as db:
+                with _sqlite(db_file) as db:
                     db.execute("INSERT INTO steps VALUES (?,?,?)", (3, 14, _pb_bytes(1, _pb_bytes(2, b"Fallback"))))
         monkeypatch.setattr(target_delivery.subprocess, "run", run_fallback)
         res_fb = target_delivery.deliver_targets([active_target], "Fallback", manual=True, key_delay=0)[0]
@@ -1010,9 +1026,6 @@ def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsen
         assert ["xdotool", "keydown", "--clearmodifiers", "Control_L"] in fallback_cmds
         assert ["xdotool", "key", "--delay", "40", "Return"] in fallback_cmds
         assert ["xdotool", "keyup", "Control_L"] in fallback_cmds
-    finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
 
 
 def test_codex_window_respects_cmd_or_ctrl_enter_keybinding(tmp_path, monkeypatch):
@@ -1057,7 +1070,7 @@ def test_antigravity_acp_rejects_cancelled_stop_and_honors_configured_auto_mode(
     desk_id = str(uuid.uuid4())
     db_file = app_home / "conversations" / f"{desk_id}.db"
     _make_steps_db(db_file, [(0, 14, _pb_bytes(1, _pb_bytes(2, b"Initial")))])
-    with sqlite3.connect(app_home / "conversation_summaries.db") as db:
+    with _sqlite(app_home / "conversation_summaries.db") as db:
         db.execute("""CREATE TABLE conversation_summaries (
             conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
             workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, killed INTEGER)""")
@@ -1084,8 +1097,12 @@ def test_antigravity_acp_rejects_cancelled_stop_and_honors_configured_auto_mode(
         "    elif m == 'session/set_mode':\n"
         "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n"
         "    elif m == 'session/prompt':\n"
-        f"        with sqlite3.connect({str(db_file)!r}) as db:\n"
-        "            db.execute('INSERT INTO steps VALUES (1, 101, ?)', (b'notice',))\n"
+        f"        db = sqlite3.connect({str(db_file)!r})\n"
+        "        try:\n"
+        "            with db:\n"
+        "                db.execute('INSERT INTO steps VALUES (1, 101, ?)', (b'notice',))\n"
+        "        finally:\n"
+        "            db.close()\n"
         "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'cancelled'}}), flush=True)\n"
         "    elif m == 'session/close':\n"
         "        print(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {}}), flush=True)\n",

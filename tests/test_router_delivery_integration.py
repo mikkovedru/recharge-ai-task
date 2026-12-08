@@ -9,6 +9,7 @@ from recharge_ai_task.targets import Target
 
 
 def test_refused_router_launches_before_exact_owner_message(monkeypatch, tmp_path):
+    monkeypatch.setattr(delivery.sys, 'platform', 'linux')
     endpoint = str(tmp_path / 'ipc/ipc.sock')
     target = Target('thread', 'chosen', 'Chosen', instance=str(tmp_path), endpoint=endpoint)
     entered, opened, sent = [], [], []
@@ -34,6 +35,7 @@ def test_refused_router_launches_before_exact_owner_message(monkeypatch, tmp_pat
 
 
 def test_missing_saved_endpoint_can_use_verified_profile_router(monkeypatch, tmp_path):
+    monkeypatch.setattr(delivery.sys, 'platform', 'linux')
     target = Target('thread', 'chosen', 'Chosen', instance=str(tmp_path))
     endpoint = str(tmp_path / 'ipc/ipc.sock')
     opened = []

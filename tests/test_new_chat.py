@@ -1,5 +1,6 @@
 """Fresh chat creation must not inherit saved sessions or report uncertain sends as success."""
 from copy import deepcopy
+import os
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ def test_fresh_terminal_launch_uses_selected_project_and_no_saved_resume(provide
     wrapped, cwd, env = calls[0]
     args = ['/custom/provider', *wrapped[wrapped.index('--') + 1:]]
     assert wrapped[wrapped.index('run') + 1:wrapped.index('--')] == ['--provider', provider, '--no-goal', '--' + provider, '/custom/provider']
-    assert Path(env['PYTHONPATH'].split(':')[0]).is_dir()
+    assert Path(env['PYTHONPATH'].split(os.pathsep)[0]).is_dir()
     assert cwd == str(project.resolve())
     assert args[0] == '/custom/provider'
     assert 'old' not in args and '--resume' not in args
@@ -184,6 +185,7 @@ def test_goal_not_confirmed_does_not_send_message(tmp_path, monkeypatch):
 
 def test_terminal_argument_vectors_preserve_text_and_cwd(tmp_path, monkeypatch):
     calls = []
+    monkeypatch.setattr(new_chat.sys, 'platform', 'linux')
     monkeypatch.setattr(new_chat.shutil, 'which', lambda name: '/usr/bin/gnome-terminal' if name == 'gnome-terminal' else None)
     monkeypatch.setattr(new_chat.subprocess, 'Popen', lambda args, **kwargs: calls.append((args, kwargs)))
     new_chat._launch_terminal(['/provider', '--', 'line one\nline two; $HOME'], str(tmp_path), {'FIXTURE': '1'})
