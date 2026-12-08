@@ -267,7 +267,7 @@ class RecipientPanel(Gtk.Box):
                 border: 1px solid @borders;
                 border-top: 0;
                 border-radius: 0 0 4px 4px;
-                padding: 6px;
+                padding: 4px;
             }
             .editor-tab-passive { background-color: alpha(@theme_fg_color, .07); border-radius: 3px; padding: 1px 4px; }
             .editor-tab-passive label { font-style: italic; }
@@ -382,7 +382,7 @@ class RecipientPanel(Gtk.Box):
         self.custom = Gtk.CheckButton(label="Use a custom message for this target")
         self.custom.set_tooltip_text("Override the default message for only this target; edits save automatically (Space)")
         self.custom.connect("toggled", self._custom_toggled)
-        self.custom_row = Gtk.Box(spacing=6)
+        self.custom_row = Gtk.Box(spacing=4)
         self.custom_row.pack_start(self.custom, False, False, 0)
         self.save_status = Gtk.Image()
         self.save_status.set_can_focus(True)
@@ -532,12 +532,12 @@ class RecipientPanel(Gtk.Box):
         self.editor_tabs.append_page(self.followup_tab_scroller, self.followup_tab_header)
         self.editor.pack_start(self.editor_tabs, True, True, 0)
         self.editor_scroller = Gtk.ScrolledWindow()
-        self.editor_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.editor_scroller.set_size_request(250, 120)
+        self.editor_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.editor_scroller.set_size_request(350, 120)
         self.editor_scroller.set_propagate_natural_height(True)
         self.editor_frame=Gtk.Frame()
         self.editor_frame.get_accessible().set_name("Selected target overrides")
-        self.editor.set_border_width(6)
+        self.editor.set_border_width(4)
         self.editor_frame.add(self.editor)
         self.editor_scroller.add(self.editor_frame)
         self.split = picker.window_layout.pane("recipient_list_editor", self.list_scroller, self.editor_scroller, position="fit-second", resize_second=False)

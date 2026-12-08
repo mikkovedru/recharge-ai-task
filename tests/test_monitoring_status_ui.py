@@ -75,6 +75,7 @@ def test_selected_off_buttons_keep_red_fill_across_themes():
     run_gui(r'''
 w=make();p=w.recipient_panel
 try:
+    Gtk.Settings.get_default().set_property('gtk-enable-animations',False)
     p.select_recipient(a.key)
     for theme,dark in (('Mint-X',False),('Adwaita',False),('Adwaita',True)):
         Gtk.Settings.get_default().set_property('gtk-theme-name',theme)

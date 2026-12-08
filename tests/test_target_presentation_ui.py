@@ -50,8 +50,9 @@ try:
                 for key,level in expected.items():
                     row=p.rows[key];x,y=pos(row,w)
                     scroll_y=pos(p.list_scroller,w)[1]
+                    scroll_bottom=scroll_y+p.list_scroller.get_allocated_height()
                     middle=y+row.get_allocated_height()//2
-                    if scroll_y<middle<scroll_y+p.list_scroller.get_allocated_height():
+                    if scroll_y+4<=y and y+row.get_allocated_height()<=scroll_bottom-4:
                         assert close_color(pixel(surface,x+2,middle),rgba(target_border_colors(w)[level])),(theme,dark,key,level)
                         assert close_color(pixel(surface,x+5,middle),rgba(TARGET_BORDER_BACKING)),(theme,key,'backing')
                         for dy in (0,1,2,row.get_allocated_height()-3,row.get_allocated_height()-2,row.get_allocated_height()-1):

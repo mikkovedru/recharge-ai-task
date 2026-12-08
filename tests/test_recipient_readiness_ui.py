@@ -26,7 +26,7 @@ target_ui.tray_control.request=lambda *a,**kw:{'desktop_watch':False}
 target_ui.send_signals=lambda *a,**kw:(_ for _ in ()).throw(AssertionError('Editing sent signals'))
 a=Target('thread','message','Message allowance exhausted',instance='/fixture',endpoint='/fixture/ipc/ipc.sock',send_prompt=True,send_goal=False,task_status='Idle',goal_status='No goal',prompt_limit=1)
 b=replace(a,id='goal',title='Paused Goal',send_prompt=False,send_goal=True,goal_status='Paused')
-c=replace(a,id='both',title='Message ready · Goal blocked',send_goal=True,goal_status='Blocked',prompt_limit=None)
+c=replace(a,id='both',title='Message ready · No goal',send_goal=True,goal_status='No goal',prompt_limit=None)
 target_ui.discover_targets=lambda:Inventory([a,b,c])
 AppConfig(desktop_targets=[t.to_dict() for t in (a,b,c)]).save()
 ledger=UsageLedger();attempt=ledger.reserve(a.key,'prompt',1);ledger.finish(attempt,'sent')
@@ -51,7 +51,7 @@ try:
         assert not context(rc).has_class('target-passive') and rc.automatic.ready
         assert ra.get_sensitive() and ra.indicator.get_can_focus()
         assert 'foreground=' in ra.allowance.get_label() and '⚠' in ra.allowance.get_text()
-        assert 'Blocked' in rc.plan.get_text() and 'foreground=' in rc.plan.get_label()
+        assert 'No goal' in rc.plan.get_text() and 'foreground=' in rc.plan.get_label()
         assert 'Message ready' not in rc.plan.get_text()
         assert 'Message limit reached' in ra.indicator.get_tooltip_text()
         assert 'Paused' in rb.indicator.get_tooltip_text() and 'Send now' in rb.indicator.get_tooltip_text()

@@ -197,8 +197,8 @@ class TargetPicker(Gtk.Window):
 
         dashboard_row.pack_end(self.brand_area, False, False, 0)
         self.selection_help = Gtk.Label(xalign=0)
-        self.selection_help.set_markup("<b>Automatic quota recovery</b> · Choose Send message, Resume goal, or both for each target. "
-            "Choices and message text save automatically for future quota recovery. Editing them sends nothing now.")
+        self.selection_help.set_markup("<small><b>Automatic quota recovery</b> · Choose Send message, Resume goal, or both for each target. "
+            "Choices and message text save automatically for future quota recovery. Editing them sends nothing now.</small>")
         self.selection_help.set_line_wrap(True)
         self.selection_help.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self.selection_help.set_width_chars(1)
@@ -485,7 +485,7 @@ class TargetPicker(Gtk.Window):
                             (self.copy_button,"edit-copy-symbolic"),(self.open_button,"go-jump-symbolic")):
             button.set_image(Gtk.Image.new_from_icon_name(icon,Gtk.IconSize.BUTTON))
             button.set_always_show_image(True)
-        for button in (self.copy_button, self.open_button, self.send_button):
+        for button in (self.refresh_button, self.copy_button, self.open_button, self.send_button):
             self._wrap_button_label(button)
         self.watch_button.set_tooltip_text("Start or stop automatic quota recovery for selected targets (Space / Enter)")
         self.search.set_tooltip_text("Search chats by title, status, project or ID (Ctrl+F)")

@@ -1,5 +1,7 @@
 # GitHub Actions platform and desktop failures
 
+> Note (2026-12-08): For newer recurring Windows and Linux GTK CI failures ahead of v1.2, see [2026-12-08_github-ci-recurring-failures.md](2026-12-08_github-ci-recurring-failures.md).
+
 ## Evidence and scope
 
 The owner supplied the `2026-11-17_logs_119452756828.zip` workflow archive. Linux unit jobs on Python 3.10 and 3.12 each reported one failure; Windows 3.12 reported 26 failures and five setup errors, and Windows 3.10 reported 35 failures and five setup errors. The Ubuntu GTK/X11 job reported seven failures, preventing its following Wayland step and the dependent release builds from running. These were failures in the release workflow’s prerequisite checks, not evidence of a Windows executable build failure.

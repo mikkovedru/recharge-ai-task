@@ -137,7 +137,8 @@ try:
                     assert x>=0 and x+button.get_allocated_width()<=p.actions.get_allocated_width()
                 w.check_resize();surface=cairo.ImageSurface(cairo.FORMAT_ARGB32,*w.get_size());w.draw(cairo.Context(surface))
                 surface.write_to_png("/tmp/recharge-actions-%s-%s-%s-%s.png" % (theme,dark,width,position))
-                assert max(pos(button,p.editor)[1]+button.get_allocated_height() for button in buttons) < pos(p.editor.get_children()[1],p.editor)[1]
+                next_visible=next(child for child in p.editor.get_children()[1:] if child.get_visible())
+                assert max(pos(button,p.editor)[1]+button.get_allocated_height() for button in buttons) < pos(next_visible,p.editor)[1]
                 children=p.actions.get_children()
                 natural=sum(child.get_preferred_width()[1] for child in children)+2*p.actions.get_column_spacing()
                 if p.actions.get_allocated_width()>=natural:

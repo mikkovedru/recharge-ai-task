@@ -51,7 +51,7 @@ try:
     assert set(p.rows)=={b.key}
     assert not w.dirty()
     previous=list(commands);w.toggle_watch();pump(w)
-    assert 'Enable Send message or Resume goal' in w.status.text()
+    assert 'Enable Send message, Resume goal, or queue a follow-up' in w.status.text()
     assert [c for c in commands[len(previous):] if c in ('start-watch','start-watch-blocked')]==[]
 finally:w.destroy()
 ''')
@@ -159,6 +159,7 @@ try:
     activate_pointer()
     assert b.key not in w.selected
     assert not any(w.preferences[b.key].signal_actions())
+    pump(w,.45)
     activate_pointer()
     assert b.key in w.selected and not any(w.selected[b.key].signal_actions())
     path=next(r.path for r in w.filtered if r[17]==b.key)
