@@ -150,16 +150,20 @@ try:
     xid=str(w.get_window().get_xid())
     subprocess.run(['xdotool','windowactivate','--sync',xid],check=True,timeout=5)
     def activate_pointer():
+        # Move off the table and pump so any GtkTooltipWindow mapped over the next row closes before clicking.
+        subprocess.run(['xdotool','mousemove','--window',xid,'10','10'],check=True,timeout=5)
+        pump(w,.05)
         path=next(r.path for r in w.filtered if r[17]==b.key)
         area=w.table.get_cell_area(path,w.title_column)
         x,y=w.table.convert_bin_window_to_widget_coords(area.x+30,area.y+area.height//2)
         x,y=w.table.translate_coordinates(w,x,y)
-        subprocess.run(['xdotool','mousemove','--window',xid,str(x),str(y),'click','--repeat','2','--delay','90','1'],check=True,timeout=5)
+        subprocess.run(['xdotool','mousemove','--window',xid,str(x),str(y)],check=True,timeout=5)
+        pump(w,.05)
+        subprocess.run(['xdotool','click','--repeat','2','--delay','90','1'],check=True,timeout=5)
         pump(w)
     activate_pointer()
     assert b.key not in w.selected
     assert not any(w.preferences[b.key].signal_actions())
-    pump(w,.45)
     activate_pointer()
     assert b.key in w.selected and not any(w.selected[b.key].signal_actions())
     path=next(r.path for r in w.filtered if r[17]==b.key)
