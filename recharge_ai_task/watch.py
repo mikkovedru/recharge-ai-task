@@ -49,6 +49,7 @@ class WatchState:
     in_flight: tuple | None = None
     provider_states: dict = field(default_factory=dict)
     awaiting_initial_block: bool = False
+    noquota_attempts: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -76,11 +77,11 @@ def _log_status(message: str) -> None:
     _log.info(message)
 
 
-def _run_opencode_watch(config: WatchConfig, stop) -> int:
-    """OpenCode monitor: no shared quota exists to poll.
+def _run_noquota_watch(config: WatchConfig, stop) -> int:
+    """No-shared-quota monitor (OpenCode, Gemini): no quota exists to poll.
 
-    Automatic signals resume only sessions whose last OpenCode turn ended
-    with a quota/rate-limit error, after the grace period. Queued follow-ups
+    Automatic signals resume only sessions whose last turn ended with a
+    quota/rate-limit error, after the grace period. Queued follow-ups
     dispatch when a session is idle. Queued new chats start after the grace
     period. Manual Send now is not gated by any of this.
     """
@@ -88,12 +89,22 @@ def _run_opencode_watch(config: WatchConfig, stop) -> int:
         _log_status(f"[{config.provider.title()}] {message}")
 
     from .followup_queue import has_pending_followups, process_followups
-    from .opencode import LIMITATION, session_limit_state
     from .session_catalog import quota_profile_matches, validate_session
+    if config.provider == "gemini":
+        from .google_ai import gemini_session_limit_state, limitation
+        LIMITATION = limitation("gemini")
+
+        def limit_state(fresh):
+            return gemini_session_limit_state(fresh.endpoint)
+    else:
+        from .opencode import LIMITATION, session_limit_state
+
+        def limit_state(fresh):
+            return session_limit_state(fresh.instance, fresh.id)
 
     targets = tuple(
         t for t in config.desktop_targets
-        if t.provider == "opencode" and (any(t.signal_actions(config.goal_mode)) or has_pending_followups(t.key))
+        if t.provider == config.provider and (any(t.signal_actions(config.goal_mode)) or has_pending_followups(t.key))
     )
     if not targets:
         status("Choose signal targets first: recharge-ai-task targets --gui")
@@ -101,26 +112,25 @@ def _run_opencode_watch(config: WatchConfig, stop) -> int:
     state = config.state if config.state is not None else WatchState()
     interval = max(1, config.poll_seconds)
     started_at = time.time()
-    delivered = set()
+    delivered = state.noquota_attempts
     pending_since = {}
-    signal_targets = tuple(t for t in targets if any(t.signal_actions(config.goal_mode)))
 
     def live_targets():
         if config.settings_provider:
             try:
-                return tuple(config.settings_provider().monitored_targets("opencode")) or targets
+                return tuple(config.settings_provider().monitored_targets(config.provider))
             except Exception:
-                return targets
+                return ()
         return targets
 
-    def observation(phase="monitoring", next_check_at=None):
+    def observation(live, phase="monitoring", next_check_at=None):
         error = ""
         try:
             from .config import AppConfig
             from .delivery_policy import UsageLedger, Usage, effective_limit
             settings, usage = AppConfig.load(), UsageLedger().snapshot()
             recipients = messages = goals = 0
-            for target in signal_targets:
+            for target in live:
                 prompt, goal = target.signal_actions(config.goal_mode)
                 for action, enabled in (("prompt", prompt), ("goal", goal)):
                     if enabled:
@@ -144,14 +154,18 @@ def _run_opencode_watch(config: WatchConfig, stop) -> int:
                 "quota_snapshot": None, "quota_error": LIMITATION}
 
     status(t("watch.started"))
-    status("OpenCode has no shared quota; resuming only quota/rate-limit-stopped chats after the grace period.")
+    status(f"{config.provider.title()} has no shared quota; resuming only quota/rate-limit-stopped chats after the grace period.")
     while not stop.is_set():
         live = live_targets()
-        state.progress = observation("delivering" if pending_since else "monitoring", time.time() + interval)
+        live_keys = {target.key for target in live}
+        for key in tuple(pending_since):
+            if key not in live_keys:
+                pending_since.pop(key, None)
+        state.progress = observation(live, "delivering" if pending_since else "monitoring", time.time() + interval)
         if config.checkpoint:
             config.checkpoint(state)
         for outcome in process_followups(
-            live, provider="opencode", enter_presses=config.enter_presses,
+            live, provider=config.provider, enter_presses=config.enter_presses,
             key_delay=config.key_delay, stop=stop,
         ):
             status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
@@ -159,18 +173,21 @@ def _run_opencode_watch(config: WatchConfig, stop) -> int:
         for target in live:
             if stop.is_set():
                 break
-            if target.key not in [t.key for t in signal_targets] and target.new_chat is None:
-                continue
             if target.new_chat is not None:
-                from .queued_chats import execute, needs_start
-                if needs_start(target) and now - started_at >= config.grace_seconds:
-                    try:
-                        result = execute(target, config.continue_prompt,
-                                         still_enabled=lambda: not stop.is_set(), startup_only=True)
-                        status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
-                    except Exception as exc:
-                        status(f"{target_label(target)} [{target.id}]: {exc}")
-                continue
+                from .queued_chats import execute, hydrate, needs_start, snapshot
+                target = hydrate(target)
+                if needs_start(target):
+                    if now - started_at >= config.grace_seconds:
+                        try:
+                            result = execute(target, config.continue_prompt,
+                                             still_enabled=lambda: not stop.is_set(), startup_only=True)
+                            status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
+                        except Exception as exc:
+                            status(f"{target_label(target)} [{target.id}]: {exc}")
+                    continue
+                queued = snapshot(target.key)
+                if not queued or queued["phase"] != "started":
+                    continue
             if not any(target.signal_actions(config.goal_mode)):
                 continue
             try:
@@ -180,33 +197,37 @@ def _run_opencode_watch(config: WatchConfig, stop) -> int:
                 continue
             if not quota_profile_matches(fresh):
                 continue
-            fingerprint = (fresh.key, fresh.last_active_at)
-            if fingerprint in delivered or fresh.task_status != "Error" \
-                    or session_limit_state(fresh.instance, fresh.id) != "quota":
+            fingerprint = fresh.last_active_at
+            if (target.key in delivered and delivered[target.key] == fingerprint) or fresh.task_status != "Error" \
+                    or limit_state(fresh) != "quota":
                 pending_since.pop(target.key, None)
                 continue
             since = pending_since.setdefault(target.key, now)
             if now - since < config.grace_seconds:
                 continue
             message = config.continue_prompt
-            delivery_target = fresh
+            delivery_target = replace(fresh.with_preferences(target), tracking_key=target.tracking_key,
+                                      new_chat=target.new_chat)
             if config.settings_provider:
                 try:
                     saved = config.settings_provider()
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
-                    if latest is not None:
-                        delivery_target = replace(fresh, custom_prompt=latest.custom_prompt,
-                                                  custom_prompt_once=latest.custom_prompt_once)
-                        message = saved.continue_prompt
+                    if latest is None or stop.is_set():
+                        continue
+                    delivery_target = delivery_target.with_preferences(latest)
+                    message = saved.continue_prompt
                 except Exception:
-                    pass
+                    continue
+            delivered[target.key] = fingerprint
+            if config.checkpoint:
+                config.checkpoint(state)
             result = send_signals([delivery_target], message,
                                   enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
             status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
-            if result.success or not result.retryable:
-                delivered.add(fingerprint)
+            if not result.success and result.retryable:
+                delivered.pop(target.key, None)
             pending_since.pop(target.key, None)
-        state.progress = observation("monitoring", time.time() + interval)
+        state.progress = observation(live, "monitoring", time.time() + interval)
         if config.checkpoint:
             config.checkpoint(state)
         stop.wait(interval)
@@ -219,8 +240,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         _log_status(f"[{config.provider.title()}] {message}")
     if config.provider == "all":
         return _run_provider_watches(config, stop)
-    if config.provider == "opencode":
-        return _run_opencode_watch(config, stop)
+    if config.provider in ("opencode", "gemini"):
+        return _run_noquota_watch(config, stop)
     if config.provider in TERMINAL_PROVIDERS:
         from .google_ai import limitation
         status(limitation(config.provider))

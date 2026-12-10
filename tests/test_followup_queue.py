@@ -80,7 +80,8 @@ def test_provider_capability_matrix(tmp_path, monkeypatch):
     cap_muse = fq.provider_queue_capability(muse)
     assert cap_muse.supported and not cap_muse.native_messages and not cap_muse.supports_goal
     assert not fq.provider_queue_capability(win).supported
-    assert not fq.provider_queue_capability(gemini).supported
+    cap_gemini = fq.provider_queue_capability(gemini)
+    assert cap_gemini.supported and not cap_gemini.native_messages and not cap_gemini.supports_goal
     assert not fq.provider_queue_capability(claude_new).supported
     assert fq.provider_queue_capability(codex_new).supported
 

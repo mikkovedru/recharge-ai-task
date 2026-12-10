@@ -51,6 +51,9 @@ def queue_chat(request):
     elif request.provider == "opencode":
         from .opencode import opencode_data_home
         profile = str(opencode_data_home())
+    elif request.provider == "gemini":
+        from .google_ai import gemini_home
+        profile = str(gemini_home())
     identity = str(uuid.uuid4())
     title = (request.message or request.goal).strip().splitlines()[0][:80]
     target = Target("new_chat", identity, title, provider=request.provider, cwd=request.cwd, instance=profile,
@@ -67,9 +70,9 @@ def queue_chat(request):
     config.recipient_keys = [*keys, target.key]
     config.mode = "desktop"
     config.save()
-    if request.provider == "opencode":
+    if request.provider in ("opencode", "gemini"):
         detail = ("New chat queued in Targets & actions. It will be created while monitoring is on, "
-                  "after the grace period. OpenCode has no shared quota to verify; its model provider decides limits.")
+                  "after the grace period. This provider has no shared quota to verify.")
     else:
         detail = ("New chat queued in Targets & actions. It will be created only while monitoring is on, "
                   "after quota is verified and the grace period has passed.")
@@ -180,10 +183,10 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
                 phase = "started"
                 _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=os.getpid())
                 return DeliveryResult(hydrate(target), True, created.detail, completed_actions=tuple(sorted(completed)))
-            elif target.provider == "opencode":
-                # No shared quota exists to gate on; the OpenCode monitor
-                # worker calls this only after its grace period. OpenCode has
-                # no native Goals, so the initial message is the only action.
+            elif target.provider in ("opencode", "gemini"):
+                # No shared quota exists to gate on; the provider monitor
+                # worker calls this only after its grace period. Neither
+                # provider has native Goals, so the message is the only action.
                 created = budget.perform("prompt", lambda: start_chat(request, allocated=allocated))
                 actual = created.target
                 completed.add("prompt")

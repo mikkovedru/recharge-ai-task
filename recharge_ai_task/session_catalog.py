@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 from urllib.parse import quote, unquote, urlparse
 import uuid
 
@@ -613,6 +614,152 @@ def _read_opencode_json_sessions(home, *, session_id=None):
     return targets
 
 
+def _gemini_iso(value):
+    return _timestamp(value) if isinstance(value, str) else None
+
+
+def _read_gemini_sessions(home, *, session_id=None):
+    """Read top-level Gemini CLI sessions from ``tmp/<project>/chats``.
+
+    JSONL files start with a metadata record (sessionId, kind, times) and
+    follow with message records; legacy ``.json`` files hold one record
+    with a ``messages`` list. Subagent transcripts (nested directories and
+    ``kind == "subagent"``) are skipped. Slug and legacy hash project
+    directories can duplicate the same session; the resolved copy wins.
+    """
+    from .google_ai import _gemini_tail_records, gemini_home, gemini_project_paths, gemini_text_content
+    home = Path(home or gemini_home())
+    tmp_dir = home / "tmp"
+    if not tmp_dir.is_dir():
+        return []
+    project_paths = gemini_project_paths(home)
+    try:
+        resolved_home = home.resolve()
+    except OSError:
+        return []
+    found = {}
+
+    def consider(target):
+        current = found.get(target.id)
+        if current is None:
+            found[target.id] = target
+            return
+        # Prefer a copy whose project directory resolved, then the newer one.
+        def rank(item):
+            return (bool(item.cwd), item.last_active_at or 0)
+        if rank(target) > rank(current):
+            found[target.id] = target
+
+    for project_dir in sorted(tmp_dir.iterdir()):
+        if not project_dir.is_dir() or project_dir.is_symlink():
+            continue
+        chats_dir = project_dir / "chats"
+        if not chats_dir.is_dir():
+            continue
+        cwd = project_paths.get(project_dir.name, "")
+        if cwd:
+            project_name = Path(cwd).name or cwd
+        elif len(project_dir.name) == 64 and all(c in "0123456789abcdef" for c in project_dir.name):
+            project_name = "Gemini project " + project_dir.name[:8]
+        else:
+            project_name = re.sub(r"-\d+$", "", project_dir.name) or project_dir.name
+        candidates = sorted(chats_dir.glob("*.jsonl")) + sorted(chats_dir.glob("*.json"))
+        for path in candidates:
+            try:
+                if path.is_symlink() or not path.resolve().is_relative_to(resolved_home):
+                    continue
+            except OSError:
+                continue
+            metadata = {}
+            messages = []
+            first_user = ""
+            last_record = None
+            try:
+                if path.suffix == ".jsonl":
+                    with path.open("rb") as stream:
+                        first_line = stream.readline(1024 * 1024)
+                        try:
+                            metadata = json.loads(first_line)
+                        except ValueError:
+                            continue
+                        if not isinstance(metadata, dict):
+                            continue
+                        # First user prompt lives near the head; stop there.
+                        for _ in range(200):
+                            line = stream.readline(1024 * 1024)
+                            if not line:
+                                break
+                            try:
+                                record = json.loads(line)
+                            except ValueError:
+                                continue
+                            if isinstance(record, dict) and isinstance(record.get("$set"), dict):
+                                metadata.update(record["$set"])
+                            if isinstance(record, dict) and record.get("type") == "user":
+                                first_user = _title(gemini_text_content(
+                                    record.get("content") or record.get("displayContent")))
+                                break
+                    tail = _gemini_tail_records(path)
+                    for record in tail:
+                        if isinstance(record.get("$set"), dict):
+                            metadata.update(record["$set"])
+                        elif record.get("type") in ("user", "gemini", "info", "error", "warning"):
+                            last_record = record
+                else:
+                    with path.open("rb") as stream:
+                        raw = stream.read(4 * 1024 * 1024)
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        continue
+                    metadata = data
+                    messages = data.get("messages") if isinstance(data.get("messages"), list) else []
+                    for record in messages:
+                        if isinstance(record, dict) and record.get("type") == "user":
+                            first_user = _title(gemini_text_content(
+                                record.get("content") or record.get("displayContent")))
+                            break
+                    last_record = messages[-1] if messages else None
+            except (OSError, ValueError):
+                continue
+            sid = metadata.get("sessionId") or metadata.get("session_id")
+            if not isinstance(sid, str) or not sid:
+                continue
+            try:
+                uuid.UUID(sid)
+            except ValueError:
+                continue
+            if metadata.get("kind") == "subagent":
+                continue
+            if session_id is not None and sid != session_id:
+                continue
+            stamps = [t for t in (
+                _gemini_iso(metadata.get("lastUpdated")),
+                _gemini_iso(metadata.get("startTime")),
+                _gemini_iso(last_record.get("timestamp")) if isinstance(last_record, dict) else None,
+            ) if t is not None]
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                mtime = None
+            updated = max(stamps) if stamps else mtime
+            if isinstance(last_record, dict) and last_record.get("type") == "error":
+                task_status = "Error"
+            elif mtime is not None and time.time() - mtime < 15:
+                task_status = "Running"
+            else:
+                task_status = "Saved"
+            title = (_title(metadata.get("summary")) if isinstance(metadata.get("summary"), str) else ""
+                     or first_user or sid)
+            consider(Target(
+                "session", sid, title,
+                instance=str(resolved_home), endpoint=str(path.resolve()), cwd=cwd,
+                status="Saved Gemini CLI session", task_status=task_status,
+                goal_status="Unavailable", last_active_at=updated,
+                provider="gemini", project_name=project_name,
+            ))
+    return sorted(found.values(), key=lambda t: t.last_active_at or 0, reverse=True)
+
+
 def discover_sessions(provider):
     if provider == "opencode":
         from .opencode import opencode_data_home
@@ -621,6 +768,14 @@ def discover_sessions(provider):
             result.targets.extend(_read_opencode_sessions(opencode_data_home()))
         except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
             result.warnings.append(f"OpenCode session metadata unavailable: {exc}")
+        return result
+    if provider == "gemini":
+        from .google_ai import gemini_home
+        result = Inventory()
+        try:
+            result.targets.extend(_read_gemini_sessions(gemini_home()))
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            result.warnings.append(f"Gemini CLI session metadata unavailable: {exc}")
         return result
     if provider == "antigravity":
         from .antigravity import antigravity_app_home, antigravity_cli_home
@@ -679,6 +834,20 @@ def discover_sessions(provider):
 def validate_session(target):
     path = Path(target.endpoint)
     root = Path(target.instance)
+    if target.provider == "gemini":
+        if path.is_symlink() or not root or not path.resolve().is_relative_to((root / "tmp").resolve()):
+            raise ValueError("Session transcript does not belong to its provider profile")
+        if path.parent.name != "chats" or path.suffix not in (".jsonl", ".json"):
+            raise ValueError("Session transcript does not belong to its provider profile")
+        matches = _read_gemini_sessions(root, session_id=target.id)
+        fresh = matches[0] if len(matches) == 1 else None
+        if fresh is None or fresh.id != target.id:
+            raise ValueError("Session identity or project changed; refresh the chat list")
+        if target.cwd and fresh.cwd and os.path.realpath(fresh.cwd) != os.path.realpath(target.cwd):
+            raise ValueError("Session identity or project changed; refresh the chat list")
+        elif bool(target.cwd) != bool(fresh.cwd):
+            raise ValueError("Session identity or project changed; refresh the chat list")
+        return fresh
     if target.provider == "opencode":
         resolved_path = path.resolve()
         legacy_root = (root / "storage" / "session").resolve()
@@ -746,6 +915,9 @@ def quota_profile_matches(target):
     elif target.provider == "opencode":
         from .opencode import opencode_data_home
         expected = opencode_data_home()
+    elif target.provider == "gemini":
+        from .google_ai import gemini_home
+        expected = gemini_home()
     else:
         return True
     return bool(target.instance) and Path(target.instance).resolve() == expected.resolve()

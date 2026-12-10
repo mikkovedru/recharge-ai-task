@@ -6,7 +6,7 @@ from test_monitoring_status_ui import run_gui
 pytestmark=pytest.mark.skipif(os.environ.get('RECHARGE_AI_TASK_GUI_TESTS')!='1',reason='Requires GTK/X11')
 
 
-def test_google_tabs_configuration_and_terminal_only_capabilities():
+def test_google_tabs_configuration_and_dashboard_capabilities():
     run_gui(r'''
 target_ui.discover_targets=lambda:Inventory([a,b],providers=('codex','gemini','antigravity','opencode'),installed_providers=('codex','gemini','antigravity','opencode'))
 now=int(time.time())
@@ -34,12 +34,13 @@ try:
     assert list(w.provider_filter.buttons)==['all','codex','claude','muse','gemini','antigravity','opencode']
     gemini_page=w.monitor_tabs.pages['gemini']
     assert 'recharge-ai-task run --provider gemini' in gemini_page.get_text()
-    assert 'Shared dashboard quota' in gemini_page.get_text()
+    assert 'No shared quota' in gemini_page.get_text()
+    assert 'local Gemini storage' in gemini_page.get_text()
     assert 'Used: 0' not in gemini_page.get_text() and 'Plan: Unavailable' not in gemini_page.get_text()
     assert not w.quota_errors.get('gemini')
     click(w.provider_filter.buttons['gemini'],w)
     assert len(w.filtered)==0 and len(w.selected)==2
-    assert 'wrapped interactive terminal' in w.provider_filter.buttons['gemini'].get_tooltip_text()
+    assert 'local Gemini storage' in w.provider_filter.buttons['gemini'].get_tooltip_text()
     ag_page=w.monitor_tabs.pages['antigravity']
     assert 'Antigravity' in ag_page.get_text()
     assert 'Shared dashboard quota' not in ag_page.get_text()

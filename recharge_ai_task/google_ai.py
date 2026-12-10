@@ -1,6 +1,17 @@
-"""Google Gemini and Antigravity CLI wrapping with explicit terminal reset times."""
+"""Google Gemini and Antigravity CLI integration.
+
+Gemini chats are discovered from ``~/.gemini/tmp/<project>/chats`` and
+continued headlessly with ``gemini --resume <id> -p <message>``. Gemini has
+no machine-readable shared quota endpoint here (interactive ``/stats`` is
+not one), so — like OpenCode — no quota percentages are invented: automatic
+dashboard recovery resumes only chats whose last recorded turn ended with a
+quota/rate-limit error. Wrapped interactive terminals additionally use
+explicit reset messages shown by the terminal itself.
+"""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -22,12 +33,14 @@ def limitation(provider):
             "(recharge-ai-task run --provider antigravity)."
         )
     return (
-        f"{LABELS[provider]} is supported in a wrapped interactive terminal: "
-        f"recharge-ai-task run --provider {provider}. Continuation requires a stopped "
-        "quota/usage-limit message with an explicit supported reset time and an available prompt. "
-        "Native retries, model fallback and choice dialogs stay in control; typing cancels the wait. "
-        "Use /stats inside the provider for its usage view. Shared dashboard quota, desktop chat "
-        "delivery and Codex Goal recovery are unavailable for this integration."
+        f"{LABELS[provider]} chats are discovered from local Gemini storage and continued "
+        "headlessly (gemini --resume <id> -p). Gemini has no machine-readable shared quota "
+        "endpoint in this integration, so no shared quota percentages are shown; use /stats "
+        "inside Gemini for its native usage view. Automatic dashboard recovery resumes only "
+        "chats whose last turn ended with a quota or rate-limit error; wrapped terminals "
+        f"(recharge-ai-task run --provider {provider}) additionally use explicit reset "
+        "messages. Native retries, model fallback and choice dialogs stay in control; "
+        "typing cancels a wrapped-terminal wait. Codex Goal recovery is unavailable."
     )
 
 
@@ -142,3 +155,141 @@ class GoogleLimitWatcher(LimitWatcher):
             self.last_result = (reset_at, raw)
         self.native_retry = False
         return self.last_result
+
+
+def gemini_home():
+    override = os.environ.get("GEMINI_CLI_HOME")
+    if override:
+        return Path(override).expanduser() / ".gemini"
+    return Path.home() / ".gemini"
+
+
+def gemini_project_paths(home=None):
+    """Map Gemini project directory names (slugs or legacy hashes) to paths.
+
+    Newer Gemini CLI versions name ``tmp/`` entries with a slug recorded in
+    ``projects.json`` (``{path: slug}``) and a ``.project_root`` marker file
+    inside the directory. Older versions used the SHA-256 of the project
+    path. Markers win, then the registry, then a hash match against
+    registry paths.
+    """
+    home = Path(home or gemini_home())
+    tmp_dir = home / "tmp"
+    registry = {}
+    try:
+        if not (home / "projects.json").is_symlink():
+            data = json.loads((home / "projects.json").read_text(encoding="utf-8"))
+            projects = data.get("projects") if isinstance(data, dict) else None
+            if isinstance(projects, dict):
+                registry = {str(slug): str(path) for path, slug in projects.items()
+                            if isinstance(path, str) and isinstance(slug, str)}
+    except (OSError, ValueError):
+        registry = {}
+    slug_to_path = dict(registry)
+    if tmp_dir.is_dir():
+        for entry in tmp_dir.iterdir():
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            marker = entry / ".project_root"
+            try:
+                if marker.is_file() and not marker.is_symlink() \
+                        and marker.resolve().is_relative_to(entry.resolve()):
+                    owner = marker.read_text(encoding="utf-8", errors="replace").strip()
+                    if owner:
+                        slug_to_path[entry.name] = owner
+                        continue
+            except OSError:
+                pass
+            if entry.name not in slug_to_path and len(entry.name) == 64:
+                for path in set(registry.values()):
+                    if hashlib.sha256(os.fsencode(path)).hexdigest() == entry.name:
+                        slug_to_path[entry.name] = path
+                        break
+    return slug_to_path
+
+
+_GEMINI_LIMIT_MARKERS = (
+    "quota", "rate limit", "rate_limit", "429", "resource exhausted",
+    "resource_exhausted", "too many requests", "capacity",
+)
+
+
+def gemini_text_content(content):
+    """Flatten a Gemini record content value (string, part or parts) to text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        text = content.get("text")
+        return text if isinstance(text, str) else ""
+    if isinstance(content, list):
+        return " ".join(filter(None, (gemini_text_content(part) for part in content)))
+    return ""
+
+
+def _gemini_record_text(record):
+    return " ".join(str(record.get(key) or "") for key in ("content", "displayContent")) \
+        if isinstance(record, dict) else ""
+
+
+def gemini_session_limit_state(path):
+    """Classify a Gemini session file's last turn: quota / error / idle / unknown."""
+    records = _gemini_tail_records(path, limit=12)
+    for record in reversed(records):
+        rtype = record.get("type") if isinstance(record, dict) else None
+        if rtype == "error":
+            text = (_gemini_record_text(record) + " " + gemini_text_content(record.get("content"))).lower()
+            return "quota" if any(m in text for m in _GEMINI_LIMIT_MARKERS) else "error"
+        if rtype in ("gemini", "user", "info", "warning"):
+            return "idle"
+    return "unknown"
+
+
+def _gemini_tail_records(path, limit=12):
+    path = Path(path)
+    try:
+        if path.suffix == ".json":
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            messages = data.get("messages") if isinstance(data, dict) else None
+            if not isinstance(messages, list):
+                return []
+            return [record for record in messages if isinstance(record, dict)][-limit:]
+        with path.open("rb") as stream:
+            stream.seek(0, 2)
+            size = stream.tell()
+            stream.seek(max(0, size - 256 * 1024))
+            raw = stream.read()
+    except (OSError, ValueError):
+        return []
+    records = []
+    for line in raw.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            records.append(value)
+    return records[-limit:]
+
+
+def gemini_user_count(path):
+    """Count user records in a Gemini session file; -1 when unavailable."""
+    path = Path(path)
+    try:
+        if path.suffix == ".json":
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            messages = data.get("messages") if isinstance(data, dict) else None
+            if isinstance(messages, list):
+                return sum(1 for m in messages if isinstance(m, dict) and m.get("type") == "user")
+            return -1
+        count = 0
+        with path.open("rb") as stream:
+            for line in stream:
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(value, dict) and value.get("type") == "user":
+                    count += 1
+        return count
+    except (OSError, ValueError):
+        return -1

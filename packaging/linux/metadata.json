@@ -3,9 +3,9 @@
   "name": "Recharge AI-task",
   "summary": "Continue selected AI tasks after AI provider token quota recovery",
   "description": [
-    "Continue selected AI tasks after their usage limits reset. Supports OpenAI Codex, Claude Code, Meta (Facebook) Muse Code and Google Antigravity (desktop windows and agy CLI), plus Google Gemini CLI and OpenCode in wrapped interactive terminals. Includes a Linux dashboard, system tray and CLI (terminal commands).",
+    "Continue selected AI tasks after their usage limits reset. Supports OpenAI Codex, Claude Code, Meta (Facebook) Muse Code, Google Antigravity (desktop windows and agy CLI), Google Gemini CLI and OpenCode. Includes a Linux dashboard, system tray and CLI (terminal commands).",
     "Choose desktop targets and continuation messages, monitor supported provider quotas and recovery times, or wrap a provider CLI in a terminal. Codex chats also support Goal recovery. Provider tools must be installed and signed in separately.",
-    "Google Gemini CLI supports wrapped interactive terminals with an explicit supported reset time; native retries and model fallback remain in control, and shared dashboard quota checks and Codex Goal actions are unavailable for it. OpenCode chats are discovered locally and continued headlessly or in wrapped terminals, but OpenCode has no single shared quota (the configured model provider decides limits), so no quota percentages are shown for it. Provider tabs show live wrapped-terminal observations, detected reset/grace countdowns and continuation counts; these are not account-wide quota measurements."
+    "Google Gemini CLI and OpenCode chats are discovered locally and continued headlessly or in wrapped interactive terminals with explicit supported reset times; native retries and model fallback remain in control. Neither has a single shared quota in this integration (OpenCode limits belong to its configured model provider), so no quota percentages are shown for them. Provider tabs show live wrapped-terminal observations, detected reset/grace countdowns and continuation counts; these are not account-wide quota measurements."
   ],
   "homepage": "https://github.com/mikkovedru/recharge-ai-task",
   "issues": "https://github.com/mikkovedru/recharge-ai-task/issues",

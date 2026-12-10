@@ -56,9 +56,15 @@ def statistics(targets, config, usage):
 
 def provider_status(provider, *, targets, config, usage, quota=None, error='', notices='',
                     checked_at=None, runtime=None, installed=True, now=0, usage_error=''):
-    if provider == 'opencode':
+    if provider in ('opencode', 'gemini'):
         # Dashboard chats exist, but there is no shared quota to report.
-        from .opencode import LIMITATION
+        if provider == 'gemini':
+            from .google_ai import limitation
+            LIMITATION = limitation('gemini')
+            plan = 'Gemini API account'
+        else:
+            from .opencode import LIMITATION
+            plan = 'Model provider (OpenCode config)'
         from .terminal_status import live_observations, observation_lines
         sessions = live_observations(provider)
         # Dashboard accounting for selected chats, without quota claims.
@@ -79,7 +85,7 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
         check, check_detail = watch_check_summary(scoped, now)
         recovery, countdown, actions = send_schedule_summary(scoped, now, config.grace_seconds)
         if scoped and not scoped.get('desktop_watch') and not scoped.get('restarting'):
-            check, check_detail = 'Not monitored', 'Start monitoring to resume quota-stopped OpenCode chats and dispatch queued follow-ups.'
+            check, check_detail = 'Not monitored', f'Start monitoring to resume quota-stopped {NAMES[provider]} chats and dispatch queued follow-ups.'
         noun = "target" if counts["targets"] == 1 else "targets"
         details = f"{counts['targets']} selected {noun} · {counts['messages']} message actions with allowance remaining"
         if queued_followups:
@@ -95,9 +101,9 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
         if usage_error or counts['uncertain']:
             level = 'warning'
         return dict(provider=provider, terminal_only=False, state=level, installed=installed or bool(sessions),
-                    terminal_observations=observed, plan='Model provider (OpenCode config)',
-                    windows=[], availability='No shared quota — model provider decides',
-                    freshness='Quota is per model provider; no shared observation',
+                    terminal_observations=observed, plan=plan,
+                    windows=[], availability='No shared quota — provider decides limits',
+                    freshness='No shared quota observation for this provider',
                     error='', notices=notices, check=check, check_detail=check_detail,
                     recovery=recovery, countdown=countdown, actions=actions, selection=details,
                     stats=stats, enabled=enabled, monitored=bool(scoped and scoped.get('desktop_watch')),

@@ -1,5 +1,7 @@
 # Google Gemini and Antigravity terminal integration
 
+> Update 2026-12-10: Gemini CLI was promoted out of `TERMINAL_PROVIDERS`. Its saved chats are now discovered in the dashboard and continued headlessly, like OpenCode (no shared quota is invented). The terminal-only statements below are retained as history where they describe the earlier integration. See [2026-12-10_gemini-and-muse-dashboard.md](../investigations/2026-12-10_gemini-and-muse-dashboard.md).
+
 Recharge has independent `gemini` and `antigravity` providers. Gemini runs the `gemini` executable; Antigravity runs `agy`, the interactive CLI, rather than the IDE launcher. Each has its own executable path and argument list. OpenCode remains last in provider ordering. The implementation is in [google_ai.py](../../recharge_ai_task/google_ai.py), with PTY execution in [wrapper.py](../../recharge_ai_task/wrapper.py).
 
 ## Why keep two Google providers?

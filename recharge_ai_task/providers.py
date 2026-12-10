@@ -40,7 +40,7 @@ def installed_providers(config=None):
             present = bool(executable or antigravity_cli_home().is_dir() or antigravity_app_home().is_dir())
         else:
             present = bool(executable or roots[provider].is_dir())
-        if not present and provider not in ("muse", "opencode", *TERMINAL_PROVIDERS):
+        if not present and provider not in ("muse", "opencode", "gemini", *TERMINAL_PROVIDERS):
             try:
                 present = bool(discover_windows(provider))
             except Exception:
@@ -56,7 +56,7 @@ def discover_all_targets(*, check_versions=False):
     for provider, executable in available.items():
         if executable:
             installed.append(provider)
-        elif provider not in ("muse", "opencode", *TERMINAL_PROVIDERS):
+        elif provider not in ("muse", "opencode", "gemini", *TERMINAL_PROVIDERS):
             try:
                 if discover_windows(provider):
                     installed.append(provider)
@@ -88,7 +88,7 @@ def installation_details(available=None, installed=None):
         for provider, executable in available.items():
             if executable:
                 installed.add(provider)
-            elif provider not in ('muse', 'opencode', *TERMINAL_PROVIDERS):
+            elif provider not in ('muse', 'opencode', 'gemini', *TERMINAL_PROVIDERS):
                 try:
                     if discover_windows(provider):
                         installed.add(provider)

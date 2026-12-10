@@ -101,8 +101,8 @@ def test_deb_installs_safe_modes_and_one_executable(tmp_path):
         assert installed_size >= payload_kib
     description = subprocess.check_output(["dpkg-deb", "--field", str(deb), "Description"], text=True)
     assert description.splitlines()[0] == "Continue selected AI tasks after AI provider token quota recovery"
-    assert "Google Antigravity (desktop windows and agy CLI), plus Google Gemini CLI and OpenCode in wrapped interactive terminals" in description
-    assert "Shared dashboard quota checks, desktop chat targets and Codex Goal actions are unavailable for these terminal integrations." in description
+    assert "Google Antigravity (desktop windows and agy CLI), Google Gemini CLI and OpenCode." in description
+    assert "Neither has a single shared quota in this integration" in description
     assert "\n .\n Project source, documentation and issues: https://github.com/mikkovedru/recharge-ai-task\n" in description
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         desktop = archive.extractfile("./usr/share/applications/recharge-ai-task.desktop").read().decode()
@@ -123,7 +123,7 @@ def test_deb_installs_safe_modes_and_one_executable(tmp_path):
         assert info.findtext("name") == "Recharge AI-task"
         assert {keyword.text for keyword in info.findall("keywords/keyword")} == set(KEYWORDS)
         paragraphs = [paragraph.text for paragraph in info.findall("description/p")]
-        assert "Google Antigravity (desktop windows and agy CLI), plus Google Gemini CLI and OpenCode in wrapped interactive terminals" in paragraphs[0]
+        assert "Google Antigravity (desktop windows and agy CLI), Google Gemini CLI and OpenCode." in paragraphs[0]
         assert not any("https://" in paragraph for paragraph in paragraphs)
         assert info.find("url[@type='vcs-browser']").text == "https://github.com/mikkovedru/recharge-ai-task"
         assert info.findtext("icon") == "recharge-ai-task"

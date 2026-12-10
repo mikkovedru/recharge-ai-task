@@ -127,6 +127,35 @@ def load_projects(provider, profile="", targets=()):
                         continue
                     projects.append(Project("claude:" + raw_path, resolved_dir.name or raw_path, (raw_path,), provider))
                     known.add(canon)
+        elif provider == "gemini":
+            try:
+                from .google_ai import gemini_project_paths
+                entries = gemini_project_paths()
+            except Exception:
+                entries = {}
+            for slug in sorted(entries):
+                root = entries[slug]
+                if not Path(root).is_dir():
+                    continue
+                canon = os.path.realpath(root)
+                if canon in known:
+                    continue
+                projects.append(Project("gemini:" + slug, Path(root).name or slug, (root,), provider))
+                known.add(canon)
+            try:
+                from .session_catalog import discover_sessions as _discover_gemini
+                for item in _discover_gemini("gemini").targets:
+                    if not item.cwd or not Path(item.cwd).is_dir():
+                        continue
+                    canon = os.path.realpath(item.cwd)
+                    if canon in known:
+                        continue
+                    projects.append(Project("gemini:" + item.cwd,
+                                            item.project_name or Path(item.cwd).name,
+                                            (item.cwd,), provider))
+                    known.add(canon)
+            except Exception:
+                pass
         elif provider == "opencode":
             from .opencode import opencode_data_home
             from urllib.parse import quote

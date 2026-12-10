@@ -435,6 +435,119 @@ def _create_opencode(request, cwd, *, allocated=None, timeout=300):
     return NewChatResult("Created OpenCode chat; message accepted.", target)
 
 
+def _create_gemini(request, cwd, *, allocated=None, timeout=300):
+    """Create a fresh Gemini chat headlessly via `gemini -p` stream-json.
+
+    The session ID arrives in the init event; it is retained through the
+    allocated callback as soon as it is known. Acceptance is the streamed
+    user-message event plus the persisted user record — the turn itself
+    keeps running in the background, so creation confirms promptly.
+    """
+    import tempfile
+    import time
+
+    from .codex_ipc import DeliveryUncertain
+    from .config import config_dir
+    from .google_ai import discover_google_cli, gemini_home, gemini_project_paths, gemini_user_count
+    from .session_catalog import _read_gemini_sessions
+
+    config = AppConfig.load()
+    executable = discover_google_cli("gemini", config.gemini_path)
+    message = request.message.strip()
+    title = message.splitlines()[0][:80] if message else "New chat"
+    home = gemini_home()
+    env = {**os.environ, "GEMINI_CLI_HOME": str(home.parent)}
+    args = [executable, "--output-format", "stream-json", "-p", message]
+    directory = config_dir() / "session-runs"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    descriptor, filename = tempfile.mkstemp(
+        prefix=time.strftime("%Y-%m-%d_") + "gemini-new-", suffix=".log", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            process = subprocess.Popen(
+                args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT,
+                start_new_session=sys.platform != "win32")
+    except OSError as exc:
+        raise NewChatError(f"Could not launch Gemini CLI: {exc}") from exc
+
+    def finish():
+        process.wait()
+    import threading
+    threading.Thread(target=finish, daemon=True).start()
+
+    target = None
+    deadline = time.monotonic() + timeout
+    last_error = ""
+    while True:
+        session_id = ""
+        user_seen = False
+        try:
+            with open(filename, "r", encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    if record.get("type") == "init":
+                        candidate = record.get("session_id") or record.get("sessionId")
+                        if isinstance(candidate, str) and candidate:
+                            session_id = candidate
+                    elif record.get("type") == "message" and record.get("role") == "user" \
+                            and record.get("content") == message:
+                        user_seen = True
+                    elif record.get("type") == "error" and record.get("severity") == "error":
+                        last_error = str(record.get("message") or "").strip() or last_error
+        except OSError:
+            pass
+        if session_id and target is None:
+            target = Target(
+                "session", session_id, title,
+                instance=str(home), endpoint=str(home / "tmp"), cwd=cwd,
+                status="Saved Gemini CLI session", task_status="Running",
+                goal_status="Unavailable", last_active_at=time.time(),
+                provider="gemini",
+                project_name=request.project_name or Path(cwd).name,
+                send_prompt=False, send_goal=False,
+            )
+            if allocated:
+                allocated(target)
+        discovered = []
+        if target is not None:
+            try:
+                discovered = _read_gemini_sessions(home, session_id=target.id)
+            except Exception:
+                discovered = []
+        recorded = bool(discovered) and gemini_user_count(discovered[0].endpoint) > 0
+        if user_seen and recorded:
+            return NewChatResult("Created Gemini chat; message accepted.",
+                                 replace(discovered[0], send_prompt=False, send_goal=False))
+        rc = process.poll()
+        if last_error and not user_seen:
+            raise NewChatError(
+                f"Gemini rejected the new chat: {last_error}. See {filename}",
+                target=target, attempted=True)
+        if rc is not None:
+            if discovered:
+                target = replace(discovered[0], send_prompt=False, send_goal=False)
+            if rc == 0 and recorded:
+                return NewChatResult("Created Gemini chat; message accepted.", target)
+            detail = (f"Gemini recorded the message in new chat {target.id if target else ''}, "
+                      f"but the run failed{': ' + last_error if last_error else ''}. "
+                      f"See {filename}; open the chat before sending again."
+                      if recorded and target else
+                      f"Gemini exited before confirming the new chat{': ' + last_error if last_error else ''}. See {filename}")
+            raise NewChatError(detail, target=target, attempted=True)
+        if time.monotonic() >= deadline:
+            process.terminate()
+            raise DeliveryUncertain(
+                f"Gemini new chat startup did not confirm acceptance in time. "
+                f"Check {filename} before retrying.")
+        time.sleep(0.1)
+
+
 def start_chat(request, *, send_initial=True, allocated=None):
     request.validate()
     cwd = str(Path(request.cwd).expanduser().resolve())
@@ -446,6 +559,10 @@ def start_chat(request, *, send_initial=True, allocated=None):
         if not send_initial:
             raise ValueError("OpenCode new chats are created together with their first message")
         return _create_opencode(request, cwd, allocated=allocated)
+    if request.provider == "gemini":
+        if not send_initial:
+            raise ValueError("Gemini new chats are created together with their first message")
+        return _create_gemini(request, cwd, allocated=allocated)
     args = terminal_command(request, AppConfig.load())
     env = dict(os.environ)
     if request.provider == "codex":

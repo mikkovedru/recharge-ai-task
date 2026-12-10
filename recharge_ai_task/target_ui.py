@@ -1269,7 +1269,7 @@ class TargetPicker(Gtk.Window):
             config = AppConfig.load()
             def one(provider):
                 try:
-                    if provider in TERMINAL_PROVIDERS or provider == "opencode":
+                    if provider in TERMINAL_PROVIDERS or provider in ("opencode", "gemini"):
                         # No shared quota exists; never borrow another provider's.
                         return provider, (None, None)
                     elif provider == "antigravity":
@@ -1328,6 +1328,9 @@ class TargetPicker(Gtk.Window):
                 continue
             if provider == 'opencode':
                 lines.append(title + ': local chats · quota per model provider · see provider tab')
+                continue
+            if provider == 'gemini':
+                lines.append(title + ': local chats · no shared quota check · see provider tab')
                 continue
             quota = self.quotas.get(provider)
             if quota is None:

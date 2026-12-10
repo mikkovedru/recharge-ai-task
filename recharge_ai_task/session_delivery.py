@@ -126,6 +126,9 @@ def active_session(target):
         elif target.provider == "opencode":
             if name not in {"opencode", "opencode.exe"}:
                 continue
+        elif target.provider == "gemini":
+            if name not in {"gemini", "gemini.exe", "gemini.cmd", "node"}:
+                continue
         elif not name.startswith("claude" if target.provider == "claude" else "muse"):
             continue
         try:
@@ -165,6 +168,28 @@ def active_session(target):
                     return True
                 if not ids and target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
                     return True  # An interactive owner with an unknown chat is unsafe to duplicate.
+                continue
+            if target.provider == "gemini":
+                if name == "node" and not any("gemini" in arg.lower() for arg in args[:2]):
+                    continue
+                if any(arg in ("--version", "--help", "-h") for arg in args[1:]):
+                    continue
+                ids = []
+                bare_resume = False
+                for index, arg in enumerate(args):
+                    if arg in ("--resume", "-r"):
+                        following = args[index + 1] if index + 1 < len(args) else ""
+                        if following and not following.startswith("-"):
+                            ids.append(following)
+                        else:
+                            bare_resume = True  # `--resume` alone means latest in this directory.
+                    elif arg.startswith(("--resume=", "-r=")):
+                        ids.append(arg.split("=", 1)[1])
+                if target.id in ids:
+                    return True
+                if bare_resume or not ids:
+                    if target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
+                        return True  # An interactive owner with an unknown chat is unsafe to duplicate.
                 continue
             if target.provider == "opencode":
                 from .opencode import NONINTERACTIVE_SUBCOMMANDS
@@ -246,6 +271,13 @@ def session_command(target, *, message=None):
                 [executable, "api", "post", f"/api/session/{target.id}/prompt",
                  "--data", json.dumps({"text": message}, ensure_ascii=False)])
         env = _opencode_env(target)
+    elif target.provider == "gemini":
+        from .google_ai import discover_google_cli
+        executable = discover_google_cli("gemini", config.gemini_path)
+        args = ([executable, "--resume", target.id] if message is None else
+                [executable, "--resume", target.id, "--output-format", "stream-json",
+                 "-p", message])
+        env = {**os.environ, "GEMINI_CLI_HOME": str(Path(target.instance).expanduser().parent)}
     else:
         raise ValueError("Unsupported CLI session provider")
     # Saved general CLI arguments can name a different session or change its
@@ -1012,6 +1044,106 @@ def _continue_opencode(fresh, message, *, timeout=300, manual=False):
             os.close(claim)
 
 
+def _continue_gemini(fresh, message, *, timeout=300, manual=False):
+    """Continue a saved Gemini chat headlessly with `gemini --resume <id> -p`.
+
+    Acceptance is the streamed user-message event plus the persisted user
+    record in the session file; the turn then keeps running in the
+    background under the claim lock, so confirmation is prompt instead of
+    waiting for the whole model turn to finish.
+    """
+    from .google_ai import gemini_user_count
+    if not fresh.cwd or not Path(fresh.cwd).is_dir():
+        raise RuntimeError("This chat's project directory is unavailable")
+    if not manual and fresh.task_status == "Running":
+        from .target_delivery import DeliverySkipped
+        raise DeliverySkipped("skip automatic message: task is already running", target=fresh)
+    with _lock:
+        if active_session(fresh):
+            raise RuntimeError("This Gemini chat is already open or running; use its existing terminal")
+        args, env = session_command(fresh, message=message)
+        directory = config_dir() / "session-runs"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        claim = _claim_session(fresh, directory)
+        try:
+            descriptor, filename = tempfile.mkstemp(prefix=time.strftime("%Y-%m-%d_") + "gemini-", suffix=".log", dir=directory)
+        except Exception:
+            os.close(claim)
+            raise
+        before_count = gemini_user_count(fresh.endpoint)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                process = subprocess.Popen(args, cwd=fresh.cwd, env=env, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT,
+                    start_new_session=sys.platform != "win32",
+                    **({"pass_fds": (claim,)} if sys.platform != "win32" else {}))
+        except Exception:
+            os.close(claim)
+            raise
+        _jobs[fresh.key] = process
+
+    def finish():
+        process.wait()
+        os.close(claim)
+        with _lock:
+            if _jobs.get(fresh.key) is process:
+                _jobs.pop(fresh.key, None)
+    threading.Thread(target=finish, daemon=True).start()
+
+    def recorded():
+        return before_count >= 0 and gemini_user_count(fresh.endpoint) > before_count
+
+    def scan_log():
+        user_seen = False
+        error = ""
+        result_ok = False
+        try:
+            with open(filename, "r", encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    if record.get("type") == "message" and record.get("role") == "user" \
+                            and record.get("content") == message:
+                        user_seen = True
+                    elif record.get("type") == "error" and record.get("severity") == "error":
+                        error = str(record.get("message") or "").strip() or error
+                    elif record.get("type") == "result":
+                        result_ok = record.get("status") == "success"
+        except OSError:
+            pass
+        return user_seen, error, result_ok
+
+    deadline = time.monotonic() + timeout
+    while True:
+        user_seen, error, result_ok = scan_log()
+        if user_seen and recorded():
+            return f"Gemini accepted the message in saved chat {fresh.id}"
+        rc = process.poll()
+        if error and not user_seen:
+            raise RuntimeError(f"Gemini rejected the continuation: {error}. See {filename}")
+        if rc is not None:
+            if recorded() and result_ok:
+                return f"Gemini accepted the message in saved chat {fresh.id}"
+            if recorded():
+                raise RuntimeError(
+                    f"Gemini recorded the message in chat {fresh.id}, but the run failed"
+                    f"{': ' + error if error else ''}. The message is visible in the chat; "
+                    f"see {filename}")
+            raise RuntimeError(f"Gemini exited before prompt acceptance{': ' + error if error else ''}. See {filename}")
+        if time.monotonic() >= deadline:
+            _terminate_process(process)
+            if recorded():
+                raise DeliveryUncertain(
+                    f"Gemini recorded the message in chat {fresh.id} but acceptance was not "
+                    f"confirmed in time; check the chat before retrying. See {filename}")
+            raise RuntimeError(f"Gemini timed out before recording the message. See {filename}")
+        time.sleep(0.1)
+
+
 def continue_session(target, message, *, timeout=None, manual=False, enter_presses=1, key_delay=0.12):
     """Start the provider's native exact-session resume without changing permissions.
 
@@ -1019,10 +1151,12 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
     matching successful result. An uncertain launch is never retried automatically.
     """
     if timeout is None:
-        timeout = 300 if target.provider == "opencode" else 45 if target.provider in ("antigravity", "claude", "muse") else 10
+        timeout = 300 if target.provider in ("opencode", "gemini") else 45 if target.provider in ("antigravity", "claude", "muse") else 10
     fresh = validate_session(target)
     if fresh.provider == "opencode":
         return _continue_opencode(fresh, message, timeout=timeout, manual=manual)
+    if fresh.provider == "gemini":
+        return _continue_gemini(fresh, message, timeout=timeout, manual=manual)
     if is_antigravity_desktop_session(fresh):
         return _deliver_antigravity_desktop(fresh, message, manual=manual,
                                             enter_presses=enter_presses, key_delay=key_delay, timeout=timeout)
