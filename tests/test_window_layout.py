@@ -122,6 +122,10 @@ def pump(w):
 def make():
     w=target_ui.TargetPicker(quit_on_close=False)
     w.set_accept_focus(False);w.set_focus_on_map(False);w.show_all();pump(w)
+    deadline=time.monotonic()+2
+    while not w.window_layout.ready and time.monotonic()<deadline:
+        pump(w)
+    assert w.window_layout.ready
     return w
 w=make();p=w.recipient_panel
 def pos(widget,parent=w):return widget.translate_coordinates(parent,0,0)
@@ -132,7 +136,7 @@ try:
     original=p.list_scroller.get_allocated_height();editor=p.editor_scroller.get_allocated_height()
     w.resize(1440,1100);pump(w)
     assert p.list_scroller.get_allocated_height()>original+100
-    assert abs(p.editor_scroller.get_allocated_height()-editor)<=3
+    assert abs(p.editor_scroller.get_allocated_height()-editor)<=3,(editor,p.editor_scroller.get_allocated_height(),w.window_layout.ready)
     for width,height in ((1400,980),(1120,820)):
         w.resize(width,height);pump(w)
         assert w.get_size().width<=width and w.get_size().height<=height

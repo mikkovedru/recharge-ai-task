@@ -36,6 +36,8 @@ A dashboard provider also has per-target action statistics. Its `Used: 0` send c
 
 GTK notebooks use inactive pages when calculating natural size. The queue page's unbounded natural-height propagation made the enclosing `fit-second` pane allocate almost all height to the editor. A fresh 1440-by-980 dashboard gave the recipient list only 60 pixels, clipping the second target and making pointer tests click the editor underneath it. Bounding the outer queue scroller's natural size restores recipient-list space. The inner list keeps its independent five-row fit and drag height; overflowing queue content remains scrollable. The queue regression now checks recipient-list space as well as list allocation, and existing expanded-preview and pointer-selection tests exercise the previously clipped targets.
 
+Initial pane restoration is asynchronous. Resize tests MUST wait for `WindowLayout.ready` before measuring an initial editor height; a fixed 200ms event pump does not establish that restoration finished. One duplicate Release job failed its editor-height comparison while the same source passed CI and the complete local GTK suite. That failure did not log the measured heights, so its exact allocation delta cannot be reconstructed. The resize test now waits for readiness, retains the original size assertions and reports the measured heights if the comparison fails again.
+
 Terminal cancellation tests must check removal of the terminal countdown, not absence of the word `remaining` everywhere: dashboard send allowances also use that word. This distinction keeps wrapped-terminal observations separate from dashboard recovery statistics.
 
 ## Best-effort terminal observations and CI diagnostics
