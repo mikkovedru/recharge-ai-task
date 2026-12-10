@@ -1,18 +1,6 @@
 # Recharge AI-task
 
-Continue selected AI tasks (by resuming goals and sending custom messages) after their quota usage limits are reset.
-
-- Is your development velocity consistently limited by AI providers' 5h/weekly quota limits?
-- Is your psychological velocity on the negative slop as well? Are you tired of fighting against this limit, running to your computer at specific time (even setting an alarm and purposefully waking up) just to restart a long-running task?
-- Do you have resets expiring soon and you want to push the current quota limits to their limited limits?
-
-Use **Recharge AI-task** program to automatically reset tasks according to your token quota limits.
-
-- Do you have a specific work plan and want to send goal continuation signals and custom messages to different tasks?
-- Do you want to limit how much those signals are being sent, so you have some tokens left for the rest of the week?
-- Do you want to do all that across different AI providers?
-
-**Recharge AI-task** is a user-friendly program for demanding AI users, made for both GUI mouse-clickers and for CLI automation-wizards.
+**Recharge AI-task** automates handling quota limits and goals/messages of different AI providers. It is a user-friendly program for demanding AI users, made for both GUI mouse-clickers and CLI automation-wizards.
 
 - Supported AI providers:
   1. **OpenAI Codex**
@@ -28,7 +16,61 @@ Use **Recharge AI-task** program to automatically reset tasks according to your 
 
 ![Recharge AI-task main screen](docs/assets/2026-11-17_Screenshot_Recharge-AI-task_Main-screen.png)
 
-The Linux dashboard brings local chats, selected targets, recovery actions, ordered per-chat queued follow-up messages and goals, provider quota and activity logs into one window. Each target can have its own message, signal limits, recovery plan, and queued next steps.
+The Linux dashboard brings the whole functionality under one roof.
+
+- send goal continuation signals, messages or both
+- existing chats or create new chats
+- global messages and custom messages (send always or only once)
+- various options to limit the amount of sent signals
+- queue sending different messages one after another in the same chat
+- activity log, colored error messages, polished and understandable interface
+
+## Legalities
+
+This is a legal automation utility tool. The program uses the abilities that are provided by AI-providers. The program works within the official rules and confinements.
+
+**We are not circumventing quota restrictions, breaking any functionality nor improperly accessing infrastructure in the way it was not designed and meant to. The intended purpose is workflow continuity rather than circumventing access restrictions.**
+
+We are simply making the use of AI providers easier, better and more efficient. Maximizing subscription quota withing a permitted allowance is absolutely legal.
+
+### An Anthropic example
+
+Anthropic has an official documentation page titled [Run Claude Code programmatically](https://code.claude.com/docs/en/headless). It documents functionality for scripting, CI/CD, unattended execution, resuming conversations, structured output and integration into build scripts.
+
+For example:
+
+```
+claude -p "Continue working on the task"
+```
+
+This is not an unofficial exploit. It is functionality deliberately provided and documented by Anthropic.
+
+Recharge AI-task is not a harness (may or may not be legal). It doesn't use modified Claude Code binary. We are not a hosted AI service that resells Claude access, with Recharge you use your local, bring-your-own-installation architecture.
+
+Its [Legal and compliance documentation](https://code.claude.com/docs/en/legal-and-compliance) says that restrictions on third-party credential use do not prevent an end user from signing in to an:
+
+> unmodified Claude Code binary with their own Claude subscription
+
+Anthropic also explicitly recognizes ordinary individual use of Claude Code and the Agent SDK in its subscription usage assumptions.
+
+## Use scenarios
+
+Continue selected AI tasks (by resuming goals and sending custom messages) after their quota usage limits are reset.
+
+- Is your development velocity consistently limited by AI providers' 5h/weekly quota limits?
+- Is your psychological velocity on the negative slop as well? Are you tired of fighting against this limit, running to your computer at specific time (even setting an alarm and purposefully waking up) just to restart a long-running task?
+- Do you have resets expiring soon and you want to push the current quota limits to their limited limits?
+
+Automatically reset tasks according to your token quota limits.
+
+- Do you have a specific work plan and want to send goal continuation signals and custom messages to different tasks?
+- Do you want to limit how much those signals are being sent, so you have some tokens left for the rest of the week?
+- Do you want to do all that across different AI providers?
+
+Better handle your goals and messages.
+
+- Do you want for several separate tasks to be done in the same chat (next one after the previous one is completed), to improve work (same context) and to save due to better usage of cache?
+- Limit work individually, chat by chat.
 
 ## Goals vs. messages
 
@@ -51,10 +93,10 @@ Get the files from [GitHub Releases](https://github.com/mikkovedru/recharge-ai-t
 | Platform | Download | Start |
 |---|---|---|
 | Linux x86_64 (Debian with glibc 2.39+ / Ubuntu 24.04 / Mint 22 family) | Linux ZIP or raw `recharge-ai-task` | Extract if needed, allow execution, then open `recharge-ai-task` |
-| Debian / Ubuntu / Mint x86_64 (glibc 2.39+) | `recharge-ai-task_1.1_amd64.deb` | Install with `sudo apt install ./recharge-ai-task_1.1_amd64.deb`, then open from the app menu |
-| Linux x86_64 AppImage (glibc 2.39+) | `recharge-ai-task-1.1-x86_64.AppImage`; `.AppImage.zsync` for updates | Allow execution, then open the AppImage; see [installation and updates](#appimage-installation-and-updates) |
-| Linux x86_64 Flatpak (host glibc 2.39+) | `recharge-ai-task-1.1-x86_64.flatpak` | Install the standalone file, then launch from the app menu |
-| Windows x86_64 | `recharge-ai-task-1.1-windows-x86_64.zip` | Extract both executables together and open `recharge-ai-task.exe` for the tray |
+| Debian / Ubuntu / Mint x86_64 (glibc 2.39+) | `recharge-ai-task_1.2_amd64.deb` | Install with `sudo apt install ./recharge-ai-task_1.2_amd64.deb`, then open from the app menu |
+| Linux x86_64 AppImage (glibc 2.39+) | `recharge-ai-task-1.2-x86_64.AppImage`; `.AppImage.zsync` for updates | Allow execution, then open the AppImage; see [installation and updates](#appimage-installation-and-updates) |
+| Linux x86_64 Flatpak (host glibc 2.39+) | `recharge-ai-task-1.2-x86_64.flatpak` | Install the standalone file, then launch from the app menu |
+| Windows x86_64 | `recharge-ai-task-1.2-windows-x86_64.zip` | Extract both executables together and open `recharge-ai-task.exe` for the tray |
 
 ### Linux vs. Windows
 
@@ -90,11 +132,11 @@ After updating from an older build, launch `/usr/bin/recharge-ai-task` once. It 
 AppImage format is really cool. Download an application, make it executable, and run! No need to install. No system libraries or system preferences are altered. No need to fight dependencies, everything needed is in one nifty file, running on all common Linux distributions.
 
 ```bash
-chmod +x recharge-ai-task-1.1-x86_64.AppImage
-./recharge-ai-task-1.1-x86_64.AppImage
+chmod +x recharge-ai-task-1.2-x86_64.AppImage
+./recharge-ai-task-1.2-x86_64.AppImage
 ```
 
-If FUSE mounting is unavailable, use `./recharge-ai-task-1.1-x86_64.AppImage --appimage-extract-and-run`. Verify the download with `sha256sum -c SHA256SUMS-appimage.txt`. The `.zsync` file is update metadata for the matching AppImage, not a program to launch. Restart Recharge after updating.
+If FUSE mounting is unavailable, use `./recharge-ai-task-1.2-x86_64.AppImage --appimage-extract-and-run`. Verify the download with `sha256sum -c SHA256SUMS-appimage.txt`. The `.zsync` file is update metadata for the matching AppImage, not a program to launch. Restart Recharge after updating.
 
 - [Gear Lever](https://gearlever.mijorus.it/docs/overview/) is recommended for graphical installation, menu integration and update management;
 - [AM/AppMan](https://github.com/ivan-hc/AM) is the CLI alternative.
@@ -110,7 +152,7 @@ See the [AppImage release and update requirements](doc/requirements/2026-11-17_a
 
 ```bash
 sha256sum -c SHA256SUMS-flatpak.txt
-flatpak install --user ./recharge-ai-task-1.1-x86_64.flatpak
+flatpak install --user ./recharge-ai-task-1.2-x86_64.flatpak
 flatpak run io.github.mikkovedru.recharge_ai_task
 ```
 

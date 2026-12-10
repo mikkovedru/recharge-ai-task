@@ -84,3 +84,16 @@ def test_release_render_reads_utf8_independently_of_windows_code_page(monkeypatc
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, 'read_text', read)
     assert 'Recharge AI-task' in render(source, repository='owner/repo', ref='v1.0')
+
+
+def test_default_notes_renderer_uses_current_version(tmp_path):
+    import subprocess
+    import sys
+    from recharge_ai_task import __version__
+    output = tmp_path / 'notes.md'
+    subprocess.run([sys.executable, str(ROOT / 'scripts/render_release_notes.py'),
+                    '--repository', 'owner/repo', '--ref', 'a' * 40, '--output', str(output)], check=True)
+    rendered = output.read_text(encoding='utf-8')
+    assert rendered.startswith(f'# Recharge AI-task {__version__}\n')
+    assert f'recharge-ai-task-{__version__}-windows-x86_64.zip' in rendered
+    assert not re.search(r'\]\(\.\.?/', rendered)
