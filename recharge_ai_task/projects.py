@@ -127,6 +127,23 @@ def load_projects(provider, profile="", targets=()):
                         continue
                     projects.append(Project("claude:" + raw_path, resolved_dir.name or raw_path, (raw_path,), provider))
                     known.add(canon)
+        elif provider == "muse":
+            try:
+                from .session_catalog import discover_sessions as _discover_muse
+                roots = []
+                for item in _discover_muse("muse").targets:
+                    if item.cwd and item.cwd not in roots:
+                        roots.append(item.cwd)
+            except Exception:
+                roots = []
+            for root in roots:
+                if not Path(root).is_dir():
+                    continue
+                canon = os.path.realpath(root)
+                if canon in known:
+                    continue
+                projects.append(Project("muse:" + root, Path(root).name or root, (root,), provider))
+                known.add(canon)
         elif provider == "gemini":
             try:
                 from .google_ai import gemini_project_paths

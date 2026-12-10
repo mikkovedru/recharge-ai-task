@@ -1,6 +1,17 @@
-# Gemini dashboard promotion
+# Gemini dashboard promotion and Muse 1.4.28 audit
 
-Date: 2026-12-10. Companion to [2026-12-10_opencode-v2-sessions.md](2026-12-10_opencode-v2-sessions.md).
+Date: 2026-12-10. Companion to [2026-12-10_opencode-v2-sessions.md](2026-12-10_opencode-v2-sessions.md), which now also records the OpenCode API-delivery correction (exact text, prompt admission confirmation instead of waiting out the turn).
+
+## Muse audit (was it terminal-only?)
+
+No. Muse was already a dashboard provider (discovery, quota tab, watch, follow-ups). Live verification against the installed `Muse Code 1.4.28` found:
+
+- Discovery works: a session created with `muse exec --provider echo --json --session-id <uuid>` appeared with its real title, project name, and directory, and validated.
+- Delivery works: `continue_session` returned acceptance for a second prompt once the test shim stopped doubling the `exec` subcommand (a shim artefact, not a product bug — the first failure was the shim injecting the word `exec` into the prompt).
+- `muse usage --json` reports "not logged in" on this machine; Recharge correctly surfaces an actionable error and assumes no recovery.
+- Defects fixed: projects only appeared after a chat was already selected — they are now derived from Muse's own session discovery; `muse attach <session-ref>` processes were not recognised as chat owners, which could have allowed a duplicate headless continuation while a terminal was attached.
+
+Remaining limits: consumer Muse app/browser chats still have no bridge; subscription quota parsing is fixture-verified (this machine is not logged in); the session-protocol terminal behind `attach` is off by default upstream.
 
 ## Gemini: terminal-only, now promoted
 

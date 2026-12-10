@@ -193,6 +193,18 @@ def test_corrupt_legacy_metadata_does_not_hide_native_projects(tmp_path, monkeyp
     assert 'Could not read saved desktop projects' in result.notice
 
 
+def test_muse_projects_derived_from_discovered_sessions(tmp_path, monkeypatch):
+    from recharge_ai_task.session_catalog import Inventory
+    repo = tmp_path / 'muse-workspace'
+    repo.mkdir()
+    found = Target('session', '11111111-2222-3333-4444-555555555555', 'Chat',
+                   provider='muse', cwd=str(repo), project_name='muse-workspace')
+    monkeypatch.setattr('recharge_ai_task.session_catalog.discover_sessions',
+                        lambda provider: Inventory([found]))
+    loaded = load_projects('muse').projects
+    assert [(p.name, p.roots) for p in loaded] == [('muse-workspace', (str(repo),))]
+
+
 def test_opencode_session_directories_keep_distinct_project_ids(tmp_path, monkeypatch):
     from contextlib import closing
     import sqlite3

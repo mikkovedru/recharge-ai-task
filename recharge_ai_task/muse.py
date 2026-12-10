@@ -15,9 +15,10 @@ from .quota import Quota, RateWindow
 
 
 DESKTOP_LIMITATION = (
-    "Muse Code continuation runs in a wrapped terminal. Start Muse Code CLI here "
-    "or run recharge-ai-task run --provider muse. Consumer Muse app/browser "
-    "chats have no supported continuation bridge in this integration."
+    "Saved Muse Code CLI chats are discovered locally and continued headlessly "
+    "(muse exec --session-id). Consumer Muse app/browser chats have no "
+    "supported continuation bridge in this integration. Wrapped terminals "
+    "(recharge-ai-task run --provider muse) are also supported."
 )
 
 

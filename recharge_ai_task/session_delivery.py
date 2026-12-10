@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from urllib.parse import quote
 
 import psutil
@@ -212,6 +213,18 @@ def active_session(target):
                 continue
             if any(arg in ("--version", "--help", "usage", "schema", "auth") for arg in args[1:]):
                 continue
+            if len(args) > 2 and args[1] == "attach":
+                refs = [arg for arg in args[2:] if not arg.startswith("-")]
+                if target.id in refs:
+                    return True
+                if refs:
+                    try:
+                        uuid.UUID(refs[0])
+                    except ValueError:
+                        if target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
+                            return True
+                    else:
+                        continue
             ids = _extract_flag_values(args, ("--resume", "-r", "--session-id", "resume"))
             if target.id in ids:
                 return True
