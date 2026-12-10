@@ -10,7 +10,7 @@ from recharge_ai_task.config import AppConfig
 from recharge_ai_task.new_chat import NewChatRequest, NewChatError
 
 
-@pytest.mark.parametrize('provider', ['claude', 'muse', 'gemini', 'opencode'])
+@pytest.mark.parametrize('provider', ['claude', 'muse', 'gemini'])
 def test_fresh_terminal_launch_uses_selected_project_and_no_saved_resume(provider, tmp_path, monkeypatch):
     project = tmp_path / 'project with spaces'
     project.mkdir()

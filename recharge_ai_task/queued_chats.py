@@ -48,6 +48,9 @@ def queue_chat(request):
     elif request.provider == "antigravity":
         from .antigravity import antigravity_cli_home
         profile = str(antigravity_cli_home())
+    elif request.provider == "opencode":
+        from .opencode import opencode_data_home
+        profile = str(opencode_data_home())
     identity = str(uuid.uuid4())
     title = (request.message or request.goal).strip().splitlines()[0][:80]
     target = Target("new_chat", identity, title, provider=request.provider, cwd=request.cwd, instance=profile,
@@ -64,7 +67,13 @@ def queue_chat(request):
     config.recipient_keys = [*keys, target.key]
     config.mode = "desktop"
     config.save()
-    return NewChatResult("New chat queued in Targets & actions. It will be created only while monitoring is on, after quota is verified and the grace period has passed.", target)
+    if request.provider == "opencode":
+        detail = ("New chat queued in Targets & actions. It will be created while monitoring is on, "
+                  "after the grace period. OpenCode has no shared quota to verify; its model provider decides limits.")
+    else:
+        detail = ("New chat queued in Targets & actions. It will be created only while monitoring is on, "
+                  "after quota is verified and the grace period has passed.")
+    return NewChatResult(detail, target)
 
 
 def hydrate(target):
@@ -168,6 +177,16 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
                     completed.add("goal")
                 elif goal:
                     budget.confirm_goal()
+                phase = "started"
+                _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=os.getpid())
+                return DeliveryResult(hydrate(target), True, created.detail, completed_actions=tuple(sorted(completed)))
+            elif target.provider == "opencode":
+                # No shared quota exists to gate on; the OpenCode monitor
+                # worker calls this only after its grace period. OpenCode has
+                # no native Goals, so the initial message is the only action.
+                created = budget.perform("prompt", lambda: start_chat(request, allocated=allocated))
+                actual = created.target
+                completed.add("prompt")
                 phase = "started"
                 _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=os.getpid())
                 return DeliveryResult(hydrate(target), True, created.detail, completed_actions=tuple(sorted(completed)))

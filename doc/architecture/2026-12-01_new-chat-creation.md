@@ -34,7 +34,7 @@ After verified quota/grace checks, Antigravity new-chat startup runs `agy [--pro
 
 After verified quota/grace checks, Claude and Muse message startup opens a fresh interactive terminal through Recharge's `run --no-goal` wrapper in the chosen folder. Executable overrides come from settings; saved provider arguments are omitted because they can select an existing session. Native project trust, sign-in and permission policies are preserved. Process arguments are vectors without shell interpolation. A launched terminal is not proof of prompt acceptance: its task remains explicitly unconfirmed, consumes the uncertain allowance, and is never automatically launched a second time. Select its subsequently discovered saved chat for ordinary recovery.
 
-The terminal command adapters also support Gemini and OpenCode, but the monitored queue cannot launch them without a verified quota API. Development checkouts add their package root to the child import path so changing the working directory does not break the wrapper.
+The terminal command adapters also support Gemini and OpenCode. The monitored queue cannot launch Gemini without a verified quota API; OpenCode new chats are created headlessly by the OpenCode monitor after its grace period (no shared quota exists to verify), as described in [2026-12-10_opencode-v2-sessions.md](../investigations/2026-12-10_opencode-v2-sessions.md). Development checkouts add their package root to the child import path so changing the working directory does not break the wrapper.
 
 ## Persistence findings and verification limits
 

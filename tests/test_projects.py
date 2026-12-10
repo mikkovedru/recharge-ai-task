@@ -191,3 +191,25 @@ def test_corrupt_legacy_metadata_does_not_hide_native_projects(tmp_path, monkeyp
     result = load_projects('codex', str(tmp_path))
     assert result.projects[0].id == 'p'
     assert 'Could not read saved desktop projects' in result.notice
+
+
+def test_opencode_session_directories_keep_distinct_project_ids(tmp_path, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+
+    home = tmp_path / 'opencode'
+    home.mkdir()
+    monkeypatch.setenv('OPENCODE_DATA_HOME', str(home))
+    roots = [tmp_path / name for name in ('worktree', 'moved', 'another-folder')]
+    for root in roots:
+        root.mkdir()
+    with closing(sqlite3.connect(home / 'opencode.db')) as db, db:
+        db.execute('CREATE TABLE project (id TEXT, worktree TEXT, name TEXT)')
+        db.execute('INSERT INTO project VALUES (?, ?, ?)', ('p1', str(roots[0]), 'Workspace'))
+        db.execute('CREATE TABLE session_v2 (project_id TEXT, directory TEXT)')
+        db.executemany('INSERT INTO session_v2 VALUES (?, ?)', [('p1', str(root)) for root in roots[1:]])
+    loaded = load_projects('opencode').projects
+    by_id = {project.id: project for project in loaded}
+    assert len(loaded) == len(by_id) == 3
+    assert by_id['opencode:p1'].roots == (str(roots[0]),)
+    assert {root for project in by_id.values() for root in project.roots} == {str(root) for root in roots}

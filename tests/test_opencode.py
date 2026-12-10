@@ -1,4 +1,6 @@
 """OpenCode terminal launch, recovery, isolation and documented limitations."""
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -42,15 +44,17 @@ def test_cli_settings_and_arguments_are_independent(monkeypatch):
     assert captured[1].opencode_path == '/other' and captured[1].opencode_args == ['--continue']
 
 
-def test_no_codex_quota_or_discovery_fallback(monkeypatch, capsys):
+def test_no_codex_quota_or_discovery_fallback(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(cli, 'discover_codex', lambda *_: pytest.fail('Codex discovery'))
     monkeypatch.setattr(targets, 'discover_windows', lambda *_: pytest.fail('Guessed desktop identity'))
     assert cli.main(['quota', '--provider', 'opencode']) == 1
     assert 'model provider' in capsys.readouterr().err
+    # Discovery reads only the local OpenCode store (empty fixture here),
+    # never Codex windows or another provider's quota.
     inventory = targets.discover_targets('opencode')
-    assert not inventory.targets and 'wrapped interactive terminal' in inventory.warnings[0]
+    assert not inventory.targets and not inventory.warnings
     assert watch.run_desktop_watch(watch.WatchConfig(provider='opencode')) == 1
-    assert 'wrapped interactive terminal' in capsys.readouterr().err
+    assert 'Choose signal targets first' in capsys.readouterr().err
 
 
 def test_installed_provider_detection(monkeypatch, tmp_path):
@@ -202,3 +206,210 @@ def test_opencode_split_limit_after_native_retry_quota_banner_subcommands_and_pr
     monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'xdg-opencode'))
     loaded = projects.load_projects('opencode').projects
     assert [(p.name, p.roots) for p in loaded] == [('My OpenCode App', (str(repo),))]
+
+
+def _opencode_fixture(tmp_path, monkeypatch):
+    """Build a V2-shaped opencode.db under the isolated XDG_DATA_HOME."""
+    import json, os, sqlite3, time
+    home = Path(os.environ['XDG_DATA_HOME']) / 'opencode'
+    home.mkdir(parents=True, exist_ok=True)
+    repo = tmp_path / 'repo-one'; repo.mkdir(exist_ok=True)
+    moved = tmp_path / 'repo-moved'; moved.mkdir(exist_ok=True)
+    now_ms = int(time.time() * 1000)
+    db_path = home / 'opencode.db'
+    with sqlite3.connect(db_path) as db:
+        db.execute("CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT, name TEXT, time_archived INTEGER)")
+        db.execute("INSERT INTO project VALUES ('p1', ?, NULL, NULL)", (str(repo),))
+        db.execute("""CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT,
+            slug TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER,
+            time_idle INTEGER, idle_outcome TEXT, time_archived INTEGER)""")
+        db.execute("""CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+            time_created INTEGER, data TEXT)""")
+        sessions = [
+            ('ses_top', 'p1', None, 'happy-otter', str(repo), 'Real chat title', now_ms - 5000, now_ms - 4000, now_ms - 4000, 'succeeded', None),
+            ('ses_child', 'p1', 'ses_top', 'child-slug', str(repo), 'Subagent work', now_ms - 3000, now_ms - 2000, now_ms - 2000, 'succeeded', None),
+            ('ses_arch', 'p1', None, 'old-slug', str(repo), 'Archived chat', now_ms - 9000, now_ms - 8000, now_ms - 8000, 'succeeded', now_ms),
+            ('ses_untitled', 'p-moved-missing', None, 'quiet-fox', str(moved), None, now_ms - 2000, now_ms - 1000, None, None, None),
+            ('ses_quota', 'missing-project', None, 'limited-fox', str(moved), 'Stopped by quota', now_ms - 7000, now_ms - 6000, now_ms - 6000, 'failed', None),
+        ]
+        db.executemany("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?)", sessions)
+        db.execute("INSERT INTO session_message VALUES ('m1','ses_untitled','user',?,?)",
+                   (now_ms - 2000, json.dumps({"text": "Please fix the flaky rendering test"})))
+        db.execute("INSERT INTO session_message VALUES ('m0','ses_top','idle',?,?)",
+                   (now_ms - 4000, json.dumps({"outcome": "succeeded"})))
+        db.execute("INSERT INTO session_message VALUES ('m2','ses_quota','idle',?,?)",
+                   (now_ms - 6000, json.dumps({"outcome": "failed",
+                       "error": {"type": "provider.quota", "message": "Free usage limit reached"}})))
+    return home, repo, moved
+
+
+def test_dashboard_discovery_titles_projects_and_filtering(tmp_path, monkeypatch):
+    from recharge_ai_task import session_catalog
+    home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
+    inventory = targets.discover_targets('opencode')
+    by_id = {t.id: t for t in inventory.targets}
+    assert set(by_id) == {'ses_top', 'ses_untitled', 'ses_quota'}  # child + archived skipped
+    assert by_id['ses_top'].title == 'Real chat title'
+    assert by_id['ses_top'].project_name == 'repo-one'  # name is NULL -> worktree basename
+    assert by_id['ses_top'].cwd == str(repo)
+    assert by_id['ses_top'].provider == 'opencode' and by_id['ses_top'].kind == 'session'
+    assert by_id['ses_top'].endpoint == str(home / 'opencode.db')
+    assert by_id['ses_untitled'].title == 'Please fix the flaky rendering test'  # first user message
+    assert by_id['ses_untitled'].project_name == 'repo-moved'  # session directory basename
+    assert by_id['ses_quota'].task_status == 'Error' and by_id['ses_quota'].project_name == 'repo-moved'
+    fresh = session_catalog.validate_session(by_id['ses_top'])
+    assert fresh.title == 'Real chat title'
+    assert session_catalog.quota_profile_matches(by_id['ses_top'])
+    assert opencode.session_limit_state(home, 'ses_quota') == 'quota'
+    assert opencode.session_limit_state(home, 'ses_top') == 'idle'
+    assert opencode.user_message_count(home, 'ses_top') == 0
+    # Session-derived project surfaces even though its directory is not the stored worktree.
+    from recharge_ai_task import projects
+    loaded = projects.load_projects('opencode').projects
+    assert {p.name for p in loaded} == {'repo-one', 'repo-moved'}
+
+
+def test_legacy_json_storage_discovery(tmp_path, monkeypatch):
+    import json, os, time
+    home = Path(os.environ['XDG_DATA_HOME']) / 'opencode'
+    folder = home / 'storage' / 'session' / 'proj1'
+    folder.mkdir(parents=True)
+    repo = tmp_path / 'legacy-repo'; repo.mkdir()
+    now_ms = int(time.time() * 1000)
+    (folder / 'ses_legacy.json').write_text(json.dumps({
+        "id": "ses_legacy", "title": "Old JSON chat", "directory": str(repo),
+        "time": {"created": now_ms - 2000, "updated": now_ms - 1000}}))
+    (folder / 'ses_child.json').write_text(json.dumps({
+        "id": "ses_child", "parentID": "ses_legacy", "title": "Child", "directory": str(repo),
+        "time": {"created": now_ms - 1000, "updated": now_ms}}))
+    inventory = targets.discover_targets('opencode')
+    assert [(t.id, t.title, t.project_name) for t in inventory.targets] == [
+        ('ses_legacy', 'Old JSON chat', 'legacy-repo')]
+
+
+def _fake_opencode(tmp_path, monkeypatch, *, fail=False):
+    import os
+    capture = tmp_path / 'capture.json'
+    fake = tmp_path / 'fake-opencode'
+    fake.write_text(f'''#!{sys.executable}
+import json, os, sqlite3, sys, time
+args = sys.argv[1:]
+stdin_text = sys.stdin.read()
+open({str(capture)!r}, "w").write(json.dumps({{"args": args, "stdin": stdin_text, "cwd": os.getcwd()}}))
+sid = args[args.index("--session") + 1] if "--session" in args else "ses_new"
+message = args[-1] if args and not args[-1].startswith("-") else ""
+home = os.path.join(os.environ["XDG_DATA_HOME"], "opencode")
+db = sqlite3.connect(os.path.join(home, "opencode.db"))
+db.execute("INSERT OR IGNORE INTO session_v2 (id, project_id, slug, directory, title, time_created, time_updated) VALUES (?,?,?,?,?,?,?)",
+           (sid, "p1", "fake-slug", os.getcwd(), None, int(time.time()*1000), int(time.time()*1000)))
+db.execute("INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?,?,?,?,?)",
+           ("msg" + str(time.time_ns()), sid, "user", int(time.time()*1000), json.dumps({{"text": message}})))
+db.commit(); db.close()
+if {fail!r}:
+    print(json.dumps({{"type": "error", "sessionID": sid, "error": {{"type": "provider.quota", "message": "Free usage limit reached"}}}}))
+    raise SystemExit(1)
+print(json.dumps({{"type": "text", "sessionID": sid, "part": {{"type": "text", "text": "OK"}}}}))
+''')
+    fake.chmod(0o755)
+    monkeypatch.setenv('FAKE_CAPTURE', str(capture))
+    AppConfig(opencode_path=str(fake)).save()
+    return fake, capture
+
+
+def test_headless_delivery_records_message_and_devnull_stdin(tmp_path, monkeypatch):
+    from recharge_ai_task import session_delivery
+    home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
+    fake, capture = _fake_opencode(tmp_path, monkeypatch)
+    target = next(t for t in targets.discover_targets('opencode').targets if t.id == 'ses_top')
+    detail = session_delivery.continue_session(target, 'Resume the rendering work', manual=True, timeout=20)
+    assert 'accepted' in detail
+    seen = json.loads(capture.read_text())
+    assert seen['args'] == ['run', '--session', 'ses_top', '--format', 'json', 'Resume the rendering work']
+    assert seen['stdin'] == '', 'opencode run appends piped stdin to the message'
+    assert seen['cwd'] == str(repo)
+    assert opencode.user_message_count(home, 'ses_top') == 1
+    # Opening a chat uses the interactive resume form.
+    args, _env = session_delivery.session_command(target)
+    assert args == [str(fake), '--session', 'ses_top']
+
+
+def test_headless_delivery_quota_failure_is_named_not_uncertain(tmp_path, monkeypatch):
+    from recharge_ai_task import session_delivery
+    home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
+    _fake_opencode(tmp_path, monkeypatch, fail=True)
+    target = next(t for t in targets.discover_targets('opencode').targets if t.id == 'ses_top')
+    with pytest.raises(RuntimeError, match='Free usage limit reached'):
+        session_delivery.continue_session(target, 'Continue please', manual=True, timeout=20)
+    assert opencode.user_message_count(home, 'ses_top') == 1  # recorded despite provider failure
+
+
+def test_new_opencode_chat_headless_creation(tmp_path, monkeypatch):
+    from recharge_ai_task import new_chat
+    home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
+    _fake_opencode(tmp_path, monkeypatch)
+    allocated = []
+    result = new_chat.start_chat(new_chat.NewChatRequest('opencode', str(repo), message='Start the new work'),
+                                 allocated=allocated.append)
+    assert result.target is not None and result.target.provider == 'opencode'
+    assert result.target.id.startswith('ses_recharge_')
+    assert [t.id for t in allocated] == [result.target.id]
+    assert opencode.user_message_count(home, result.target.id) == 1
+    assert result.target.cwd == str(repo.resolve()) or result.target.cwd == str(repo)
+
+
+def test_watch_resumes_only_quota_stopped_sessions(tmp_path, monkeypatch):
+    from recharge_ai_task.target_delivery import DeliveryResult
+    from recharge_ai_task.pty_backend import StopEvent
+    home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
+    found = {t.id: t for t in targets.discover_targets('opencode').targets}
+    quota_target = found['ses_quota'].with_preferences(
+        type('S', (), {'send_prompt': True, 'send_goal': False, 'custom_prompt': None,
+                       'custom_prompt_once': '', 'prompt_limit': None, 'goal_limit': None})())
+    AppConfig(mode='desktop', provider='opencode', desktop_targets=[quota_target.to_dict()],
+              recipient_keys=[quota_target.key]).save()
+    stop = StopEvent()
+    calls = []
+    def fake_send_signals(ts, message, **kwargs):
+        calls.append(([t.id for t in ts], message))
+        stop.set()
+        return [DeliveryResult(ts[0], True, 'accepted')]
+    monkeypatch.setattr(watch, 'send_signals', fake_send_signals)
+    config = watch.WatchConfig(provider='opencode', desktop_targets=(quota_target,),
+                               grace_seconds=0, poll_seconds=1,
+                               settings_provider=AppConfig.load)
+    assert watch.run_desktop_watch(config, stop) == 0
+    assert calls == [(['ses_quota'], AppConfig.load().continue_prompt)]
+
+
+def test_provider_status_and_followup_capability(tmp_path, monkeypatch):
+    from recharge_ai_task import provider_monitor
+    from recharge_ai_task.followup_queue import provider_queue_capability, add_followup
+    from recharge_ai_task.config import TERMINAL_PROVIDERS
+    assert 'opencode' not in TERMINAL_PROVIDERS
+    home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
+    found = {t.id: t for t in targets.discover_targets('opencode').targets}
+    target = found['ses_top']
+    config = AppConfig()
+    status = provider_monitor.provider_status(
+        'opencode', targets=[target], config=config, usage={}, quota=None,
+        installed=True, now=0)
+    assert status['terminal_only'] is False and status['windows'] == []
+    assert 'No shared quota' in status['availability']
+    assert status['selection'].startswith('1 selected target')
+    cap = provider_queue_capability(target)
+    assert cap.supported and not cap.supports_goal and not cap.native_messages
+    item = add_followup(target, kind='message', text='Then run the tests')
+    assert item.status == 'queued'
+    with pytest.raises(ValueError, match='does not support queued Goals'):
+        add_followup(target, kind='goal', text='Ship it')
+
+
+def test_watcher_new_reset_phrasings():
+    watcher = opencode.OpenCodeLimitWatcher()
+    hit = watcher.feed('Usage limit reached; resets at 4:30 PM\n')
+    assert hit is not None and hit[1] == '4:30 PM'
+    watcher.reset()
+    hit = watcher.feed('Rate limit exceeded; retry after 3 minutes\n')
+    assert hit is not None and hit[1] == '3 minutes'
+    watcher.reset()
+    assert watcher.feed('Free usage limit reached. Subscribe to continue.\n') is None  # no time invented

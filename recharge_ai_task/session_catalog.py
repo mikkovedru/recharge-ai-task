@@ -446,7 +446,182 @@ def read_session(path, provider, home, *, claude_index=None, muse_index=None):
     return result
 
 
+def _opencode_ms(value):
+    from .opencode import _epoch
+    return _epoch(value)
+
+
+def _read_opencode_sessions(home, *, session_id=None):
+    """Read top-level OpenCode sessions from opencode.db (V2 session_v2, V1 session).
+
+    Titles come from the session row, then the first user message, then the
+    slug. Project names come from the project row, then its worktree
+    basename, then the session directory basename. Child/subagent sessions
+    (parent_id set) and archived sessions are skipped, matching Claude/Muse.
+    """
+    from .opencode import _connect, opencode_data_home
+    home = Path(home or opencode_data_home())
+    targets = []
+    db, db_path = _connect(home)
+    if db is None:
+        return _read_opencode_json_sessions(home, session_id=session_id)
+    try:
+        tables = {r[0] for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session_v2','session','project','session_message')")}
+        table = "session_v2" if "session_v2" in tables else ("session" if "session" in tables else None)
+        if table is None:
+            return _read_opencode_json_sessions(home, session_id=session_id)
+        columns = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        if not {"id", "directory"} <= columns:
+            return _read_opencode_json_sessions(home, session_id=session_id)
+        projects = {}
+        if "project" in tables:
+            pcols = {r[1] for r in db.execute("PRAGMA table_info(project)")}
+            if {"id", "worktree"} <= pcols:
+                wanted = [c for c in ("id", "worktree", "name") if c in pcols]
+                for row in db.execute(f"SELECT {','.join(wanted)} FROM project"):
+                    record = dict(zip(wanted, row))
+                    if isinstance(record.get("id"), str):
+                        projects[record["id"]] = record
+        wanted = [c for c in (
+            "id", "project_id", "parent_id", "slug", "directory", "title",
+            "time_created", "time_updated", "time_idle", "idle_outcome", "time_archived",
+        ) if c in columns]
+        query = f"SELECT {','.join(wanted)} FROM {table}"
+        params = ()
+        clauses = []
+        if "parent_id" in columns:
+            clauses.append("(parent_id IS NULL OR parent_id='')")
+        if "time_archived" in columns:
+            clauses.append("time_archived IS NULL")
+        if session_id is not None:
+            clauses.append("id=?")
+            params = (session_id,)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        order = "time_updated DESC" if "time_updated" in columns else "id"
+        query += f" ORDER BY {order}"
+        rows = [dict(zip(wanted, row)) for row in db.execute(query, params)]
+
+        first_user = {}
+        started_sessions = set()
+        if "session_message" in tables and rows:
+            try:
+                for sid, data in db.execute(
+                        "SELECT session_id,data FROM session_message WHERE type='user' ORDER BY time_created ASC"):
+                    started_sessions.add(sid)
+                    if sid in first_user or not isinstance(data, str):
+                        continue
+                    try:
+                        payload = json.loads(data)
+                    except ValueError:
+                        continue
+                    text = payload.get("text") if isinstance(payload, dict) else None
+                    if not isinstance(text, str):
+                        content = payload.get("content") if isinstance(payload, dict) else None
+                        text = " ".join(p.get("text", "") for p in content or []
+                                        if isinstance(p, dict) and p.get("type") == "text") or None
+                    if text and text.strip():
+                        first_user[sid] = _title(text)
+            except sqlite3.Error:
+                pass
+    finally:
+        db.close()
+
+    for row in rows:
+        sid = row.get("id")
+        if not isinstance(sid, str) or not sid:
+            continue
+        cwd = row.get("directory") if isinstance(row.get("directory"), str) else ""
+        project = projects.get(row.get("project_id") or "", {})
+        if not cwd and isinstance(project.get("worktree"), str):
+            cwd = project["worktree"]
+        if not cwd:
+            continue  # Do not guess project paths.
+        proj_name = _title(project.get("name")) if isinstance(project.get("name"), str) else ""
+        if not proj_name and isinstance(project.get("worktree"), str) and project["worktree"].strip("/"):
+            proj_name = Path(project["worktree"]).name
+        if not proj_name:
+            proj_name = Path(cwd).name
+        updated = _opencode_ms(row.get("time_updated")) or _opencode_ms(row.get("time_created"))
+        title = (_title(row.get("title")) if isinstance(row.get("title"), str) else ""
+                 or first_user.get(sid, "")
+                 or (row.get("slug") if isinstance(row.get("slug"), str) and row["slug"].strip() else "")
+                 or sid)
+        idle_at = _opencode_ms(row.get("time_idle")) if "time_idle" in row else None
+        outcome = row.get("idle_outcome") if isinstance(row.get("idle_outcome"), str) else ""
+        if idle_at is None and "time_idle" in columns and sid in started_sessions:
+            task_status = "Running"
+        elif outcome == "failed":
+            task_status = "Error"
+        elif outcome == "succeeded" or idle_at is not None:
+            task_status = "Saved"
+        else:
+            task_status = "Saved"
+        targets.append(Target(
+            "session", sid, title,
+            instance=str(home.resolve()), endpoint=str(db_path.resolve()), cwd=cwd,
+            status="Saved OpenCode session", task_status=task_status,
+            goal_status="Unavailable", last_active_at=updated,
+            provider="opencode", project_name=proj_name,
+        ))
+    return targets
+
+
+def _read_opencode_json_sessions(home, *, session_id=None):
+    """Legacy OpenCode V1 JSON storage fallback: storage/session/<project>/*.json."""
+    home = Path(home)
+    root = home / "storage" / "session"
+    if not root.is_dir():
+        return []
+    targets = []
+    try:
+        resolved_root = root.resolve()
+        resolved_home = home.resolve()
+    except OSError:
+        return []
+    for path in sorted(root.glob("*/*.json")):
+        try:
+            if path.is_symlink() or not path.resolve().is_relative_to(resolved_home) \
+                    or not path.resolve().is_relative_to(resolved_root):
+                continue
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        sid = data.get("id")
+        if not isinstance(sid, str) or not sid or data.get("parentID"):
+            continue
+        if session_id is not None and sid != session_id:
+            continue
+        times = data.get("time") if isinstance(data.get("time"), dict) else {}
+        if times.get("archived"):
+            continue
+        cwd = data.get("directory") if isinstance(data.get("directory"), str) else ""
+        if not cwd:
+            continue
+        title = _title(data.get("title")) or sid
+        targets.append(Target(
+            "session", sid, title,
+            instance=str(resolved_home), endpoint=str(path.resolve()), cwd=cwd,
+            status="Saved OpenCode session", task_status="Saved",
+            goal_status="Unavailable",
+            last_active_at=_opencode_ms(times.get("updated")) or _opencode_ms(times.get("created")),
+            provider="opencode", project_name=Path(cwd).name,
+        ))
+    return targets
+
+
 def discover_sessions(provider):
+    if provider == "opencode":
+        from .opencode import opencode_data_home
+        result = Inventory()
+        try:
+            result.targets.extend(_read_opencode_sessions(opencode_data_home()))
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            result.warnings.append(f"OpenCode session metadata unavailable: {exc}")
+        return result
     if provider == "antigravity":
         from .antigravity import antigravity_app_home, antigravity_cli_home
         result = Inventory()
@@ -504,6 +679,23 @@ def discover_sessions(provider):
 def validate_session(target):
     path = Path(target.endpoint)
     root = Path(target.instance)
+    if target.provider == "opencode":
+        resolved_path = path.resolve()
+        legacy_root = (root / "storage" / "session").resolve()
+        legacy = (resolved_path.is_relative_to(legacy_root)
+                  and len(resolved_path.relative_to(legacy_root).parts) == 2
+                  and path.suffix == ".json")
+        if path.is_symlink() or not root or (resolved_path != (root / "opencode.db").resolve() and not legacy):
+            raise ValueError("Session transcript does not belong to its provider profile")
+        matches = _read_opencode_sessions(root, session_id=target.id)
+        fresh = matches[0] if len(matches) == 1 else None
+        if fresh is None or fresh.id != target.id or Path(fresh.endpoint).resolve() != resolved_path:
+            raise ValueError("Session identity or project changed; refresh the chat list")
+        if target.cwd and fresh.cwd and os.path.realpath(fresh.cwd) != os.path.realpath(target.cwd):
+            raise ValueError("Session identity or project changed; refresh the chat list")
+        elif bool(target.cwd) != bool(fresh.cwd):
+            raise ValueError("Session identity or project changed; refresh the chat list")
+        return fresh
     if target.provider == "antigravity":
         from .antigravity import antigravity_app_home
         expected = root / "conversations"
@@ -551,6 +743,9 @@ def quota_profile_matches(target):
             return False
         resolved = Path(target.instance).resolve()
         return resolved in {antigravity_cli_home().resolve(), antigravity_app_home().resolve()}
+    elif target.provider == "opencode":
+        from .opencode import opencode_data_home
+        expected = opencode_data_home()
     else:
         return True
     return bool(target.instance) and Path(target.instance).resolve() == expected.resolve()

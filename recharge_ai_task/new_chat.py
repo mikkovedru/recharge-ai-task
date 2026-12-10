@@ -92,7 +92,7 @@ def terminal_command(request, config):
         return [discover_google_cli(provider, getattr(config, provider + "_path")), "-i=" + message]
     if provider == "opencode":
         from .opencode import discover_opencode
-        return [discover_opencode(config.opencode_path), "--prompt=" + message]
+        return [discover_opencode(config.opencode_path), "--prompt", message]
     raise ValueError("Unsupported provider")
 
 
@@ -290,6 +290,84 @@ def _create_antigravity(request, cwd, *, allocated=None, timeout=45):
         time.sleep(0.05)
 
 
+def _create_opencode(request, cwd, *, allocated=None, timeout=300):
+    """Create a fresh OpenCode chat headlessly via `opencode run --session`.
+
+    The session identity is chosen up front and retained through the
+    allocated callback, so a provider quota failure still leaves a known,
+    discoverable chat with the recorded user message instead of an orphan.
+    """
+    import time
+
+    from .codex_ipc import DeliveryUncertain
+    from .config import config_dir
+    from .opencode import discover_opencode, opencode_data_home, user_message_count
+    from .session_catalog import _read_opencode_sessions
+    from .session_delivery import _opencode_env
+
+    config = AppConfig.load()
+    executable = discover_opencode(config.opencode_path)
+    session_id = "ses_recharge_" + uuid.uuid4().hex[:24]
+    message = request.message.strip()
+    title = message.splitlines()[0][:80] if message else "New chat"
+    home = opencode_data_home()
+    target = Target(
+        "session", session_id, title,
+        instance=str(home), endpoint=str(home / "opencode.db"), cwd=cwd,
+        status="Saved OpenCode session", task_status="Running",
+        goal_status="Unavailable", last_active_at=time.time(),
+        provider="opencode",
+        project_name=request.project_name or Path(cwd).name,
+        send_prompt=False, send_goal=False,
+    )
+    args = [executable, "run", "--session", session_id, "--format", "json", message]
+    env = _opencode_env(target)
+    directory = config_dir() / "session-runs"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    import tempfile
+    descriptor, filename = tempfile.mkstemp(
+        prefix=time.strftime("%Y-%m-%d_") + "opencode-new-", suffix=".log", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            process = subprocess.Popen(
+                args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT,
+                start_new_session=sys.platform != "win32",
+            )
+    except OSError as exc:
+        raise NewChatError(f"Could not launch OpenCode: {exc}") from exc
+    if allocated:
+        allocated(target)
+    deadline = time.monotonic() + timeout
+    while True:
+        rc = process.poll()
+        if rc is not None:
+            from .session_delivery import _opencode_error_from_log
+            error = _opencode_error_from_log(filename)
+            recorded = user_message_count(home, session_id) > 0
+            matches = []
+            try:
+                matches = _read_opencode_sessions(home, session_id=session_id)
+            except Exception:
+                pass
+            if matches:
+                target = replace(matches[0], send_prompt=False, send_goal=False)
+            if rc == 0 and recorded:
+                return NewChatResult("Created OpenCode chat; message accepted.", target)
+            detail = (f"OpenCode recorded the message in new chat {session_id}, "
+                      f"but the model provider failed{': ' + error if error else ''}. "
+                      f"See {filename}; open the chat before sending again."
+                      if recorded else
+                      f"OpenCode rejected the new chat{': ' + error if error else ''}. See {filename}")
+            raise NewChatError(detail, target=target, attempted=True)
+        if time.monotonic() >= deadline:
+            process.terminate()
+            raise DeliveryUncertain(
+                f"OpenCode new chat {session_id} startup did not confirm acceptance in time. "
+                f"Check {filename} before retrying.")
+        time.sleep(0.1)
+
+
 def start_chat(request, *, send_initial=True, allocated=None):
     request.validate()
     cwd = str(Path(request.cwd).expanduser().resolve())
@@ -297,6 +375,10 @@ def start_chat(request, *, send_initial=True, allocated=None):
         return _create_codex(request, cwd, send_initial=send_initial, allocated=allocated)
     if request.provider == "antigravity":
         return _create_antigravity(request, cwd, allocated=allocated)
+    if request.provider == "opencode":
+        if not send_initial:
+            raise ValueError("OpenCode new chats are created together with their first message")
+        return _create_opencode(request, cwd, allocated=allocated)
     args = terminal_command(request, AppConfig.load())
     env = dict(os.environ)
     if request.provider == "codex":

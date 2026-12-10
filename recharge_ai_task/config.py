@@ -17,7 +17,7 @@ PROVIDER_LABELS = {"codex": "OpenAI Codex", "claude": "Anthropic Claude", "muse"
 DEFAULT_CONTINUE_PROMPT = "Continue, and ping subagents if needed."
 PROVIDERS = tuple(PROVIDER_LABELS)
 PROVIDER_SHORT_NAMES = {"codex": "Codex", "claude": "Claude", "muse": "Muse", "gemini": "Gemini", "antigravity": "Antigravity", "opencode": "OpenCode"}
-TERMINAL_PROVIDERS = ("gemini", "opencode")
+TERMINAL_PROVIDERS = ("gemini",)
 
 
 def config_dir() -> Path:

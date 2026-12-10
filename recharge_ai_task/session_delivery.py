@@ -123,6 +123,9 @@ def active_session(target):
         if target.provider == "antigravity":
             if name not in {"agy", "agy.exe"}:
                 continue
+        elif target.provider == "opencode":
+            if name not in {"opencode", "opencode.exe"}:
+                continue
         elif not name.startswith("claude" if target.provider == "claude" else "muse"):
             continue
         try:
@@ -163,6 +166,23 @@ def active_session(target):
                 if not ids and target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
                     return True  # An interactive owner with an unknown chat is unsafe to duplicate.
                 continue
+            if target.provider == "opencode":
+                from .opencode import NONINTERACTIVE_SUBCOMMANDS
+                ignored_commands = NONINTERACTIVE_SUBCOMMANDS - {"run", "attach"}
+                if any(arg in ("--version", "--help", "-h", *ignored_commands) for arg in args[1:2]):
+                    continue
+                if any(arg in ("--version", "--help") for arg in args[1:]):
+                    continue
+                # Only an explicit session flag proves ownership of this chat;
+                # `--continue` carries no session identity.
+                ids = _extract_flag_values(args, ("--session", "-s"))
+                if target.id in ids:
+                    return True
+                if "--session" in args or "-s" in args or any(a.startswith("--session=") for a in args):
+                    continue  # A different explicit chat; this one is free.
+                if target.cwd and Path(process.cwd()).resolve() == Path(target.cwd).resolve():
+                    return True  # An interactive owner with an unknown chat is unsafe to duplicate.
+                continue
             if any(arg in ("--version", "--help", "-h", *MUSE_NONINTERACTIVE_SUBCOMMANDS) for arg in args[1:2]):
                 continue
             if any(arg in ("--version", "--help", "usage", "schema", "auth") for arg in args[1:]):
@@ -177,6 +197,25 @@ def active_session(target):
         except (psutil.AccessDenied, OSError):
             raise RuntimeError("Cannot verify an existing provider process; open its terminal before continuing")
     return False
+
+
+def _opencode_env(target):
+    """Point OpenCode at the data home that owns this chat (its parent is XDG_DATA_HOME).
+
+    OpenCode locates the project from ``PWD`` when attaching to its
+    background service, so a changed process cwd alone is not enough:
+    ``PWD`` must name the chat's directory or the run lands in the wrong
+    project (verified live against OpenCode v2.0.27).
+    """
+    env = dict(os.environ)
+    instance = Path(target.instance).expanduser() if target.instance else None
+    if instance is not None and instance.name == "opencode":
+        env["XDG_DATA_HOME"] = str(instance.parent)
+    elif instance is not None:
+        env["OPENCODE_DATA_HOME"] = str(instance)
+    if target.cwd and Path(target.cwd).is_dir():
+        env["PWD"] = str(Path(target.cwd).resolve())
+    return env
 
 
 def session_command(target, *, message=None):
@@ -200,6 +239,12 @@ def session_command(target, *, message=None):
         args = ([executable, "--conversation", target.id] if message is None else
                 [executable, "--conversation", target.id, "--output-format", "stream-json", "--print=" + message])
         env = {**os.environ, "ANTIGRAVITY_CLI_HOME": target.instance}
+    elif target.provider == "opencode":
+        from .opencode import discover_opencode
+        executable = discover_opencode(config.opencode_path)
+        args = ([executable, "--session", target.id] if message is None else
+                [executable, "run", "--session", target.id, "--format", "json", message])
+        env = _opencode_env(target)
     else:
         raise ValueError("Unsupported CLI session provider")
     # Saved general CLI arguments can name a different session or change its
@@ -778,6 +823,103 @@ def _deliver_antigravity_desktop(fresh, message, *, manual=False, enter_presses=
     return _continue_antigravity_acp(fresh, message, timeout=timeout)
 
 
+def _opencode_error_from_log(filename):
+    found = ""
+    try:
+        with open(filename, "r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get("type") == "error":
+                    error = record.get("error") or {}
+                    detail = ""
+                    if isinstance(error, dict):
+                        detail = str(error.get("message") or error.get("type") or "").strip()
+                    found = detail or found
+    except OSError:
+        pass
+    return found
+
+
+def _continue_opencode(fresh, message, *, timeout=300, manual=False):
+    """Continue a saved OpenCode chat with `opencode run --session <id>`.
+
+    Acceptance requires the native run to finish and OpenCode to persist the
+    user turn in opencode.db. stdin is DEVNULL: a piped stdin would be
+    appended to the message by `opencode run`.
+    """
+    from .opencode import user_message_count
+    if not fresh.cwd or not Path(fresh.cwd).is_dir():
+        raise RuntimeError("This chat's project directory is unavailable")
+    if not manual and fresh.task_status == "Running":
+        from .target_delivery import DeliverySkipped
+        raise DeliverySkipped("skip automatic message: task is already running", target=fresh)
+    work_dir = fresh.cwd
+    with _lock:
+        if active_session(fresh):
+            raise RuntimeError("This OpenCode chat is already open or running; use its existing terminal")
+        args, env = session_command(fresh, message=message)
+        directory = config_dir() / "session-runs"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        claim = _claim_session(fresh, directory)
+        try:
+            descriptor, filename = tempfile.mkstemp(prefix=time.strftime("%Y-%m-%d_") + "opencode-", suffix=".log", dir=directory)
+        except Exception:
+            os.close(claim)
+            raise
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                process = subprocess.Popen(args, cwd=work_dir, env=env, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT,
+                    start_new_session=sys.platform != "win32",
+                    **({"pass_fds": (claim,)} if sys.platform != "win32" else {}))
+        except Exception:
+            os.close(claim)
+            raise
+        _jobs[fresh.key] = process
+
+    def finish():
+        process.wait()
+        os.close(claim)
+        with _lock:
+            if _jobs.get(fresh.key) is process:
+                _jobs.pop(fresh.key, None)
+    threading.Thread(target=finish, daemon=True).start()
+
+    before = user_message_count(fresh.instance, fresh.id)
+    deadline = time.monotonic() + timeout
+    while True:
+        rc = process.poll()
+        if rc is not None:
+            after = user_message_count(fresh.instance, fresh.id)
+            recorded = before >= 0 and after > before
+            error = _opencode_error_from_log(filename)
+            if rc == 0 and (recorded or before < 0):
+                return f"OpenCode accepted the message in saved chat {fresh.id}"
+            if rc == 0 and not recorded:
+                raise DeliveryUncertain(
+                    f"OpenCode finished without recording the message in chat {fresh.id}; "
+                    f"check the chat ({filename}) before retrying.")
+            if recorded:
+                raise RuntimeError(
+                    f"OpenCode recorded the message in chat {fresh.id}, but the model provider "
+                    f"failed{': ' + error if error else ''}. The message is visible in the chat; "
+                    f"see {filename}")
+            raise RuntimeError(
+                f"OpenCode rejected the continuation{': ' + error if error else ''}. See {filename}")
+        if time.monotonic() >= deadline:
+            _terminate_process(process)
+            after = user_message_count(fresh.instance, fresh.id)
+            if before >= 0 and after > before:
+                raise DeliveryUncertain(
+                    f"OpenCode recorded the message in chat {fresh.id} but the run did not finish "
+                    f"in time; check the chat before retrying. See {filename}")
+            raise RuntimeError(f"OpenCode timed out before recording the message. See {filename}")
+        time.sleep(0.1)
+
+
 def continue_session(target, message, *, timeout=None, manual=False, enter_presses=1, key_delay=0.12):
     """Start the provider's native exact-session resume without changing permissions.
 
@@ -785,8 +927,10 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
     matching successful result. An uncertain launch is never retried automatically.
     """
     if timeout is None:
-        timeout = 45 if target.provider in ("antigravity", "claude", "muse") else 10
+        timeout = 300 if target.provider == "opencode" else 45 if target.provider in ("antigravity", "claude", "muse") else 10
     fresh = validate_session(target)
+    if fresh.provider == "opencode":
+        return _continue_opencode(fresh, message, timeout=timeout, manual=manual)
     if is_antigravity_desktop_session(fresh):
         return _deliver_antigravity_desktop(fresh, message, manual=manual,
                                             enter_presses=enter_presses, key_delay=key_delay, timeout=timeout)

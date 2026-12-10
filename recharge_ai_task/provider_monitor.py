@@ -56,12 +56,55 @@ def statistics(targets, config, usage):
 
 def provider_status(provider, *, targets, config, usage, quota=None, error='', notices='',
                     checked_at=None, runtime=None, installed=True, now=0, usage_error=''):
+    if provider == 'opencode':
+        # Dashboard chats exist, but there is no shared quota to report.
+        from .opencode import LIMITATION
+        from .terminal_status import live_observations, observation_lines
+        sessions = live_observations(provider)
+        # Dashboard accounting for selected chats, without quota claims.
+        selected = [t for t in targets if t.provider == provider]
+        try:
+            from .followup_queue import pending_counts
+            followup_map = pending_counts()
+            queued_followups = sum(followup_map.get(t.key, 0) for t in selected)
+        except Exception:
+            queued_followups = 0
+        try:
+            counts = statistics(selected, config, usage)
+        except (ValueError, TypeError) as exc:
+            usage_error = str(exc)
+            counts = dict(targets=len(selected), messages=0, goals=0, used_messages=0, used_goals=0, uncertain=0)
+        enabled = counts['messages'] + counts['goals'] + queued_followups > 0
+        scoped = scoped_runtime(runtime, provider)
+        check, check_detail = watch_check_summary(scoped, now)
+        recovery, countdown, actions = send_schedule_summary(scoped, now, config.grace_seconds)
+        if scoped and not scoped.get('desktop_watch') and not scoped.get('restarting'):
+            check, check_detail = 'Not monitored', 'Start monitoring to resume quota-stopped OpenCode chats and dispatch queued follow-ups.'
+        noun = "target" if counts["targets"] == 1 else "targets"
+        details = f"{counts['targets']} selected {noun} · {counts['messages']} message actions with allowance remaining"
+        if queued_followups:
+            details += f" · {queued_followups} queued next"
+        stats = f"Used: {counts['used_messages']} messages · {counts['used_goals']} Goal activations · {counts['uncertain']} unconfirmed"
+        if usage_error:
+            stats = 'Usage statistics unavailable: ' + usage_error
+        notices = LIMITATION
+        observed = observation_lines(sessions, now)
+        if observed:
+            notices += "\nWrapped sessions:\n" + "\n".join(observed)
+        level = 'warning' if any(s['state'] in ('waiting', 'native') for s in sessions) else 'enabled' if enabled else 'off'
+        if usage_error or counts['uncertain']:
+            level = 'warning'
+        return dict(provider=provider, terminal_only=False, state=level, installed=installed or bool(sessions),
+                    terminal_observations=observed, plan='Model provider (OpenCode config)',
+                    windows=[], availability='No shared quota — model provider decides',
+                    freshness='Quota is per model provider; no shared observation',
+                    error='', notices=notices, check=check, check_detail=check_detail,
+                    recovery=recovery, countdown=countdown, actions=actions, selection=details,
+                    stats=stats, enabled=enabled, monitored=bool(scoped and scoped.get('desktop_watch')),
+                    counts=counts, credits='', command=f'recharge-ai-task run --provider {provider}')
     if provider in TERMINAL_PROVIDERS:
-        if provider == 'opencode':
-            from .opencode import LIMITATION
-        else:
-            from .google_ai import limitation
-            LIMITATION = limitation(provider)
+        from .google_ai import limitation
+        LIMITATION = limitation(provider)
         from .terminal_status import live_observations, observation_lines
         sessions = live_observations(provider)
         level = 'warning' if any(s['state'] in ('waiting', 'native') for s in sessions) else 'enabled' if sessions else 'off'

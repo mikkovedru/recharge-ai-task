@@ -161,6 +161,7 @@ class NewChatDialog(Gtk.Dialog):
         provider = self.provider.get_active_id()
         self.hint.set_text("This adds a pending target. The chat and its instructions wait for monitoring, verified provider quota and the recovery grace period. " +
             ("This provider has no verified quota endpoint, so it will remain queued." if provider in TERMINAL_PROVIDERS else
+             "OpenCode has no shared quota to verify; the chat is created headlessly while monitoring is on, after the grace period." if provider == "opencode" else
              "Starts a new Antigravity chat with /goal after quota verification." if provider == "antigravity" and mode in ("goal", "both") else
              "Native Goal startup requires Codex desktop accessibility." if provider == "codex" and mode in ("goal", "both") else ""))
         for box, visible in ((self.message_box, mode in ("message", "both")),

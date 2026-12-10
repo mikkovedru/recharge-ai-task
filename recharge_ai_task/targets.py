@@ -486,14 +486,13 @@ def discover_targets(provider="codex"):
     from dataclasses import replace
     from .codex_ipc import DesktopIPC
     inventory = Inventory()
-    if provider in ("gemini", "opencode"):
-        if provider == "opencode":
-            from .opencode import LIMITATION
-        else:
-            from .google_ai import limitation
-            LIMITATION = limitation(provider)
-        inventory.warnings.append(LIMITATION)
+    if provider == "gemini":
+        from .google_ai import limitation
+        inventory.warnings.append(limitation(provider))
         return inventory
+    if provider == "opencode":
+        from .session_catalog import discover_sessions
+        return discover_sessions(provider)
     if provider == "muse":
         from .session_catalog import discover_sessions
         return discover_sessions(provider)

@@ -97,6 +97,11 @@ def provider_queue_capability(target) -> QueueCapability:
             True, False, False, False,
             f"{label} has no native follow-up queue or Goals API. Recharge watches session activity while monitoring is on and sends the next message once idle.",
         )
+    if target.provider == "opencode":
+        return QueueCapability(
+            True, False, False, False,
+            "OpenCode has no native follow-up queue or Goals. Recharge watches the saved session while monitoring is on and sends the next message once the chat is idle.",
+        )
     return QueueCapability(False, False, False, False, "", "This target does not support follow-up queues.")
 
 
@@ -818,6 +823,13 @@ def _process_session_target(
                 return []
         elif fresh.goal_status == "Active":
             return []
+    elif fresh.provider == "opencode":
+        if fresh.task_status == "Running":
+            return []
+        # The endpoint is the shared opencode.db; its mtime changes for every
+        # session. Settle on this session's own last activity instead.
+        if fresh.last_active_at is None or now - fresh.last_active_at < settle_seconds:
+            return []
     else:
         if fresh.status == "Open in Claude Code":
             return []
@@ -895,7 +907,7 @@ def process_followups(
             outcomes.extend(res)
             if res and res[-1].status == "sent" and res[-1].item.kind == "message":
                 outcomes.extend(push_ready_native_followups(live, source="automatic", require_active=False))
-        elif live.kind == "session" and live.provider in ("antigravity", "claude", "muse"):
+        elif live.kind == "session" and live.provider in ("antigravity", "claude", "muse", "opencode"):
             outcomes.extend(_process_session_target(
                 target, live, head,
                 cooldown_seconds=cooldown_seconds,

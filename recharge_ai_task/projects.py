@@ -128,32 +128,90 @@ def load_projects(provider, profile="", targets=()):
                     projects.append(Project("claude:" + raw_path, resolved_dir.name or raw_path, (raw_path,), provider))
                     known.add(canon)
         elif provider == "opencode":
+            from .opencode import opencode_data_home
             from urllib.parse import quote
-            xdg = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))).expanduser()
-            db_path = xdg / "opencode" / "opencode.db"
+            db_path = opencode_data_home() / "opencode.db"
+
+            def _label(name, path):
+                text = str(name or "").strip()
+                return text or Path(path).name or path
+
             try:
                 if db_path.is_file() and not db_path.is_symlink():
                     with closing(sqlite3.connect(f"file:{quote(str(db_path))}?mode=ro", uri=True, timeout=1)) as db:
-                        cols = {r[1] for r in db.execute("PRAGMA table_info(project)")}
-                        if "worktree" in cols:
-                            select_cols = [c for c in ("id", "worktree", "name") if c in cols]
-                            where = " WHERE time_archived IS NULL" if "time_archived" in cols else ""
-                            rows = db.execute(f"SELECT {','.join(select_cols)} FROM project{where}").fetchall()
-                            for row in rows:
-                                item = dict(zip(select_cols, row))
-                                worktree = item.get("worktree")
-                                if not isinstance(worktree, str) or not Path(worktree).is_absolute() or worktree == "/":
-                                    continue
-                                resolved_dir = Path(worktree)
-                                if not resolved_dir.is_dir():
-                                    continue
-                                canon = os.path.realpath(worktree)
-                                if canon in known:
-                                    continue
-                                label = str(item.get("name") or "").strip() or resolved_dir.name or worktree
-                                pid = str(item.get("id") or ("opencode:" + worktree))
-                                projects.append(Project("opencode:" + pid, label, (worktree,), provider))
-                                known.add(canon)
+                        tables = {r[0] for r in db.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('project','project_directory','worktree','session_v2','session')")}
+                        extra_roots = {}
+                        for extra_table in ("project_directory", "worktree"):
+                            if extra_table not in tables:
+                                continue
+                            ecols = {r[1] for r in db.execute(f"PRAGMA table_info({extra_table})")}
+                            if not {"project_id", "directory"} <= ecols:
+                                continue
+                            for pid_value, directory in db.execute(
+                                    f"SELECT project_id,directory FROM {extra_table}"):
+                                if isinstance(pid_value, str) and isinstance(directory, str) \
+                                        and Path(directory).is_absolute() and Path(directory).is_dir():
+                                    extra_roots.setdefault(pid_value, []).append(directory)
+                        proj_names = {}
+                        if "project" in tables:
+                            cols = {r[1] for r in db.execute("PRAGMA table_info(project)")}
+                            if "worktree" in cols:
+                                select_cols = [c for c in ("id", "worktree", "name") if c in cols]
+                                where = " WHERE time_archived IS NULL" if "time_archived" in cols else ""
+                                rows = db.execute(f"SELECT {','.join(select_cols)} FROM project{where}").fetchall()
+                                for row in rows:
+                                    item = dict(zip(select_cols, row))
+                                    pid_value = str(item.get("id") or "")
+                                    worktree = item.get("worktree")
+                                    if pid_value:
+                                        proj_names[pid_value] = _label(item.get("name"), worktree) \
+                                            if isinstance(worktree, str) else str(item.get("name") or "").strip()
+                                    if not isinstance(worktree, str) or not Path(worktree).is_absolute() or worktree == "/":
+                                        continue
+                                    if not Path(worktree).is_dir():
+                                        continue
+                                    canon = os.path.realpath(worktree)
+                                    if canon in known:
+                                        continue
+                                    roots = [worktree]
+                                    for extra in extra_roots.get(pid_value, []):
+                                        if os.path.realpath(extra) not in known and extra not in roots:
+                                            roots.append(extra)
+                                    identity = "opencode:" + pid_value if pid_value else "opencode:" + worktree
+                                    projects.append(Project(identity, _label(item.get("name"), worktree),
+                                                            tuple(roots), provider))
+                                    known.update(os.path.realpath(root) for root in roots)
+                        # Sessions may live in a directory that is not the
+                        # stored project worktree (renamed/moved project).
+                        # Surface those directories with the project name.
+                        session_table = "session_v2" if "session_v2" in tables else "session" if "session" in tables else None
+                        if session_table:
+                            scols = {r[1] for r in db.execute(f"PRAGMA table_info({session_table})")}
+                            if {"directory"} <= scols:
+                                wanted = [c for c in ("project_id", "directory", "parent_id", "time_archived") if c in scols]
+                                clauses = []
+                                if "parent_id" in scols:
+                                    clauses.append("(parent_id IS NULL OR parent_id='')")
+                                if "time_archived" in scols:
+                                    clauses.append("time_archived IS NULL")
+                                query = f"SELECT {','.join(wanted)} FROM {session_table}"
+                                if clauses:
+                                    query += " WHERE " + " AND ".join(clauses)
+                                for row in db.execute(query):
+                                    item = dict(zip(wanted, row))
+                                    directory = item.get("directory")
+                                    if not isinstance(directory, str) or not Path(directory).is_absolute() \
+                                            or directory == "/" or not Path(directory).is_dir():
+                                        continue
+                                    canon = os.path.realpath(directory)
+                                    if canon in known:
+                                        continue
+                                    pid_value = str(item.get("project_id") or "")
+                                    label = proj_names.get(pid_value) or _label(None, directory)
+                                    identity = "opencode:directory:" + directory
+                                    projects.append(Project(identity, label, (directory,), provider))
+                                    known.add(canon)
             except (OSError, sqlite3.Error):
                 pass
         for target in targets:

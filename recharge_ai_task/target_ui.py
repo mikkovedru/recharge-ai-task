@@ -1269,7 +1269,8 @@ class TargetPicker(Gtk.Window):
             config = AppConfig.load()
             def one(provider):
                 try:
-                    if provider in TERMINAL_PROVIDERS:
+                    if provider in TERMINAL_PROVIDERS or provider == "opencode":
+                        # No shared quota exists; never borrow another provider's.
                         return provider, (None, None)
                     elif provider == "antigravity":
                         value = fetch_antigravity_quota(config.antigravity_path)
@@ -1324,6 +1325,9 @@ class TargetPicker(Gtk.Window):
                 continue
             if provider in TERMINAL_PROVIDERS:
                 lines.append(title + ': wrapped terminal · see provider tab')
+                continue
+            if provider == 'opencode':
+                lines.append(title + ': local chats · quota per model provider · see provider tab')
                 continue
             quota = self.quotas.get(provider)
             if quota is None:

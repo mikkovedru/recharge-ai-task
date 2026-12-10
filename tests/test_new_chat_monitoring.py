@@ -66,8 +66,27 @@ def test_stop_requested_before_worker_poll_never_starts(tmp_path, monkeypatch):
 
 
 def test_provider_without_verified_quota_keeps_task_pending(tmp_path, monkeypatch):
-    target=queued_chats.queue_chat(NewChatRequest('opencode',str(tmp_path),'First message')).target
+    target=queued_chats.queue_chat(NewChatRequest('gemini',str(tmp_path),'First message')).target
     monkeypatch.setattr(queued_chats,'execute',lambda *a,**kw: (_ for _ in ()).throw(AssertionError('Assumed quota')))
-    assert watch.run_desktop_watch(watch.WatchConfig(provider='opencode',desktop_targets=(target,)))==1
+    assert watch.run_desktop_watch(watch.WatchConfig(provider='gemini',desktop_targets=(target,)))==1
     assert queued_chats.snapshot(target.key)['phase']=='queued'
     assert 'verified quota unavailable' in queued_chats.hydrate(target).status
+
+
+def test_opencode_queued_chat_starts_under_monitoring_after_grace(tmp_path, monkeypatch):
+    from recharge_ai_task.pty_backend import StopEvent
+    from recharge_ai_task.targets import Target as _T
+    target=queued_chats.queue_chat(NewChatRequest('opencode',str(tmp_path),'First message')).target
+    stop=StopEvent()
+    calls=[]
+    def execute(t, message, **kwargs):
+        assert kwargs['still_enabled']() and kwargs['startup_only']
+        calls.append(t.key)
+        queued_chats._update(t.key, phase='started', actual=_T('session','ses_new','New',provider='opencode'))
+        stop.set()
+        return DeliveryResult(t, True, 'Started', completed_actions=('prompt',))
+    monkeypatch.setattr(queued_chats,'execute',execute)
+    config=watch.WatchConfig(provider='opencode',desktop_targets=(target,),grace_seconds=0,poll_seconds=1)
+    assert watch.run_desktop_watch(config,stop)==0
+    assert calls==[target.key]
+    assert queued_chats.snapshot(target.key)['phase']=='started'

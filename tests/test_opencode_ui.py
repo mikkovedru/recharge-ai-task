@@ -11,8 +11,8 @@ def test_opencode_settings_save_and_small_window():
 target_ui.discover_targets=lambda:Inventory([a,b],providers=('codex','opencode'),installed_providers=('codex','opencode'))
 w=make()
 try:
-    assert 'OpenCode: wrapped terminal' in w.quota_label.get_text()
-    assert 'wrapped interactive terminal' in w.monitor_tabs.pages['opencode'].get_text()
+    assert 'OpenCode: local chats' in w.quota_label.get_text()
+    assert 'local OpenCode storage' in w.monitor_tabs.pages['opencode'].get_text()
     assert 'Plan: Unavailable' not in w.monitor_tabs.pages['opencode'].get_text()
     assert not w.quota_errors.get('opencode')
     dialog=settings_ui.SettingsDialog(w)
@@ -29,7 +29,7 @@ try:
     assert stored.opencode_args==['--session','selected chat']
     assert list(w.provider_filter.buttons)[-1]=='opencode'
     assert w.provider_filter.buttons['opencode'].get_sensitive()
-    assert 'no dashboard targets' in w.provider_filter.buttons['opencode'].get_tooltip_text()
+    assert 'no single shared quota' in w.provider_filter.buttons['opencode'].get_tooltip_text()
     dialog.destroy();pump(w)
 finally:w.destroy()
 ''')

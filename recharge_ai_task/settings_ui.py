@@ -77,7 +77,7 @@ class SettingsDialog(Gtk.Dialog):
             arguments.set_tooltip_text("Arguments for new wrapped terminals. Do not use headless/print, ACP or remote-agent modes.")
             self.google_fields[provider] = (path, arguments)
         self.opencode_path = Gtk.Entry(text=config.opencode_path or "", placeholder_text="Auto-detect OpenCode")
-        self.opencode_path.set_tooltip_text("Optional OpenCode executable path. Supports wrapped interactive terminals; desktop quota and chat delivery are unavailable.")
+        self.opencode_path.set_tooltip_text("Optional OpenCode executable path. Local chats are discovered and continued headlessly; quota is decided by the model provider configured inside OpenCode (no shared desktop quota).")
         self.opencode_args = Gtk.Entry(text=shlex.join(config.opencode_args or []), placeholder_text="Optional OpenCode arguments")
         self.opencode_args.set_tooltip_text("Arguments for interactive OpenCode sessions, for example --session SESSION_ID. Native retries stay in control.")
         self.grace = Gtk.SpinButton.new_with_range(0, 86400, 10)
