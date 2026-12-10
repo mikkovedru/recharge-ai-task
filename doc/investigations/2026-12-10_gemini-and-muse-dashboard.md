@@ -31,3 +31,7 @@ Confirmed storage and CLI facts (upstream docs and `google-gemini/gemini-cli` so
 - No live Gemini verification was possible on the reference machine (CLI not installed); storage parsing, delivery, creation, follow-ups, and monitoring are covered by fixture/fake-binary regression tests built from the upstream formats above.
 - Gemini sessions whose project directory cannot be resolved from markers, the registry, or a hash match are listed with their slug as the project name and an empty working directory; delivery is then blocked honestly until the project can be identified.
 - No native Goals for Gemini or OpenCode; queued goal follow-ups are rejected explicitly.
+
+## Subsequent review
+
+The [1.2 provider review](2026-12-11_provider-review-before-1.2.md) corrects the `GEMINI_CLI_HOME` home-root contract, JSONL metadata and legacy quota-state parsing, acceptance verification and named Muse attach ownership. It also documents shared monitor safety rules and the remaining bounded-parser limitations.
