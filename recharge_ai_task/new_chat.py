@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import json
 import os
 from pathlib import Path
 import shutil
@@ -290,12 +291,33 @@ def _create_antigravity(request, cwd, *, allocated=None, timeout=45):
         time.sleep(0.05)
 
 
-def _create_opencode(request, cwd, *, allocated=None, timeout=300):
-    """Create a fresh OpenCode chat headlessly via `opencode run --session`.
+def _opencode_api_call(executable, cwd, env, path, payload, *, timeout=90):
+    """Call the V2 session API and return (returncode, data dict, detail text)."""
+    import json as _json
+    result = subprocess.run(
+        [executable, "api", "post", path, "--data", _json.dumps(payload, ensure_ascii=False)],
+        cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    data = {}
+    try:
+        value = _json.loads(result.stdout)
+        if isinstance(value, dict) and isinstance(value.get("data"), dict):
+            data = value["data"]
+    except ValueError:
+        pass
+    detail = " ".join(((result.stderr or "") + " " + (result.stdout or "")).split())[:300]
+    return result.returncode, data, detail
 
-    The session identity is chosen up front and retained through the
-    allocated callback, so a provider quota failure still leaves a known,
-    discoverable chat with the recorded user message instead of an orphan.
+
+def _create_opencode(request, cwd, *, allocated=None, timeout=300):
+    """Create a fresh OpenCode chat, preferring the V2 session API.
+
+    The API admits the exact message text and confirms admission promptly;
+    `opencode run` would quote a multi-word message and block until the
+    whole model turn finishes. Builds without the API fall back to
+    `opencode run --session <chosen-id>` with faithful words after `--`;
+    whitespace that the CLI cannot preserve is rejected. The callback retains the identity as soon as it is
+    known, so failures never orphan an unknown chat.
     """
     import time
 
@@ -303,69 +325,114 @@ def _create_opencode(request, cwd, *, allocated=None, timeout=300):
     from .config import config_dir
     from .opencode import discover_opencode, opencode_data_home, user_message_count
     from .session_catalog import _read_opencode_sessions
-    from .session_delivery import _opencode_env
+    from .session_delivery import _opencode_api_result, _opencode_api_unsupported, _opencode_env, _opencode_prompt_args
 
     config = AppConfig.load()
     executable = discover_opencode(config.opencode_path)
-    session_id = "ses_recharge_" + uuid.uuid4().hex[:24]
     message = request.message.strip()
     title = message.splitlines()[0][:80] if message else "New chat"
     home = opencode_data_home()
-    target = Target(
-        "session", session_id, title,
-        instance=str(home), endpoint=str(home / "opencode.db"), cwd=cwd,
-        status="Saved OpenCode session", task_status="Running",
-        goal_status="Unavailable", last_active_at=time.time(),
-        provider="opencode",
-        project_name=request.project_name or Path(cwd).name,
-        send_prompt=False, send_goal=False,
-    )
-    args = [executable, "run", "--session", session_id, "--format", "json", message]
-    env = _opencode_env(target)
-    directory = config_dir() / "session-runs"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    import tempfile
-    descriptor, filename = tempfile.mkstemp(
-        prefix=time.strftime("%Y-%m-%d_") + "opencode-new-", suffix=".log", dir=directory)
+
+    def make_target(session_id):
+        return Target(
+            "session", session_id, title,
+            instance=str(home), endpoint=str(home / "opencode.db"), cwd=cwd,
+            status="Saved OpenCode session", task_status="Running",
+            goal_status="Unavailable", last_active_at=time.time(),
+            provider="opencode",
+            project_name=request.project_name or Path(cwd).name,
+            send_prompt=False, send_goal=False,
+        )
+
+    def discovered(session_id, fallback):
+        try:
+            matches = _read_opencode_sessions(home, session_id=session_id)
+            if matches:
+                return replace(matches[0], send_prompt=False, send_goal=False)
+        except Exception:
+            pass
+        return fallback
+
+    env = _opencode_env(make_target("ses_pending"))
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            process = subprocess.Popen(
-                args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                stdout=output, stderr=subprocess.STDOUT,
-                start_new_session=sys.platform != "win32",
-            )
-    except OSError as exc:
-        raise NewChatError(f"Could not launch OpenCode: {exc}") from exc
+        rc, data, detail = _opencode_api_call(
+            executable, cwd, env, "/api/session",
+            {"location": {"directory": cwd}, "title": title})
+    except subprocess.TimeoutExpired:
+        raise DeliveryUncertain(
+            "OpenCode session creation timed out; check the chat list before retrying.")
+    session_id = data.get("id") if rc == 0 else ""
+    if not isinstance(session_id, str) or not session_id:
+        if not _opencode_api_unsupported(detail):
+            raise NewChatError(
+                f"OpenCode rejected new-chat creation{': ' + detail if detail else ''}")
+        prompt_args = _opencode_prompt_args(message)
+        session_id = "ses_recharge_" + uuid.uuid4().hex[:24]
+        target = make_target(session_id)
+        if allocated:
+            allocated(target)
+        directory = config_dir() / "session-runs"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        import tempfile
+        descriptor, filename = tempfile.mkstemp(
+            prefix=time.strftime("%Y-%m-%d_") + "opencode-new-", suffix=".log", dir=directory)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                process = subprocess.Popen(
+                    [executable, "run", "--session", session_id, "--format", "json", *prompt_args],
+                    cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT,
+                    start_new_session=sys.platform != "win32")
+        except OSError as exc:
+            raise NewChatError(f"Could not launch OpenCode: {exc}") from exc
+        deadline = time.monotonic() + timeout
+        while True:
+            done = process.poll()
+            if done is not None:
+                from .session_delivery import _opencode_error_from_log
+                error = _opencode_error_from_log(filename)
+                recorded = user_message_count(home, session_id) > 0
+                target = discovered(session_id, target)
+                if done == 0 and recorded:
+                    return NewChatResult("Created OpenCode chat; message accepted.", target)
+                detail_text = (f"OpenCode recorded the message in new chat {session_id}, "
+                               f"but the model provider failed{': ' + error if error else ''}. "
+                               f"See {filename}; open the chat before sending again."
+                               if recorded else
+                               f"OpenCode rejected the new chat{': ' + error if error else ''}. See {filename}")
+                raise NewChatError(detail_text, target=target, attempted=True)
+            if time.monotonic() >= deadline:
+                process.terminate()
+                raise DeliveryUncertain(
+                    f"OpenCode new chat {session_id} startup did not confirm acceptance in time. "
+                    f"Check {filename} before retrying.")
+            time.sleep(0.1)
+
+    target = make_target(session_id)
     if allocated:
         allocated(target)
-    deadline = time.monotonic() + timeout
-    while True:
-        rc = process.poll()
-        if rc is not None:
-            from .session_delivery import _opencode_error_from_log
-            error = _opencode_error_from_log(filename)
-            recorded = user_message_count(home, session_id) > 0
-            matches = []
-            try:
-                matches = _read_opencode_sessions(home, session_id=session_id)
-            except Exception:
-                pass
-            if matches:
-                target = replace(matches[0], send_prompt=False, send_goal=False)
-            if rc == 0 and recorded:
-                return NewChatResult("Created OpenCode chat; message accepted.", target)
-            detail = (f"OpenCode recorded the message in new chat {session_id}, "
-                      f"but the model provider failed{': ' + error if error else ''}. "
-                      f"See {filename}; open the chat before sending again."
-                      if recorded else
-                      f"OpenCode rejected the new chat{': ' + error if error else ''}. See {filename}")
-            raise NewChatError(detail, target=target, attempted=True)
-        if time.monotonic() >= deadline:
-            process.terminate()
-            raise DeliveryUncertain(
-                f"OpenCode new chat {session_id} startup did not confirm acceptance in time. "
-                f"Check {filename} before retrying.")
-        time.sleep(0.1)
+    try:
+        rc, data, detail = _opencode_api_call(
+            executable, cwd, env, f"/api/session/{session_id}/prompt", {"text": message})
+    except subprocess.TimeoutExpired:
+        raise DeliveryUncertain(
+            f"OpenCode new chat {session_id} was created but message admission timed out; "
+            "check the chat before retrying.")
+    admitted = _opencode_api_result(
+        json.dumps({"data": data}) if data else "")
+    if rc != 0 or not admitted:
+        recorded = user_message_count(home, session_id) > 0
+        target = discovered(session_id, target)
+        if recorded:
+            raise NewChatError(
+                f"OpenCode new chat {session_id} was created and recorded the message, but "
+                f"admission was not confirmed{': ' + detail if detail else ''}. "
+                "Open the chat before sending again.", target=target, attempted=True)
+        raise NewChatError(
+            f"OpenCode new chat {session_id} was created but rejected the first message"
+            f"{': ' + detail if detail else ''}", target=target, attempted=True)
+    target = discovered(session_id, target)
+    return NewChatResult("Created OpenCode chat; message accepted.", target)
 
 
 def start_chat(request, *, send_initial=True, allocated=None):

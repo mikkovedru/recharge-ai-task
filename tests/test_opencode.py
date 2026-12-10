@@ -287,7 +287,7 @@ def test_legacy_json_storage_discovery(tmp_path, monkeypatch):
         ('ses_legacy', 'Old JSON chat', 'legacy-repo')]
 
 
-def _fake_opencode(tmp_path, monkeypatch, *, fail=False):
+def _fake_opencode(tmp_path, monkeypatch, *, fail=False, api=True):
     import os
     capture = tmp_path / 'capture.json'
     fake = tmp_path / 'fake-opencode'
@@ -296,14 +296,39 @@ import json, os, sqlite3, sys, time
 args = sys.argv[1:]
 stdin_text = sys.stdin.read()
 open({str(capture)!r}, "w").write(json.dumps({{"args": args, "stdin": stdin_text, "cwd": os.getcwd()}}))
-sid = args[args.index("--session") + 1] if "--session" in args else "ses_new"
-message = args[-1] if args and not args[-1].startswith("-") else ""
 home = os.path.join(os.environ["XDG_DATA_HOME"], "opencode")
 db = sqlite3.connect(os.path.join(home, "opencode.db"))
+now = int(time.time()*1000)
+if args[:2] == ["api", "post"]:
+    if not {api!r}:
+        print("unknown command: api", file=sys.stderr)
+        raise SystemExit(1)
+    path = args[2]
+    payload = json.loads(args[args.index("--data") + 1]) if "--data" in args else {{}}
+    if path == "/api/session":
+        sid = payload.get("id") or "ses_fake_created"
+        directory = (payload.get("location") or {{}}).get("directory") or os.getcwd()
+        db.execute("INSERT OR IGNORE INTO session_v2 (id, project_id, slug, directory, title, time_created, time_updated) VALUES (?,?,?,?,?,?,?)",
+                   (sid, "p1", "fake-slug", directory, payload.get("title"), now, now))
+        db.commit(); db.close()
+        print(json.dumps({{"data": {{"id": sid}}}}))
+        raise SystemExit(0)
+    sid = path.split("/")[3]
+    message = payload.get("text", "")
+    db.execute("INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?,?,?,?,?)",
+               ("msg" + str(time.time_ns()), sid, "user", now, json.dumps({{"text": message}})))
+    db.commit(); db.close()
+    if {fail!r}:
+        print("Free usage limit reached", file=sys.stderr)
+        raise SystemExit(1)
+    print(json.dumps({{"data": {{"id": "msg_fake_1", "sessionID": sid, "payload": {{"text": message}}}}}}))
+    raise SystemExit(0)
+sid = args[args.index("--session") + 1] if "--session" in args else "ses_new"
+message = args[-1] if args and not args[-1].startswith("-") else ""
 db.execute("INSERT OR IGNORE INTO session_v2 (id, project_id, slug, directory, title, time_created, time_updated) VALUES (?,?,?,?,?,?,?)",
-           (sid, "p1", "fake-slug", os.getcwd(), None, int(time.time()*1000), int(time.time()*1000)))
+           (sid, "p1", "fake-slug", os.getcwd(), None, now, now))
 db.execute("INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?,?,?,?,?)",
-           ("msg" + str(time.time_ns()), sid, "user", int(time.time()*1000), json.dumps({{"text": message}})))
+           ("msg" + str(time.time_ns()), sid, "user", now, json.dumps({{"text": message}})))
 db.commit(); db.close()
 if {fail!r}:
     print(json.dumps({{"type": "error", "sessionID": sid, "error": {{"type": "provider.quota", "message": "Free usage limit reached"}}}}))
@@ -321,26 +346,34 @@ def test_headless_delivery_records_message_and_devnull_stdin(tmp_path, monkeypat
     home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
     fake, capture = _fake_opencode(tmp_path, monkeypatch)
     target = next(t for t in targets.discover_targets('opencode').targets if t.id == 'ses_top')
-    detail = session_delivery.continue_session(target, 'Resume the rendering work', manual=True, timeout=20)
-    assert 'accepted' in detail
+    detail = session_delivery.continue_session(target, 'Resume the rendering work\nsecond line', manual=True, timeout=20)
+    assert 'accepted' in detail and 'msg_fake_1' in detail
     seen = json.loads(capture.read_text())
-    assert seen['args'] == ['run', '--session', 'ses_top', '--format', 'json', 'Resume the rendering work']
-    assert seen['stdin'] == '', 'opencode run appends piped stdin to the message'
+    assert seen['args'][:3] == ['api', 'post', '/api/session/ses_top/prompt']
+    payload = json.loads(seen['args'][seen['args'].index('--data') + 1])
+    assert payload == {'text': 'Resume the rendering work\nsecond line'}  # exact, unquoted
+    assert seen['stdin'] == ''
     assert seen['cwd'] == str(repo)
     assert opencode.user_message_count(home, 'ses_top') == 1
+    import sqlite3 as _sq
+    with _sq.connect(home / 'opencode.db') as db:
+        stored = json.loads(db.execute(
+            "SELECT data FROM session_message WHERE session_id='ses_top' AND type='user'").fetchone()[0])
+    assert stored['text'] == 'Resume the rendering work\nsecond line'
     # Opening a chat uses the interactive resume form.
     args, _env = session_delivery.session_command(target)
     assert args == [str(fake), '--session', 'ses_top']
 
 
-def test_headless_delivery_quota_failure_is_named_not_uncertain(tmp_path, monkeypatch):
+def test_headless_delivery_unconfirmed_after_recording_is_uncertain(tmp_path, monkeypatch):
     from recharge_ai_task import session_delivery
+    from recharge_ai_task.codex_ipc import DeliveryUncertain
     home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
     _fake_opencode(tmp_path, monkeypatch, fail=True)
     target = next(t for t in targets.discover_targets('opencode').targets if t.id == 'ses_top')
-    with pytest.raises(RuntimeError, match='Free usage limit reached'):
+    with pytest.raises(DeliveryUncertain, match='check the chat before retrying'):
         session_delivery.continue_session(target, 'Continue please', manual=True, timeout=20)
-    assert opencode.user_message_count(home, 'ses_top') == 1  # recorded despite provider failure
+    assert opencode.user_message_count(home, 'ses_top') == 1  # recorded despite unconfirmed admission
 
 
 def test_new_opencode_chat_headless_creation(tmp_path, monkeypatch):
@@ -351,7 +384,7 @@ def test_new_opencode_chat_headless_creation(tmp_path, monkeypatch):
     result = new_chat.start_chat(new_chat.NewChatRequest('opencode', str(repo), message='Start the new work'),
                                  allocated=allocated.append)
     assert result.target is not None and result.target.provider == 'opencode'
-    assert result.target.id.startswith('ses_recharge_')
+    assert result.target.id == 'ses_fake_created'
     assert [t.id for t in allocated] == [result.target.id]
     assert opencode.user_message_count(home, result.target.id) == 1
     assert result.target.cwd == str(repo.resolve()) or result.target.cwd == str(repo)
@@ -413,3 +446,27 @@ def test_watcher_new_reset_phrasings():
     assert hit is not None and hit[1] == '3 minutes'
     watcher.reset()
     assert watcher.feed('Free usage limit reached. Subscribe to continue.\n') is None  # no time invented
+
+
+def test_unsupported_api_fallback_closes_claim_once(tmp_path, monkeypatch):
+    import time
+    from recharge_ai_task import session_delivery
+    home, repo, moved = _opencode_fixture(tmp_path, monkeypatch)
+    _fake_opencode(tmp_path, monkeypatch, api=False)
+    target = next(item for item in targets.discover_targets('opencode').targets if item.id == 'ses_top')
+    assert 'accepted' in session_delivery.continue_session(target, 'Continue', manual=True, timeout=5)
+    deadline = time.monotonic() + 5
+    while target.key in session_delivery._jobs and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert target.key not in session_delivery._jobs
+    claim = session_delivery._claim_session(target, Path(os.environ['RECHARGE_AI_TASK_CONFIG_DIR']) / 'session-runs')
+    os.close(claim)
+
+
+def test_fallback_prompt_flags_stay_literal_and_whitespace_is_not_silently_changed():
+    from recharge_ai_task.session_delivery import _opencode_prompt_args
+    assert _opencode_prompt_args('Check --session other --model test') == [
+        '--', 'Check', '--session', 'other', '--model', 'test']
+    for message in ('Line one\nLine two', 'Keep  double spaces', '\tIndented'):
+        with pytest.raises(ValueError, match='cannot preserve message whitespace'):
+            _opencode_prompt_args(message)

@@ -33,3 +33,9 @@ OpenCode showed no chats and incomplete project names in the dashboard, and no d
 - Native OpenCode Goals do not exist; Goal actions and queued goal follow-ups stay unavailable, while queued message follow-ups work.
 - Server-API delivery (requirement G4) was not used; the supported CLI `run --session` path is used instead. Remote/attached servers are out of scope.
 - GUI click tests for the full dashboard could not run in the development environment (no `openbox`); the non-click OpenCode UI test passes under Xvfb.
+
+## Correction — API delivery (2026-12-10, user-reported)
+
+The CLI-first delivery above had two defects reported from real use: the persisted message was wrapped in double quotes, and confirmation took minutes because `opencode run` was awaited until the whole model turn finished (one observed freeze lasted 184 seconds while the UI appeared stuck).
+
+Delivery and creation now prefer the V2 session API (`opencode api post /api/session/{id}/prompt` with `{"text": ...}`): the exact text is persisted (verified live, newlines intact), and admission is confirmed immediately by the admitted message ID plus a database check. Creation uses `POST /api/session` with an explicit `location.directory`. The `opencode run` path remains only as a fallback for builds without the API (message passed as separate words to avoid quoting; snapshot taken before spawn — the original code took the snapshot after spawning, racing the recording). Acceptance windows for other providers are unchanged.

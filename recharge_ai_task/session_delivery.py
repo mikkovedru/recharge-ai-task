@@ -243,7 +243,8 @@ def session_command(target, *, message=None):
         from .opencode import discover_opencode
         executable = discover_opencode(config.opencode_path)
         args = ([executable, "--session", target.id] if message is None else
-                [executable, "run", "--session", target.id, "--format", "json", message])
+                [executable, "api", "post", f"/api/session/{target.id}/prompt",
+                 "--data", json.dumps({"text": message}, ensure_ascii=False)])
         env = _opencode_env(target)
     else:
         raise ValueError("Unsupported CLI session provider")
@@ -843,41 +844,73 @@ def _opencode_error_from_log(filename):
     return found
 
 
-def _continue_opencode(fresh, message, *, timeout=300, manual=False):
-    """Continue a saved OpenCode chat with `opencode run --session <id>`.
+def _opencode_api_result(stdout):
+    """Extract the admitted message ID from an `opencode api` prompt response."""
+    try:
+        value = json.loads(stdout)
+    except (ValueError, TypeError):
+        return ""
+    data = value.get("data") if isinstance(value, dict) else None
+    if isinstance(data, dict) and isinstance(data.get("id"), str):
+        return data["id"]
+    return ""
 
-    Acceptance requires the native run to finish and OpenCode to persist the
-    user turn in opencode.db. stdin is DEVNULL: a piped stdin would be
-    appended to the message by `opencode run`.
+
+def _opencode_api_unsupported(text):
+    lowered = text.lower()
+    return ("unknown command" in lowered or "unknown operation" in lowered
+            or "no such operation" in lowered or "operation not found" in lowered)
+
+
+def _opencode_wait_recorded(fresh, before, *, seconds=10):
+    """Poll until OpenCode persists one more user turn than the snapshot."""
+    deadline = time.monotonic() + seconds
+    while True:
+        from .opencode import user_message_count
+        if before < 0 or user_message_count(fresh.instance, fresh.id) > before:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _continue_opencode_run(fresh, message, *, timeout, claim):
+    """Fallback for OpenCode builds without the V2 session API.
+
+    `opencode run` quotes a single multi-word argument when persisting it,
+    so the fallback passes separate words after an option separator and
+    rejects whitespace that joining cannot preserve. The snapshot is taken before
+    the process starts; taking it afterwards races the recording and
+    loses confirmation.
     """
-    from .opencode import user_message_count
-    if not fresh.cwd or not Path(fresh.cwd).is_dir():
-        raise RuntimeError("This chat's project directory is unavailable")
-    if not manual and fresh.task_status == "Running":
-        from .target_delivery import DeliverySkipped
-        raise DeliverySkipped("skip automatic message: task is already running", target=fresh)
-    work_dir = fresh.cwd
+    from .opencode import discover_opencode, user_message_count
+    from .config import AppConfig
+    executable = discover_opencode(AppConfig.load().opencode_path)
+    try:
+        prompt_args = _opencode_prompt_args(message)
+    except ValueError:
+        os.close(claim)
+        raise
+    args = [executable, "run", "--session", fresh.id, "--format", "json", *prompt_args]
+    env = _opencode_env(fresh)
+    directory = config_dir() / "session-runs"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    try:
+        descriptor, filename = tempfile.mkstemp(prefix=time.strftime("%Y-%m-%d_") + "opencode-", suffix=".log", dir=directory)
+    except Exception:
+        os.close(claim)
+        raise
+    before = user_message_count(fresh.instance, fresh.id)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            process = subprocess.Popen(args, cwd=fresh.cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT,
+                start_new_session=sys.platform != "win32",
+                **({"pass_fds": (claim,)} if sys.platform != "win32" else {}))
+    except Exception:
+        os.close(claim)
+        raise
     with _lock:
-        if active_session(fresh):
-            raise RuntimeError("This OpenCode chat is already open or running; use its existing terminal")
-        args, env = session_command(fresh, message=message)
-        directory = config_dir() / "session-runs"
-        directory.mkdir(mode=0o700, exist_ok=True)
-        claim = _claim_session(fresh, directory)
-        try:
-            descriptor, filename = tempfile.mkstemp(prefix=time.strftime("%Y-%m-%d_") + "opencode-", suffix=".log", dir=directory)
-        except Exception:
-            os.close(claim)
-            raise
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-                process = subprocess.Popen(args, cwd=work_dir, env=env, stdin=subprocess.DEVNULL,
-                    stdout=output, stderr=subprocess.STDOUT,
-                    start_new_session=sys.platform != "win32",
-                    **({"pass_fds": (claim,)} if sys.platform != "win32" else {}))
-        except Exception:
-            os.close(claim)
-            raise
         _jobs[fresh.key] = process
 
     def finish():
@@ -888,13 +921,11 @@ def _continue_opencode(fresh, message, *, timeout=300, manual=False):
                 _jobs.pop(fresh.key, None)
     threading.Thread(target=finish, daemon=True).start()
 
-    before = user_message_count(fresh.instance, fresh.id)
     deadline = time.monotonic() + timeout
     while True:
         rc = process.poll()
         if rc is not None:
-            after = user_message_count(fresh.instance, fresh.id)
-            recorded = before >= 0 and after > before
+            recorded = before >= 0 and user_message_count(fresh.instance, fresh.id) > before
             error = _opencode_error_from_log(filename)
             if rc == 0 and (recorded or before < 0):
                 return f"OpenCode accepted the message in saved chat {fresh.id}"
@@ -911,13 +942,74 @@ def _continue_opencode(fresh, message, *, timeout=300, manual=False):
                 f"OpenCode rejected the continuation{': ' + error if error else ''}. See {filename}")
         if time.monotonic() >= deadline:
             _terminate_process(process)
-            after = user_message_count(fresh.instance, fresh.id)
-            if before >= 0 and after > before:
+            if before >= 0 and user_message_count(fresh.instance, fresh.id) > before:
                 raise DeliveryUncertain(
                     f"OpenCode recorded the message in chat {fresh.id} but the run did not finish "
                     f"in time; check the chat before retrying. See {filename}")
             raise RuntimeError(f"OpenCode timed out before recording the message. See {filename}")
         time.sleep(0.1)
+
+
+def _opencode_prompt_args(message):
+    if message != " ".join(message.split()):
+        raise ValueError("This OpenCode build cannot preserve message whitespace through its CLI fallback; upgrade to a build with the session API")
+    return ["--", *message.split()]
+
+
+def _continue_opencode(fresh, message, *, timeout=300, manual=False):
+    """Continue a saved OpenCode chat through the V2 session API.
+
+    `POST /api/session/{id}/prompt` admits the exact text (no quoting) and
+    returns the admitted message ID; acceptance additionally requires the
+    user turn in opencode.db. The snapshot is taken before any process
+    starts. Older builds without the API fall back to `opencode run`.
+    """
+    from .opencode import user_message_count
+    if not fresh.cwd or not Path(fresh.cwd).is_dir():
+        raise RuntimeError("This chat's project directory is unavailable")
+    if not manual and fresh.task_status == "Running":
+        from .target_delivery import DeliverySkipped
+        raise DeliverySkipped("skip automatic message: task is already running", target=fresh)
+    with _lock:
+        if active_session(fresh):
+            raise RuntimeError("This OpenCode chat is already open or running; use its existing terminal")
+        args, env = session_command(fresh, message=message)
+        directory = config_dir() / "session-runs"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        claim = _claim_session(fresh, directory)
+    before = user_message_count(fresh.instance, fresh.id)
+    try:
+        try:
+            result = subprocess.run(args, cwd=fresh.cwd, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", timeout=min(timeout, 90))
+        except subprocess.TimeoutExpired:
+            if before >= 0 and user_message_count(fresh.instance, fresh.id) > before:
+                raise DeliveryUncertain(
+                    f"OpenCode may have admitted the message in chat {fresh.id} but the "
+                    "confirmation timed out; check the chat before retrying.")
+            raise RuntimeError("OpenCode API confirmation timed out before the message was recorded.")
+        message_id = _opencode_api_result(result.stdout)
+        if result.returncode == 0 and message_id:
+            if before < 0 or _opencode_wait_recorded(fresh, before):
+                return f"OpenCode accepted the message in saved chat {fresh.id} ({message_id})"
+            raise DeliveryUncertain(
+                f"OpenCode admitted message {message_id} for chat {fresh.id} but the "
+                "persisted turn could not be verified; check the chat before retrying.")
+        after = user_message_count(fresh.instance, fresh.id)
+        if before >= 0 and after > before:
+            raise DeliveryUncertain(
+                f"OpenCode recorded the message in chat {fresh.id} but admission was not "
+                "confirmed; check the chat before retrying.")
+        detail = " ".join(((result.stderr or "") + " " + (result.stdout or "")).split())[:300]
+        if _opencode_api_unsupported(detail):
+            fallback_claim, claim = claim, None
+            return _continue_opencode_run(fresh, message, timeout=timeout, claim=fallback_claim)
+        raise RuntimeError(
+            f"OpenCode API rejected the message{': ' + detail if detail else ''}")
+    finally:
+        if claim is not None:
+            os.close(claim)
 
 
 def continue_session(target, message, *, timeout=None, manual=False, enter_presses=1, key_delay=0.12):
