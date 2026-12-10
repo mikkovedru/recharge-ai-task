@@ -14,8 +14,8 @@ Every push to `master` between 2026-11-30 and 2026-12-08 failed both the `CI` wo
 
 Development and local verification run on Linux (Mint/Cinnamon) without running Windows tests or Ubuntu/Adwaita Xvfb checks on every commit. Two distinct classes of regressions accumulated after v1.1:
 
-1. **POSIX-only assumptions in new features and tests (28 Windows failures)** — Antigravity, Codex desktop router, queued new chats, and project context tests introduced Unix shebang scripts, direct `fcntl` imports, unclosed `sqlite3.connect()` handles, POSIX path separator assumptions (`:` and `/`), and Linux-only platform checks (`sys.platform == "linux"`, `socket.AF_UNIX`).
-2. **GTK UI test drift and Ubuntu/Adwaita Xvfb differences (7 Linux GTK failures)** — UI commits (`e0a7c86` and `1b34ec2`) changed readiness rules, status text, editor child layout (`editor_notice` + `Gtk.Notebook`), and window minimum dimensions without updating older GTK tests; additionally, Ubuntu 24.04 lacks `Mint-X` (falling back to `Adwaita`), exposing CSS transition races (`gtk-enable-animations`), clipped scrolled-window edge sampling, and `gtk-double-click-time` coalescing.
+1. **POSIX-only assumptions in new features and tests (28 Windows failures)**: Antigravity, Codex desktop router, queued new chats, and project context tests introduced Unix shebang scripts, direct `fcntl` imports, unclosed `sqlite3.connect()` handles, POSIX path separator assumptions (`:` and `/`), and Linux-only platform checks (`sys.platform == "linux"`, `socket.AF_UNIX`).
+2. **GTK UI test drift and Ubuntu/Adwaita Xvfb differences (7 Linux GTK failures)**: UI commits (`e0a7c86` and `1b34ec2`) changed readiness rules, status text, editor child layout (`editor_notice` + `Gtk.Notebook`), and window minimum dimensions without updating older GTK tests; additionally, Ubuntu 24.04 lacks `Mint-X` (falling back to `Adwaita`), exposing CSS transition races (`gtk-enable-animations`), clipped scrolled-window edge sampling, and `gtk-double-click-time` coalescing.
 
 ## Confirmed root causes and fixes
 

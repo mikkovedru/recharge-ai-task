@@ -440,7 +440,7 @@ def _create_gemini(request, cwd, *, allocated=None, timeout=300):
 
     The session ID arrives in the init event; it is retained through the
     allocated callback as soon as it is known. Acceptance is the streamed
-    user-message event plus the persisted user record — the turn itself
+    user-message event plus the persisted user record; the turn itself
     keeps running in the background, so creation confirms promptly.
     """
     import tempfile

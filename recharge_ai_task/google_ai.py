@@ -3,7 +3,7 @@
 Gemini chats are discovered from ``~/.gemini/tmp/<project>/chats`` and
 continued headlessly with ``gemini --resume <id> -p <message>``. Gemini has
 no machine-readable shared quota endpoint here (interactive ``/stats`` is
-not one), so — like OpenCode — no quota percentages are invented: automatic
+not one), so (like OpenCode) no quota percentages are invented: automatic
 dashboard recovery resumes only chats whose last recorded turn ended with a
 quota/rate-limit error. Wrapped interactive terminals additionally use
 explicit reset messages shown by the terminal itself.

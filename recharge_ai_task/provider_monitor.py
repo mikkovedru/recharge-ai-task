@@ -102,7 +102,7 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
             level = 'warning'
         return dict(provider=provider, terminal_only=False, state=level, installed=installed or bool(sessions),
                     terminal_observations=observed, plan=plan,
-                    windows=[], availability='No shared quota — provider decides limits',
+                    windows=[], availability='No shared quota: provider decides limits',
                     freshness='No shared quota observation for this provider',
                     error='', notices=notices, check=check, check_detail=check_detail,
                     recovery=recovery, countdown=countdown, actions=actions, selection=details,
