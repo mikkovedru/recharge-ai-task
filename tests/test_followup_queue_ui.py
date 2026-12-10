@@ -282,6 +282,7 @@ try:
     assert p.followup_empty_label.get_visible()
     assert p.followup_composer.get_visible()
     assert p.followup_list_scroller.get_allocated_height() <= 2
+    assert p.list_scroller.get_allocated_height() > p.rows[codex_chat.key].get_allocated_height()
 
     # Six items: list appears auto-fitted to five rows; a scrollbar takes over.
     for n in range(6):

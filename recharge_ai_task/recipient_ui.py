@@ -551,11 +551,9 @@ class RecipientPanel(Gtk.Box):
         self.followup_tab_scroller = Gtk.ScrolledWindow()
         self.followup_tab_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.followup_tab_scroller.set_shadow_type(Gtk.ShadowType.NONE)
-        # Natural height propagates so the list pane keeps its fitted
-        # height; the tab scroller itself scrolls when content exceeds
-        # the space the notebook gives this page.
-        self.followup_tab_scroller.set_propagate_natural_height(True)
+        self.followup_tab_scroller.set_propagate_natural_height(False)
         self.followup_tab_scroller.set_min_content_height(180)
+        self.followup_tab_scroller.set_max_content_height(215)
         self.followup_tab_scroller.add(self.followup_tab)
         self.editor_tabs.append_page(self.followup_tab_scroller, self.followup_tab_header)
         self.editor.pack_start(self.editor_tabs, True, True, 0)

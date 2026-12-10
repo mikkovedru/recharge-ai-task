@@ -32,7 +32,9 @@ Regression coverage: [Gemini](../../tests/test_google_ai.py), [OpenCode admissio
 
 GTK sends double-clicks as `Gdk.EventType.DOUBLE_BUTTON_PRESS`, not a normal button event with a `count` attribute. The old direct-call fixture invented the latter and passed even though native double-click reset did not work. The regression now uses `Gdk.EventButton`, checks grab release, clears hover styling and exercises keyboard resizing. See [queue UI tests](../../tests/test_followup_queue_ui.py).
 
-A dashboard provider also has per-target action statistics. Its `Used: 0` send counter is not a shared account-quota observation. The Gemini GUI test now checks the explicit no-shared-quota explanation instead of incorrectly rejecting these action statistics. Theme-switching tests must run without a forced `GTK_THEME`, and pointer tests need the CI window manager's focus behavior; Metacity and Openbox are not interchangeable for those fixtures.
+A dashboard provider also has per-target action statistics. Its `Used: 0` send counter is not a shared account-quota observation. The Gemini GUI test now checks the explicit no-shared-quota explanation instead of incorrectly rejecting these action statistics. Theme-switching tests must run without a forced `GTK_THEME`. Xvfb pointer tests need a valid window manager, but active-window warnings alone do not identify the cause of failed clicks.
+
+GTK notebooks use inactive pages when calculating natural size. The queue page's unbounded natural-height propagation made the enclosing `fit-second` pane allocate almost all height to the editor. A fresh 1440-by-980 dashboard gave the recipient list only 60 pixels, clipping the second target and making pointer tests click the editor underneath it. Bounding the outer queue scroller's natural size restores recipient-list space. The inner list keeps its independent five-row fit and drag height; overflowing queue content remains scrollable. The queue regression now checks recipient-list space as well as list allocation, and existing expanded-preview and pointer-selection tests exercise the previously clipped targets.
 
 ## Remaining verification boundaries
 
