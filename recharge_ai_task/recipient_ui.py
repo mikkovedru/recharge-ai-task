@@ -438,22 +438,48 @@ class RecipientPanel(Gtk.Box):
         self.followup_tab.pack_start(self.followup_list_header, False, False, 0)
 
         self.followup_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.followup_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.followup_empty_label = wrapped("No queued follow-ups yet. Add a message or goal below to send automatically after current work finishes.")
         self.followup_empty_label.set_margin_start(6)
         self.followup_empty_label.set_margin_end(6)
         self.followup_empty_label.set_margin_top(6)
         self.followup_empty_label.set_margin_bottom(6)
         self.followup_empty_label.set_no_show_all(True)
-        self.followup_list_box.pack_start(self.followup_list, True, True, 0)
-        self.followup_list_box.pack_start(self.followup_empty_label, False, False, 0)
+        # The empty explanation lives outside the list scroller and the
+        # scroller/pane are hidden while empty, so no blank stripe is
+        # left between the heading and the explanation.
+        self.followup_tab.pack_start(self.followup_empty_label, False, False, 0)
         self.followup_list_scroller = Gtk.ScrolledWindow()
         self.followup_list_scroller.set_shadow_type(Gtk.ShadowType.IN)
         self.followup_list_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.followup_list_scroller.set_min_content_height(58)
-        self.followup_list_scroller.set_max_content_height(115)
-        self.followup_list_scroller.add(self.followup_list_box)
+        self.followup_list_scroller.set_propagate_natural_height(False)
+        self.followup_list_scroller.set_no_show_all(True)
+        self.followup_list_scroller.add(self.followup_list)
         self.followup_tab.pack_start(self.followup_list_scroller, False, False, 0)
+        self.followup_list_user_sized = False
+        self.followup_list_applying = False
+        self.followup_list_height = 151
+        self.followup_row_height = 29
+        self._apply_followup_list_height(self.followup_list_height)
+        # Dot-grip divider under the list, in the same style as the other
+        # dashboard dividers: drag (or arrow keys) to resize the list.
+        self.followup_resize_handle = Gtk.DrawingArea()
+        self.followup_resize_handle.set_size_request(-1, 14)
+        self.followup_resize_handle.set_can_focus(True)
+        self.followup_resize_handle.set_no_show_all(True)
+        self.followup_resize_handle.set_tooltip_text(
+            "Drag to resize the queued sequence list (Arrow keys when focused; double-click resets to fit five items)")
+        self.followup_resize_handle.get_accessible().set_name("Resize queued sequence list")
+        self.followup_resize_handle.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.followup_resize_handle.connect("draw", self._draw_followup_resize_handle)
+        self.followup_resize_handle.connect("button-press-event", self._followup_resize_press)
+        self.followup_resize_handle.connect("motion-notify-event", self._followup_resize_motion)
+        self.followup_resize_handle.connect("button-release-event", self._followup_resize_release)
+        self.followup_resize_handle.connect("key-press-event", self._followup_resize_key)
+        self.followup_resize_handle.connect("enter-notify-event", self._followup_resize_hover, True)
+        self.followup_resize_handle.connect("leave-notify-event", self._followup_resize_hover, False)
+        self.followup_tab.pack_start(self.followup_resize_handle, False, False, 0)
 
         self.followup_composer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         composer_options = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=6, row_spacing=4)
@@ -525,9 +551,11 @@ class RecipientPanel(Gtk.Box):
         self.followup_tab_scroller = Gtk.ScrolledWindow()
         self.followup_tab_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.followup_tab_scroller.set_shadow_type(Gtk.ShadowType.NONE)
-        self.followup_tab_scroller.set_propagate_natural_height(False)
-        self.followup_tab_scroller.set_min_content_height(140)
-        self.followup_tab_scroller.set_max_content_height(215)
+        # Natural height propagates so the list pane keeps its fitted
+        # height; the tab scroller itself scrolls when content exceeds
+        # the space the notebook gives this page.
+        self.followup_tab_scroller.set_propagate_natural_height(True)
+        self.followup_tab_scroller.set_min_content_height(180)
         self.followup_tab_scroller.add(self.followup_tab)
         self.editor_tabs.append_page(self.followup_tab_scroller, self.followup_tab_header)
         self.editor.pack_start(self.editor_tabs, True, True, 0)
@@ -1387,6 +1415,104 @@ class RecipientPanel(Gtk.Box):
             level = "success"
         self._style_editor_tab(self.recovery_tab_header, self.recovery_tab_label, "Current recovery", level=level)
 
+    def _apply_followup_list_height(self, height):
+        self.followup_list_height = max(self.followup_row_height, int(height))
+        # GTK requires min <= max at all times, so grow max-first and
+        # shrink min-first.
+        if self.followup_list_height >= self.followup_list_scroller.get_min_content_height():
+            self.followup_list_scroller.set_max_content_height(self.followup_list_height)
+            self.followup_list_scroller.set_min_content_height(self.followup_list_height)
+        else:
+            self.followup_list_scroller.set_min_content_height(self.followup_list_height)
+            self.followup_list_scroller.set_max_content_height(self.followup_list_height)
+
+    def _fit_followup_list(self, count):
+        """Size the list viewport to min(count, 5) rows unless the user dragged it."""
+        if self.followup_list_user_sized or not self.followup_list_scroller.get_visible():
+            return False
+        rows = self.followup_list.get_children()
+        if not rows or count <= 0:
+            return False
+        self.followup_row_height = rows[0].get_preferred_height()[1] or 29
+        self._apply_followup_list_height(min(count, 5) * self.followup_row_height + 6)
+        return False
+
+    def _draw_followup_resize_handle(self, widget, cr):
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        context = widget.get_style_context()
+        color = context.get_color(Gtk.StateFlags.NORMAL)
+        hover = widget.get_state_flags() & Gtk.StateFlags.PRELIGHT
+        cr.set_source_rgba(color.red, color.green, color.blue, 0.55 if hover else 0.35)
+        cr.set_line_width(1)
+        cr.move_to(0, height / 2)
+        cr.line_to(width, height / 2)
+        cr.stroke()
+        cr.set_source_rgba(color.red, color.green, color.blue, 0.9 if hover else 0.6)
+        for offset in (-10, 0, 10):
+            cr.arc(width / 2 + offset, height / 2, 2, 0, 6.2832)
+            cr.fill()
+        if widget.has_focus():
+            Gtk.render_focus(context, cr, 0, 0, width, height)
+        return False
+
+    def _followup_resize_hover(self, widget, _event, inside):
+        if inside:
+            widget.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
+        else:
+            widget.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+        if widget.get_window():
+            cursor = Gdk.Cursor.new_for_display(widget.get_display(), Gdk.CursorType.SB_V_DOUBLE_ARROW) \
+                if inside else None
+            widget.get_window().set_cursor(cursor)
+        widget.queue_draw()
+        return False
+
+    def _followup_resize_press(self, widget, event):
+        if event.button != 1:
+            return False
+        widget.grab_focus()
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            self.followup_resize_drag = None
+            if widget.has_grab():
+                widget.grab_remove()
+            self.followup_list_user_sized = False
+            rows = self.followup_list.get_children()
+            if rows:
+                self.followup_row_height = rows[0].get_preferred_height()[1] or self.followup_row_height
+            GLib.idle_add(self._fit_followup_list, len(rows))
+            return True
+        self.followup_resize_drag = (event.y_root, self.followup_list_height)
+        widget.grab_add()
+        return True
+
+    def _followup_resize_motion(self, widget, event):
+        drag = getattr(self, "followup_resize_drag", None)
+        if drag is None:
+            return False
+        start_y, start_height = drag
+        height = start_height + event.y_root - start_y
+        self.followup_list_user_sized = True
+        self._apply_followup_list_height(min(900, max(self.followup_row_height, height)))
+        return True
+
+    def _followup_resize_release(self, widget, _event):
+        if getattr(self, "followup_resize_drag", None) is not None:
+            self.followup_resize_drag = None
+            widget.grab_remove()
+            return True
+        return False
+
+    def _followup_resize_key(self, widget, event):
+        steps = {Gdk.KEY_Up: -12, Gdk.KEY_Down: 12}
+        if event.keyval not in steps:
+            return False
+        step = steps[event.keyval] * (4 if event.state & Gdk.ModifierType.SHIFT_MASK else 1)
+        self.followup_list_user_sized = True
+        self._apply_followup_list_height(
+            min(900, max(self.followup_row_height, self.followup_list_height + step)))
+        return True
+
     def _render_followup_editor(self, target, *, editable, preview=False):
         self.followup_item_rows = {}
         for child in list(self.followup_list.get_children()):
@@ -1521,6 +1647,10 @@ class RecipientPanel(Gtk.Box):
             self.followup_item_rows[item.id] = item_row
 
         self.followup_empty_label.set_visible(not items)
+        self.followup_list_scroller.set_visible(bool(items))
+        self.followup_resize_handle.set_visible(bool(items))
+        if items and not self.followup_list_user_sized:
+            GLib.idle_add(self._fit_followup_list, len(items))
         has_finished = any(i.status in {"sent", "failed"} for i in items)
         self.followup_clear_button.set_visible(editable and has_finished)
 

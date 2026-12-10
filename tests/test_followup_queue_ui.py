@@ -257,3 +257,81 @@ try:
 finally:
     w.destroy()
 ''')
+
+
+def test_followup_list_empty_state_five_row_fit_and_divider_resize():
+    run_gui(r"""
+from types import SimpleNamespace
+
+from recharge_ai_task import followup_queue as fq
+tmp = config_dir()
+codex_chat = replace(a, title="List Layout", send_prompt=True, send_goal=False)
+target_ui.discover_targets = lambda: Inventory(
+    [codex_chat], providers=("codex",), installed_providers=("codex",))
+w = make()
+p = w.recipient_panel
+try:
+    w.update_recipient(codex_chat)
+    w._apply_inventory(target_ui.discover_targets()); pump(w)
+    p.select_recipient(codex_chat.key)
+    p.editor_tabs.set_current_page(1); pump(w)
+
+    # Empty: no list area or divider is allocated; explanation and composer show.
+    assert not p.followup_list_scroller.get_visible()
+    assert not p.followup_resize_handle.get_visible()
+    assert p.followup_empty_label.get_visible()
+    assert p.followup_composer.get_visible()
+    assert p.followup_list_scroller.get_allocated_height() <= 2
+
+    # Six items: list appears auto-fitted to five rows; a scrollbar takes over.
+    for n in range(6):
+        fq.add_followup(codex_chat, kind="message", text=f"Queued step {n + 1}", delivery_mode="watched")
+    p._render_followup_editor(codex_chat, editable=True); pump(w)
+    assert p.followup_list_scroller.get_visible() and p.followup_resize_handle.get_visible()
+    assert not p.followup_empty_label.get_visible()
+    row_h = p.followup_list.get_children()[0].get_preferred_height()[1]
+    assert row_h > 0
+    list_h = p.followup_list_scroller.get_allocated_height()
+    assert 4 * row_h <= list_h <= 5 * row_h + 12, (list_h, row_h)
+    assert p.followup_list_scroller.get_vscrollbar().get_visible()
+
+    # Dragging the divider sticks across refreshes with more items.
+    handle = p.followup_resize_handle
+    p._followup_resize_press(handle, SimpleNamespace(button=1, type=Gdk.EventType.BUTTON_PRESS, count=1, y_root=100))
+    p._followup_resize_motion(handle, SimpleNamespace(y_root=170))
+    p._followup_resize_release(handle, SimpleNamespace())
+    pump(w)
+    assert p.followup_list_user_sized
+    dragged = p.followup_list_scroller.get_allocated_height()
+    assert dragged > list_h + 30, (dragged, list_h)
+    fq.add_followup(codex_chat, kind="message", text="Queued step 7", delivery_mode="watched")
+    p._render_followup_editor(codex_chat, editable=True); pump(w)
+    assert abs(p.followup_list_scroller.get_allocated_height() - dragged) <= 12, (
+        p.followup_list_scroller.get_allocated_height(), dragged)
+
+    # Double-clicking the divider resets to the automatic five-row fit.
+    double_click = Gdk.EventButton()
+    double_click.type = Gdk.EventType.DOUBLE_BUTTON_PRESS
+    double_click.button = 1
+    double_click.y_root = 300
+    p._followup_resize_press(handle, SimpleNamespace(button=1, type=Gdk.EventType.BUTTON_PRESS, y_root=300))
+    assert handle.has_grab()
+    p._followup_resize_press(handle, double_click)
+    pump(w)
+    assert not p.followup_list_user_sized
+    assert not handle.has_grab()
+    reset_h = p.followup_list_scroller.get_allocated_height()
+    assert 4 * row_h <= reset_h <= 5 * row_h + 12, (reset_h, row_h)
+
+    p._followup_resize_hover(handle, None, True)
+    assert handle.get_state_flags() & Gtk.StateFlags.PRELIGHT
+    p._followup_resize_hover(handle, None, False)
+    assert not handle.get_state_flags() & Gtk.StateFlags.PRELIGHT
+
+    before_key = p.followup_list_height
+    p._followup_resize_key(handle, SimpleNamespace(keyval=Gdk.KEY_Down, state=Gdk.ModifierType.SHIFT_MASK))
+    assert p.followup_list_user_sized
+    assert p.followup_list_height == before_key + 48
+finally:
+    w.destroy()
+""")
