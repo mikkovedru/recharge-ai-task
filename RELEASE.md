@@ -1,10 +1,10 @@
 # Release and build guide
 
-Current version **1.1**, tag **v1.1**. The Windows numeric file version is **1.1.0.0**. Run `python scripts/check_version.py --tag v1.1` after installing the project in the build environment. Create the tag only when the release commit and checks are ready. Choose the GitHub Latest designation deliberately because historical tags have a different version format.
+Current version **1.2**, tag **v1.2**. The Windows numeric file version is **1.2.0.0**. Run `python scripts/check_version.py --tag v1.2` after installing the project in the build environment. Create the tag only when the release commit and checks are ready. Choose the GitHub Latest designation deliberately because historical tags have a different version format.
 
 ## Release formats
 
-| Format | 1.1 decision | Considerations |
+| Format | 1.2 decision | Considerations |
 |---|---|---|
 | Linux ZIP | Ship | One executable, offline usage/build documentation and license; file managers may require restoring the executable permission |
 | Raw Linux `recharge-ai-task` | Ship | Same executable, convenient for updates; `chmod +x` after download |
@@ -12,7 +12,7 @@ Current version **1.1**, tag **v1.1**. The Windows numeric file version is **1.1
 | Windows ZIP | Ship; owner approved proceeding | Tray EXE plus console CLI EXE, offline usage/build documentation and license; no Linux GTK dashboard |
 | AppImage (x86_64) | Build with update metadata and paired zsync | Same glibc 2.39 baseline; publish both files and verify GTK/tray/accessibility and host CLI discovery |
 | Flatpak (x86_64) | Build standalone bundle | Uses the host session for native providers, process identity, sockets and accessibility. Flathub is a separate submission. |
-| `.tar.gz`, RPM, ARM, macOS, Windows installer | Omit for 1.1 | ZIP covers portable downloads; additional targets need their own builds and validation |
+| `.tar.gz`, RPM, ARM, macOS, Windows installer | Omit for 1.2 | ZIP covers portable downloads; additional targets need their own builds and validation |
 | SHA-256 manifests | Ship | Detect corrupt/incorrect downloads; not a code signature |
 
 The Linux executable handles dashboard, tray and terminal commands itself. Windows keeps `recharge-ai-task.exe` (windowed tray) and `recharge-ai-task-cli.exe` (console). The tray launches its console companion for interactive actions. PyInstaller's windowed build has no standard streams; a single Windows EXE would need a tested console attachment/hiding design. See [PyInstaller's standard-stream limitations](https://pyinstaller.org/en/stable/common-issues-and-pitfalls.html#sys-stdin-sys-stdout-and-sys-stderr-in-noconsole-windowed-applications-windows-only).
@@ -23,7 +23,7 @@ For AppImage, publish the `.AppImage`, `.AppImage.zsync` and `SHA256SUMS-appimag
 
 ## Where Windows downloads are created
 
-Every push to `master`, version-tag push and manual **Release** workflow run builds Linux and Windows together after CI passes. Open **Actions → Release → a successful run → Artifacts** for `linux-x86_64` and `windows-x86_64`. The latter contains `recharge-ai-task-1.1-windows-x86_64.zip` and `SHA256SUMS-windows.txt`. Workflow downloads wrap these files in an outer artifact ZIP; extract that first. Branch builds upload artifacts only; version tags also create a draft release containing both platforms. Published downloads appear on [GitHub Releases](https://github.com/mikkovedru/recharge-ai-task/releases) after the draft is reviewed and published.
+Every push to `master`, version-tag push and manual **Release** workflow run builds Linux and Windows together after CI passes. Open **Actions → Release → a successful run → Artifacts** for `linux-x86_64` and `windows-x86_64`. The latter contains `recharge-ai-task-1.2-windows-x86_64.zip` and `SHA256SUMS-windows.txt`. Workflow downloads wrap these files in an outer artifact ZIP; extract that first. Branch builds upload artifacts only; version tags also create a draft release containing both platforms. Published downloads appear on [GitHub Releases](https://github.com/mikkovedru/recharge-ai-task/releases) after the draft is reviewed and published.
 
 On 2026-11-17, GitHub's release list and Release workflow history were both empty. The local checkout already had a Windows job, but local Linux builds do not run that job or produce Windows EXEs. This explains the missing remote downloads without establishing any Windows build failure. Creating native Windows executables requires a Windows runner; running the packager on Linux with placeholder EXEs cannot verify a Windows build.
 
@@ -37,15 +37,15 @@ The portable ZIP includes both Windows executables (the main EXE is the tray), R
 4. Once checks and manual tests pass, create and push the matching tag:
 
    ```bash
-   git tag -a v1.1 -m "Recharge AI-task 1.1"
+   git tag -a v1.2 -m "Recharge AI-task 1.2"
    git push origin master
-   git push origin v1.1
+   git push origin v1.2
    ```
 
-5. The tag build validates versions, reruns CI, builds on Ubuntu 24.04 and Windows Server 2022, verifies archives/checksums and creates a **draft** under **Releases** with the artifacts and [1.1 notes](docs/2026-11-23_release-notes-1.1.md).
+5. The tag build validates versions, reruns CI, builds on Ubuntu 24.04 and Windows Server 2022, verifies archives/checksums and creates a **draft** under **Releases** with the artifacts and [1.2 notes](docs/2026-12-11_release-notes-1.2.md).
 6. Download and check the draft’s assets, including the Windows ZIP. Windows is approved for the release plan; record native verification results without claiming tests that have not been run. Then select **Publish release**. Nothing is automatically published.
 
-No push, tag or remote release is performed by local build scripts. This task prepares the process; a successful GitHub run and real Windows session remain verification steps. Future versions must update both version declarations, the notes renderer's default source and the standalone Flatpak's AppStream release date before tagging. The tag must exactly match the version prefixed by `v` (for example 1.0.1 → v1.0.1).
+No push, tag or remote release is performed by local build scripts. A successful GitHub run and real Windows session remain verification steps. Future versions must update both version declarations, the notes renderer's default source, versioned download examples and the standalone Flatpak's AppStream release date before tagging. The tag must exactly match the version prefixed by `v` (for example 1.0.1 → v1.0.1).
 
 ## Build locally
 
@@ -95,7 +95,7 @@ The `.deb` is a direct-download package, not an apt repository with automatic up
 
 For the incorrect assumptions, root causes and verification gaps discovered during packaging, see [Debian packaging and installer lessons](doc/investigations/2026-11-11_debian-packaging-and-installer-behavior.md).
 
-Edit [packaging/linux/metadata.json](packaging/linux/metadata.json), then run `PYTHON=.venv/bin/python bash scripts/package_release.sh` to regenerate the `.deb`. `summary` is the short description; `description` is a list of long-description paragraphs. `repository_description` adds a final Debian long-description paragraph with the GitHub repository URL so installers that omit `Homepage` can still show it. AppStream uses its dedicated homepage/source/bugtracker links because its description format rejects plain URLs. OpenCode is described as a wrapped interactive terminal integration, with its quota and target limitations. `name` is the human display name; keep `package` unchanged because it identifies the installed package and removal command.
+Edit [packaging/linux/metadata.json](packaging/linux/metadata.json), then run `PYTHON=.venv/bin/python bash scripts/package_release.sh` to regenerate the `.deb`. `summary` is the short description; `description` is a list of long-description paragraphs. `repository_description` adds a final Debian long-description paragraph with the GitHub repository URL so installers that omit `Homepage` can still show it. AppStream uses its dedicated homepage/source/bugtracker links because its description format rejects plain URLs. Gemini and OpenCode support local dashboard chats and wrapped terminals, without a shared quota endpoint or native Goals. `name` is the human display name; keep `package` unchanged because it identifies the installed package and removal command.
 
 Desktop launcher content is generated by [recharge_ai_task/desktop_entry.py](recharge_ai_task/desktop_entry.py). Edit `COMMENT` for the concise tooltip, `GENERIC_NAME` for the generic application label, and `KEYWORDS` for menu search terms (also used by AppStream). Both launchers expose the GitHub action; only the package-owned launcher exposes package removal. [recharge_ai_task/desktop_integration.py](recharge_ai_task/desktop_integration.py) writes portable launchers to `$XDG_DATA_HOME/applications/recharge-ai-task.desktop` (normally `~/.local/share/applications/`); [scripts/package_release.py](scripts/package_release.py) writes the system launcher and descriptions into the `.deb`. The desktop `Comment` is a short tooltip; the package and AppStream long descriptions are separate metadata.
 
@@ -109,4 +109,4 @@ The owner confirmed that `.deb` installation and use work and Synaptic removes t
 
 ## Release-note image and documentation links
 
-The source [1.1 notes](docs/2026-11-23_release-notes-1.1.md) use a relative logo path and relative documentation links, so they work in the repository and local previews without requiring a published tag. A GitHub Release body is a separate document context. Before creating the draft, the workflow runs `scripts/render_release_notes.py` to turn local image links into raw-content URLs and documentation links into GitHub file URLs using `GITHUB_SHA`. The pushed release commit already exists at that point, and later branch changes cannot redirect those links. The generated body stays under `build/`; the source Markdown remains relative.
+The source [1.2 notes](docs/2026-12-11_release-notes-1.2.md) use a relative logo path and relative documentation links, so they work in the repository and local previews without requiring a published tag. A GitHub Release body is a separate document context. Before creating the draft, the workflow runs `scripts/render_release_notes.py` to turn local image links into raw-content URLs and documentation links into GitHub file URLs using `GITHUB_SHA`. The pushed release commit already exists at that point, and later branch changes cannot redirect those links. The generated body stays under `build/`; the source Markdown remains relative.

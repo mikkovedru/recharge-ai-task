@@ -66,7 +66,7 @@ def stage_application(directory, binary):
     ET.SubElement(component, "launchable", type="desktop-id").text = desktop.name
     ET.SubElement(component, "content_rating", type="oars-1.1")
     releases = ET.SubElement(component, "releases")
-    ET.SubElement(releases, "release", version=__version__, date="2026-11-23")
+    ET.SubElement(releases, "release", version=__version__, date="2026-12-11")
     ET.indent(component)
     metainfo = files / f"share/metainfo/{FLATPAK_ID}.metainfo.xml"
     metainfo.parent.mkdir(parents=True)

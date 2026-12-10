@@ -51,10 +51,10 @@ Get the files from [GitHub Releases](https://github.com/mikkovedru/recharge-ai-t
 | Platform | Download | Start |
 |---|---|---|
 | Linux x86_64 (Debian with glibc 2.39+ / Ubuntu 24.04 / Mint 22 family) | Linux ZIP or raw `recharge-ai-task` | Extract if needed, allow execution, then open `recharge-ai-task` |
-| Debian / Ubuntu / Mint x86_64 (glibc 2.39+) | `recharge-ai-task_1.1_amd64.deb` | Install with `sudo apt install ./recharge-ai-task_1.1_amd64.deb`, then open from the app menu |
-| Linux x86_64 AppImage (glibc 2.39+) | `recharge-ai-task-1.1-x86_64.AppImage`; `.AppImage.zsync` for updates | Allow execution, then open the AppImage; see [installation and updates](#appimage-installation-and-updates) |
-| Linux x86_64 Flatpak (host glibc 2.39+) | `recharge-ai-task-1.1-x86_64.flatpak` | Install the standalone file, then launch from the app menu |
-| Windows x86_64 | `recharge-ai-task-1.1-windows-x86_64.zip` | Extract both executables together and open `recharge-ai-task.exe` for the tray |
+| Debian / Ubuntu / Mint x86_64 (glibc 2.39+) | `recharge-ai-task_1.2_amd64.deb` | Install with `sudo apt install ./recharge-ai-task_1.2_amd64.deb`, then open from the app menu |
+| Linux x86_64 AppImage (glibc 2.39+) | `recharge-ai-task-1.2-x86_64.AppImage`; `.AppImage.zsync` for updates | Allow execution, then open the AppImage; see [installation and updates](#appimage-installation-and-updates) |
+| Linux x86_64 Flatpak (host glibc 2.39+) | `recharge-ai-task-1.2-x86_64.flatpak` | Install the standalone file, then launch from the app menu |
+| Windows x86_64 | `recharge-ai-task-1.2-windows-x86_64.zip` | Extract both executables together and open `recharge-ai-task.exe` for the tray |
 
 ### Linux vs. Windows
 
@@ -90,11 +90,11 @@ After updating from an older build, launch `/usr/bin/recharge-ai-task` once. It 
 AppImage format is really cool. Download an application, make it executable, and run! No need to install. No system libraries or system preferences are altered. No need to fight dependencies, everything needed is in one nifty file, running on all common Linux distributions.
 
 ```bash
-chmod +x recharge-ai-task-1.1-x86_64.AppImage
-./recharge-ai-task-1.1-x86_64.AppImage
+chmod +x recharge-ai-task-1.2-x86_64.AppImage
+./recharge-ai-task-1.2-x86_64.AppImage
 ```
 
-If FUSE mounting is unavailable, use `./recharge-ai-task-1.1-x86_64.AppImage --appimage-extract-and-run`. Verify the download with `sha256sum -c SHA256SUMS-appimage.txt`. The `.zsync` file is update metadata for the matching AppImage, not a program to launch. Restart Recharge after updating.
+If FUSE mounting is unavailable, use `./recharge-ai-task-1.2-x86_64.AppImage --appimage-extract-and-run`. Verify the download with `sha256sum -c SHA256SUMS-appimage.txt`. The `.zsync` file is update metadata for the matching AppImage, not a program to launch. Restart Recharge after updating.
 
 - [Gear Lever](https://gearlever.mijorus.it/docs/overview/) is recommended for graphical installation, menu integration and update management;
 - [AM/AppMan](https://github.com/ivan-hc/AM) is the CLI alternative.
@@ -110,7 +110,7 @@ See the [AppImage release and update requirements](doc/requirements/2026-11-17_a
 
 ```bash
 sha256sum -c SHA256SUMS-flatpak.txt
-flatpak install --user ./recharge-ai-task-1.1-x86_64.flatpak
+flatpak install --user ./recharge-ai-task-1.2-x86_64.flatpak
 flatpak run io.github.mikkovedru.recharge_ai_task
 ```
 
