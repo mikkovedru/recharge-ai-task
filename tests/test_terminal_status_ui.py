@@ -21,7 +21,8 @@ try:
     assert '0 continuations sent' in page.get_text()
     assert header.get_sensitive()
     observation.update('cancelled');w._render_provider_views();pump(w)
-    assert 'cancelled by typing' in page.get_text() and 'remaining' not in page.get_text()
+    assert 'cancelled by typing' in page.get_text()
+    assert 'Waiting for detected reset + grace' not in page.get_text()
     observation.close();w._render_provider_views();pump(w)
     assert 'No live wrapped sessions' in page.get_text()
 finally:

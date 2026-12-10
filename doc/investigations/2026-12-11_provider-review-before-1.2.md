@@ -36,6 +36,12 @@ A dashboard provider also has per-target action statistics. Its `Used: 0` send c
 
 GTK notebooks use inactive pages when calculating natural size. The queue page's unbounded natural-height propagation made the enclosing `fit-second` pane allocate almost all height to the editor. A fresh 1440-by-980 dashboard gave the recipient list only 60 pixels, clipping the second target and making pointer tests click the editor underneath it. Bounding the outer queue scroller's natural size restores recipient-list space. The inner list keeps its independent five-row fit and drag height; overflowing queue content remains scrollable. The queue regression now checks recipient-list space as well as list allocation, and existing expanded-preview and pointer-selection tests exercise the previously clipped targets.
 
+Terminal cancellation tests must check removal of the terminal countdown, not absence of the word `remaining` everywhere: dashboard send allowances also use that word. This distinction keeps wrapped-terminal observations separate from dashboard recovery statistics.
+
+## Best-effort terminal observations and CI diagnostics
+
+Terminal observation files are snapshots, not a durable event stream. `TerminalObservation.update` deliberately ignores filesystem failures so status reporting cannot interrupt a provider terminal. During the first 1.2 push, one Windows/Python 3.10 job observed `running` and `continued` but missed `waiting`; continuation and cleanup still succeeded. The same source passed that test in the Release workflow's Windows/Python 3.10 job, and the next commit's CI matrix passed. The log does not establish whether sampling, file replacement or another timing issue caused the missed state. No speculative provider behavior change is justified by that evidence. If this recurs, instrument observation-write errors and state transitions before changing recovery logic or weakening the test.
+
 ## Remaining verification boundaries
 
 - Gemini's bounded transcript inspection applies metadata updates encountered near the head and in the tail. It does not replay the full history of old `$set`, `$patch` or rewind operations. Older summary changes outside those windows can be absent; truncated, unusual or rewritten histories need separate compatibility work.
