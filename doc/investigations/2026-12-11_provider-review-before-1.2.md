@@ -32,6 +32,8 @@ Regression coverage: [Gemini](../../tests/test_google_ai.py), [OpenCode admissio
 
 GTK sends double-clicks as `Gdk.EventType.DOUBLE_BUTTON_PRESS`, not a normal button event with a `count` attribute. The old direct-call fixture invented the latter and passed even though native double-click reset did not work. The regression now uses `Gdk.EventButton`, checks grab release, clears hover styling and exercises keyboard resizing. See [queue UI tests](../../tests/test_followup_queue_ui.py).
 
+A dashboard provider also has per-target action statistics. Its `Used: 0` send counter is not a shared account-quota observation. The Gemini GUI test now checks the explicit no-shared-quota explanation instead of incorrectly rejecting these action statistics. Theme-switching tests must run without a forced `GTK_THEME`, and pointer tests need the CI window manager's focus behavior; Metacity and Openbox are not interchangeable for those fixtures.
+
 ## Remaining verification boundaries
 
 - Gemini's bounded transcript inspection applies metadata updates encountered near the head and in the tail. It does not replay the full history of old `$set`, `$patch` or rewind operations. Older summary changes outside those windows can be absent; truncated, unusual or rewritten histories need separate compatibility work.

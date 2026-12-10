@@ -36,7 +36,7 @@ try:
     assert 'recharge-ai-task run --provider gemini' in gemini_page.get_text()
     assert 'No shared quota' in gemini_page.get_text()
     assert 'local Gemini storage' in gemini_page.get_text()
-    assert 'Used: 0' not in gemini_page.get_text() and 'Plan: Unavailable' not in gemini_page.get_text()
+    assert 'Plan: Unavailable' not in gemini_page.get_text()
     assert not w.quota_errors.get('gemini')
     click(w.provider_filter.buttons['gemini'],w)
     assert len(w.filtered)==0 and len(w.selected)==2
