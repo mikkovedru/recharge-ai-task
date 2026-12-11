@@ -61,7 +61,22 @@ class Usage:
 class UsageLedger:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else config_dir() / "delivery.sqlite"
-        with self.connection() as db:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                self._initialize(timeout=min(2, max(0, deadline - time.monotonic())))
+                return
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, "sqlite_errorcode", None)
+                busy = (code & 0xFF) == 5 if isinstance(code, int) else str(exc) == "database is locked"
+                remaining = deadline - time.monotonic()
+                if not busy or remaining <= 0:
+                    raise
+                time.sleep(min(.02, remaining))
+
+    def _initialize(self, timeout):
+        with self.connection(timeout=timeout) as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, target TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created REAL NOT NULL, owner_pid INTEGER)")
             if "owner_pid" not in {row[1] for row in db.execute("PRAGMA table_info(attempts)")}:
                 db.execute("ALTER TABLE attempts ADD COLUMN owner_pid INTEGER")
@@ -69,8 +84,8 @@ class UsageLedger:
             db.execute("CREATE TABLE IF NOT EXISTS custom_once (target TEXT NOT NULL, token TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, owner_pid INTEGER, PRIMARY KEY(target,token))")
 
     @contextmanager
-    def connection(self):
-        db = sqlite3.connect(self.path, timeout=2)
+    def connection(self, timeout=2):
+        db = sqlite3.connect(self.path, timeout=timeout)
         try:
             with db:
                 yield db

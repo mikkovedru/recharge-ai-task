@@ -133,14 +133,20 @@ def test_rearming_same_text_uses_a_new_token(monkeypatch):
     assert sent==['Custom once','Custom once']
 
 
-def test_independent_processes_reserve_custom_once(monkeypatch,tmp_path):
-    import json,os,subprocess,sys
+@pytest.mark.parametrize('legacy_schema', (False, True))
+def test_independent_processes_reserve_custom_once(monkeypatch,tmp_path,legacy_schema):
+    import json,os,sqlite3,subprocess,sys,time
     setup(monkeypatch)
+    if legacy_schema:
+        with sqlite3.connect(UsageLedger().path) as database:
+            database.execute('DROP TABLE attempts')
+            database.execute("CREATE TABLE attempts (id INTEGER PRIMARY KEY, target TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created REAL NOT NULL)")
     from recharge_ai_task.activity import ActivityLog
     ActivityLog()
     path=tmp_path/'messages.jsonl'
     source=r'''
 import json,os,sys
+from pathlib import Path
 from recharge_ai_task import target_delivery as delivery
 from recharge_ai_task.targets import Target
 target=Target.from_dict(json.loads(sys.argv[1]))
@@ -149,6 +155,7 @@ def send(target,text):
     try:os.write(fd,(json.dumps(text)+'\n').encode())
     finally:os.close(fd)
 delivery._send_thread=send
+Path(sys.argv[2]+'.ready.'+str(os.getpid())).touch()
 sys.stdin.readline()
 result=delivery.send_signals([target],'Default')[0]
 print(json.dumps({'success':result.success,'detail':result.detail}),flush=True)
@@ -156,6 +163,11 @@ print(json.dumps({'success':result.success,'detail':result.detail}),flush=True)
     processes=[subprocess.Popen([sys.executable,'-c',source,json.dumps(T.to_dict()),str(path)],
                                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) for _ in range(2)]
     try:
+        deadline=time.monotonic()+10
+        while len(list(tmp_path.glob('messages.jsonl.ready.*')))<len(processes):
+            assert all(process.poll() is None for process in processes),'A sender exited before reaching the start barrier'
+            assert time.monotonic()<deadline,'Senders did not reach the start barrier'
+            time.sleep(.01)
         for process in processes:process.stdin.write('go\n');process.stdin.flush()
         for process in processes:
             process.stdin.close();process.stdin=None
