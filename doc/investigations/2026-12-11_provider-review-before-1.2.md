@@ -38,6 +38,8 @@ GTK notebooks use inactive pages when calculating natural size. The queue page's
 
 Initial pane restoration is asynchronous. Resize tests MUST wait for `WindowLayout.ready` before measuring an initial editor height; a fixed 200ms event pump does not establish that restoration finished. One duplicate Release job failed its editor-height comparison while the same source passed CI and the complete local GTK suite. That failure did not log the measured heights, so its exact allocation delta cannot be reconstructed. The resize test now waits for readiness, retains the original size assertions and reports the measured heights if the comparison fails again.
 
+The subsequent [provider-button wrap investigation](2026-12-11_provider-button-layout-synchronization.md) reproduces a separate fixed-pump allocation race from issue 2 and documents its bounded geometry barrier. It supersedes the earlier uncertainty about whether that test can inspect stale native layout, without claiming to reconstruct the original CI frame sequence.
+
 Terminal cancellation tests must check removal of the terminal countdown, not absence of the word `remaining` everywhere: dashboard send allowances also use that word. This distinction keeps wrapped-terminal observations separate from dashboard recovery statistics.
 
 ## Best-effort terminal observations and CI diagnostics
