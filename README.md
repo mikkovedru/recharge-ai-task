@@ -184,6 +184,7 @@ If you encounter problems, please fix and make a PR. Let's make this program com
 
 - [Target discovery, delivery and compatibility](docs/target-selection.md)
 - [Provider integration design](doc/architecture/2026-11-07_unified-provider-chats.md)
+- [Provider API use, Claude OAuth quota monitoring and alternatives](doc/investigations/2026-12-11_provider-api-usage-and-alternatives.md)
 - [Queued follow-up messages/goals and chat UX decisions](doc/decisions/2026-12-07_queued-followups-and-chat-ux.md)
 - [Builds, release formats and publishing](RELEASE.md)
 - [Contributing and source setup](CONTRIBUTING.md)
