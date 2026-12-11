@@ -45,6 +45,7 @@ try:
     # controls impose a wider minimum than the heading's wrap threshold.
     header=w.recipient_panel.heading_row
     w.recipient_panel.remove(header)
+    w.destroy()
     probe=Gtk.Window();probe.add(header);probe.show_all()
     group.set_counts(['codex','codex','claude','muse']);pump(probe)
     try:
@@ -58,7 +59,7 @@ try:
         def wait_for_layout(stage,predicate):
             deadline=time.monotonic()+3
             while group.get_allocated_width()!=group.get_preferred_width().natural_width or not predicate():
-                assert time.monotonic()<deadline,dict(stage=stage,window=probe.get_size(),heading=bounds(heading),group=bounds(group),preferred=group.get_preferred_width())
+                assert time.monotonic()<deadline,dict(stage=stage,window=probe.get_size(),heading=bounds(heading),group=bounds(group),preferred=group.get_preferred_width(),captions={key:button.caption.get_text() for key,button in group.buttons.items()})
                 pump(probe,.01)
         heading_width=heading.get_preferred_width().natural_width
         group_width=group.get_preferred_width().natural_width
@@ -71,7 +72,9 @@ try:
         assert abs(pos(heading,probe)[1]+heading.get_allocated_height()/2-pos(group,probe)[1]-group.get_allocated_height()/2)<=2
         GLib.idle_add(lambda: time.sleep(layout_delay) or False, priority=GLib.PRIORITY_HIGH)
         group.set_counts(['codex']*1000+['claude']*1000+['muse']*1000+['gemini']*1000+['antigravity']*1000+['opencode']*1000)
+        assert w.poll_runtime() is False
         wait_for_layout('expanded counts',wrapped)
+        assert group.buttons['all'].caption.get_text()=='All (6000)'
         assert pos(group,probe)[1]>=pos(heading,probe)[1]+heading.get_allocated_height()
         group.set_counts(['codex','codex','claude','muse'])
         wait_for_layout('restored counts',centered)
