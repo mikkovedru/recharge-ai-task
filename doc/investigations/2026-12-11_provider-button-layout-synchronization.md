@@ -14,8 +14,18 @@ A 300ms high-priority GLib idle callback reproduced stale allocation in 9 of 10 
 
 ## Correction and regression boundary
 
+### A competing dashboard writer
+
+The first synchronization-only candidate passed the complete local GTK suite and the [Release checks](https://github.com/mikkovedru/recharge-ai-task/actions/runs/48841619977), but its independent [CI desktop job](https://github.com/mikkovedru/recharge-ai-task/actions/runs/48841620081/job/150182834707) failed on attempt 1. No job was rerun. The new timeout diagnostics showed a 742px window, a 286px allocated/natural provider group and the heading/group still on one row. The group was no longer requesting the expanded-count width. Waiting longer could not repair this input change.
+
+The test had removed the actual header from a still-live dashboard. Its two-second runtime poll can call `_summary`, which calls `RecipientPanel.render` and sets provider counts from the four selected fixture targets. Reparenting a widget does not detach its former owner's references or callbacks. A controlled runtime refresh with invalidated render state deterministically replaced `All (6000)` with `All (4)`. This establishes a second race in the fixture, independent of GTK's delayed allocation. The historical v1.2 log still cannot distinguish which race it encountered.
+
+After the dashboard interaction checks, the corrected fixture removes the header and destroys the dashboard before adding the header to the probe. Destruction removes its timers and makes pending `_background` completions ignore the closed window. The probe retains the real native header but has one count writer. The test verifies that runtime polling is stopped and that the expanded count remains `All (6000)`. Timeout diagnostics also include all captions so a future input overwrite is distinguishable from stale layout.
+
+### Bounded native allocation
+
 The [native sizing test](../../tests/test_provider_button_sizing_ui.py) now waits, with a three-second deadline, for the current preferred group width to be allocated and for the expected wrapped or centered geometry. It applies the barrier to narrow-window, wide-window, expanded-count and restored-count transitions. Timeout diagnostics include the stage, window size, allocated heading/group rectangles and preferred group width.
 
 All original caption-size, centered-text, same-row, in-bounds, keyboard-selection and wrap assertions remain. There are no workflow retries, exception swallowing, relaxed thresholds or production-layout changes. A permanently incorrect layout still fails the bounded wait. Normal and deliberately delayed-frame cases run as separate test parameters. Before the synchronization change, the delayed case failed the same wrap assertion while the normal case passed; after the change, both passed.
 
-The regression models delayed main-loop/frame progress directly. It does not claim that every possible window manager, theme or scheduling condition is covered. Future geometry tests should wait for the state they measure rather than extending a fixed sleep. Related asynchronous initial-pane restoration findings remain in the [pre-1.2 review](2026-12-11_provider-review-before-1.2.md#native-interface-tests).
+The regression models delayed main-loop/frame progress directly and isolates the header from background dashboard writers. It does not claim that every possible window manager, theme or scheduling condition is covered. Future geometry tests should control both their inputs and the state they measure rather than extending a fixed sleep. Related asynchronous initial-pane restoration findings remain in the [pre-1.2 review](2026-12-11_provider-review-before-1.2.md#native-interface-tests).
