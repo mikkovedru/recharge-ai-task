@@ -1,0 +1,27 @@
+# Master divergence and release tag selection
+
+## Confirmed history
+
+On 2026-12-12, local `master` was `1728004` while `origin/master` was `d9619b5`. Git reported ten local-only commits and nine remote-only commits. Fetching origin's master confirmed `d9619b5` was still its tip.
+
+The local master reflog records a rebase onto `c981f27` at 10:06:57 +0200 on 2026-12-12, followed by further amendments and rebases. The rebase moved the `Prepare Recharge AI-task 1.2` commit from before eight already-pushed fixes to after them. All eight fixes therefore acquired new parent chains and commit IDs. `git range-diff af999c9^..origin/master af999c9^..1728004` confirms these eight patches are unchanged. The local release-preparation commit contains updated documentation, and local history also adds the Codex desktop compatibility fix.
+
+This explains the non-fast-forward relationship: origin still contains the original parent chain. It does not show a lost remote-only feature. A normal push cannot replace that chain. The reflog proves the local rewrite, but does not identify which person or tool initiated it or why. No failed push transcript was available to establish the exact wording of any earlier error.
+
+## Safe synchronization
+
+Before rewriting origin, fetch its current master and compare both histories. Preserve remote-only work if present. When replacement is explicitly authorized, use `--force-with-lease=refs/heads/master:<verified-remote-sha>` and an explicit `master:master` refspec. The explicit lease rejects a concurrent remote update even if background fetches change a tracking reference. Do not merge obsolete copies of patch-equivalent commits merely to remove the divergence count.
+
+Avoid rebasing or amending already-pushed commits during ordinary release preparation. Create subsequent release or correction commits unless history replacement is explicitly authorized.
+
+## Existing tags and repository selection
+
+Origin already has annotated `v1.2` pointing to `31389a4`, with a GitHub draft release and a successful tagged Release run. The local checkout lacked that tag. The owner explicitly requested replacing `v1.2` with the current master. Verify the existing remote tag object before replacement and use an explicit lease when pushing the replacement. Regenerate draft-release assets from the new target so that downloads and source agree. Check remote tags before choosing a version. Update runtime/package metadata, release-note renderer, download examples and release guide together when changing versions. See the [release guide](../../RELEASE.md).
+
+In this checkout, an unqualified `gh run list` selects the original upstream repository, `Autumnpoem/codex-autocontinue`. Use `gh ... --repo mikkovedru/recharge-ai-task` explicitly for CI, releases and repository inspection. Otherwise an unrelated upstream failure can be mistaken for an origin failure. Origin's latest pre-task CI and Release runs on `d9619b5` both succeeded.
+
+## Local verification environment
+
+The restricted filesystem/network sandbox cannot create local D-Bus or IPC sockets. Test failures from those restrictions do not establish an application defect. Run IPC and desktop checks in an authorized environment that permits local sockets. Use a private D-Bus session and Xvfb display for GUI tests to avoid interacting with the user's desktop. CI still provides the Windows, Ubuntu and native Wayland verification described in the release guide.
+
+The local machine has Metacity but no Openbox. Starting GUI tests after a failed `openbox` command leaves Xvfb without a window manager; `xdotool windowactivate` then fails because `_NET_ACTIVE_WINDOW` is unavailable. Use an installed window manager and wait for startup before running tests. GitHub CI explicitly installs Openbox.
