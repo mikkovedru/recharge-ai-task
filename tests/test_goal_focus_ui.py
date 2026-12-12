@@ -70,7 +70,7 @@ def test_focus_must_be_confirmed_after_activation(monkeypatch, result):
 
 
 def frame(bounds, *, showing=True):
-    return SimpleNamespace(getRoleName=lambda: 'frame',
+    return SimpleNamespace(getAttributes=lambda: [], getRoleName=lambda: 'frame',
         getState=lambda: SimpleNamespace(contains=lambda state: state == ui.Atspi.StateType.SHOWING and showing),
         queryComponent=lambda: SimpleNamespace(getExtents=lambda _: SimpleNamespace(
             **dict(zip(('x', 'y', 'width', 'height'), bounds)))))
@@ -84,8 +84,11 @@ def frame_discovery(monkeypatch, children):
 
 def test_missing_active_state_matches_exact_x11_bounds(monkeypatch):
     selected = frame((10, 20, 800, 600))
+    attributes = []
+    selected.getAttributes = lambda: attributes.append('selected') or []
     frame_discovery(monkeypatch, [frame((0, 0, 960, 720)), selected, frame((10, 20, 800, 599))])
     assert ui.visible_frame(123) is selected
+    assert attributes == ['selected']
 
 
 @pytest.mark.parametrize('children', [[], [frame((0, 0, 960, 720))],
