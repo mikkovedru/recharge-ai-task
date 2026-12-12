@@ -110,6 +110,7 @@ class DesktopIPC:
         self.timeout = timeout
         self.client_id = "initializing-client"
         self.socket = None
+        self.tools = None
 
     def __enter__(self):
         try:
@@ -124,6 +125,19 @@ class DesktopIPC:
         except Exception as exc:
             if self.socket is not None:
                 self.socket.close()
+            if isinstance(exc, (FileNotFoundError, ConnectionRefusedError)) and Path(self.endpoint).name == "ipc.sock" and Path(self.endpoint).parent.name == "ipc":
+                from .desktop_tools import DesktopTools
+                tools = DesktopTools(Path(self.endpoint).parent.parent, self.timeout)
+                try:
+                    tools.connect()
+                    self.tools = tools
+                    self.socket = tools.socket
+                    return self
+                except Exception as fallback:
+                    if tools.socket is not None:
+                        tools.socket.close()
+                    if not isinstance(fallback, (FileNotFoundError, ConnectionRefusedError)):
+                        raise RuntimeError(desktop_connection_error(fallback)) from fallback
             raise RuntimeError(desktop_connection_error(exc)) from exc
         return self
 
@@ -184,6 +198,8 @@ class DesktopIPC:
         Accept additive changes at any positive revision. Validate the owner,
         chat identity and consumed fields; incompatible shapes fail visibly.
         """
+        if self.tools is not None:
+            return self.tools.status_snapshot(thread_id, owner)
         def follow(enabled):
             self._write(dict(type="broadcast", method="thread-stream-following-changed",
                 version=1, sourceClientId=self.client_id, targetClientIds=[owner],
@@ -241,6 +257,11 @@ class DesktopIPC:
                 pass  # Disconnect also removes this observer from the owner.
 
     def owner(self, thread_id, host_id="local"):
+        if self.tools is not None:
+            if host_id != "local":
+                raise ValueError("Only local Codex chats are supported")
+            self.tools.metadata(thread_id)
+            return thread_id
         response = self.request("thread-owner-discovery",
             {"hostId": host_id, "conversationId": thread_id}, version=1)
         if response["result"].get("supportsUntrustedAppInput") is not True:
@@ -248,6 +269,8 @@ class DesktopIPC:
         return response["handledByClientId"]
 
     def send(self, thread_id, text, owner):
+        if self.tools is not None:
+            return self.tools.send(thread_id, text, owner)
         return self._start_turn(thread_id, [{"type": "text", "text": text, "text_elements": []}], owner)
 
     def resume_goal(self, target, expected):
@@ -255,6 +278,8 @@ class DesktopIPC:
         return activate(target, expected, self)
 
     def steer(self, thread_id, text, owner):
+        if self.tools is not None:
+            return self.tools.send(thread_id, text, owner)
         message_id = str(uuid.uuid4())
         try:
             response = self.request("thread-follower-steer-turn", {

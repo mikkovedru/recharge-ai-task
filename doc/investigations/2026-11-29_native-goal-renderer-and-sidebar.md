@@ -12,7 +12,7 @@ Installed renderer assets in `/usr/lib/chatgpt/resources/app.asar` show addition
 
 The helper retains fast app-scoped Collection lookup when it finds controls. An empty result now falls back to traversal within the same verified application. Sidebar discovery accepts marked links, buttons, groups and list/tree items. The unique current-row marker, native Copy deeplink ID, verified foreground PID, unchanged Goal identity and unique Resume goal control remain mandatory. Neither title equality nor a broader role match authorizes Goal activation.
 
-A web document with no child controls has a separate diagnostic. A newly opened renderer may be temporarily empty, so navigation still waits within its existing deadline. If the condition persists, the error says the desktop is running but its chat controls are not exposed, identifies the accessibility requirement, and gives a next-launch hint. A populated page with no identifiable selected sidebar row reports the observed row/current counts and sidebar/project guidance instead. Missing bus registration, transport failure and request timeout retain their existing distinct errors.
+A web document with no child controls, or a completely childless accessible frame, has a separate diagnostic. A newly opened renderer may be temporarily empty, so navigation still waits within its existing deadline. If the condition persists, the error says the desktop is running but its chat controls are not exposed, identifies the accessibility requirement, and gives a next-launch hint. A populated page with no identifiable selected sidebar row reports the observed row/current counts and sidebar/project guidance instead. Missing bus registration, transport failure and request timeout retain their existing distinct errors.
 
 ## Copy submenu acknowledgement and verified fallback
 
@@ -33,3 +33,5 @@ Recharge never kills/restarts the running desktop or changes system accessibilit
 ## Validation
 
 Regression coverage includes an empty Collection result with real child controls, every accepted sidebar role, unique and ambiguous current rows, delayed renderer population, persistent empty-renderer diagnostics, and populated pages with a missing sidebar. Existing duplicate-title, exact-ID, clipboard restoration, focus-loss and uncertain-action guards remain covered. Read-only probes did not click, navigate, change clipboard contents, send messages or activate Goals. Actual Resume activation after this change and recovery across an app relaunch remain unverified; the existing Goal was already active.
+
+The [2026-12-12 compatibility investigation](2026-12-12_desktop-app-tools-routing.md#restarted-desktop-with-no-renderer-controls) confirms the childless-frame variant on desktop 26.1209.22210 and an app-scoped attribute read that populated its renderer without another restart.

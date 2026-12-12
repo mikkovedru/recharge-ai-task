@@ -203,6 +203,10 @@ def visible_frame(pid):
                     raise FocusChanged("The Codex window changed during discovery; no Goal action sent")
             if len(frames) != 1:
                 raise RuntimeError("Could not identify the active Codex window; no Goal action sent")
+            # Chromium enables renderer accessibility on demand for extended
+            # attribute readers. Query only the verified window, before a
+            # childless shell can be mistaken for an unavailable sidebar.
+            frames[0].getAttributes()
             return frames[0]
         except AccessibilityUnavailable:
             if _application_bus is not None:
@@ -234,8 +238,9 @@ def current_chat_id(pid):
     selected = [row for row in rows if "current:page" in row.getAttributes()]
     if len(selected) != 1:
         if not rows:
-            documents = list(role_nodes(frame, "document web"))
-            if documents and all(not any(document) for document in documents):
+            empty_frame = not any(frame)
+            documents = [] if empty_frame else list(role_nodes(frame, "document web"))
+            if empty_frame or documents and all(not any(document) for document in documents):
                 raise ChatContentUnavailable(
                     "Codex desktop is running, but its chat page exposes no accessibility controls. "
                     "Recharge cannot verify the selected chat or read Resume goal. "
@@ -430,7 +435,7 @@ def resume_goal(target, expected, pid):
     if not uses_x11_gdk():
         raise RuntimeError("Native Goal controls require the XWayland helper and a Codex X11 window; "
                            "use Send message for a native Wayland chat; no Goal action sent")
-    from .goal_control import NativeGoals
+    from .goal_control import NativeGoals, GOAL_IDENTITY_FIELDS
     from .recovery_rules import goal_allowed
     if not goal_allowed(expected.get("status"), manual=True):
         raise RuntimeError("This Goal state cannot be resumed")
@@ -443,7 +448,7 @@ def resume_goal(target, expected, pid):
         frame = show_chat(target, pid)
         with NativeGoals(target.instance) as goals:
             current = goals.get(target.id)
-            if current is None or any(current.get(k) != expected.get(k) for k in ("threadId", "createdAt", "objective", "status", "tokenBudget")):
+            if current is None or any(current.get(k) != expected.get(k) for k in (*GOAL_IDENTITY_FIELDS, "status")):
                 raise RuntimeError("Goal changed before native activation; no Goal action sent")
         buttons = [node for node in role_nodes(frame, "push button")
                    if node.name == "Resume goal" and node.getState().contains(Atspi.StateType.SHOWING)

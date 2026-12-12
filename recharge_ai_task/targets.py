@@ -582,9 +582,11 @@ def discover_targets(provider="codex"):
         if goals is not None:
             targets = [replace(t, goal_status=goal_status(goals[t.id]) if t.id in goals else "No goal")
                        for t in targets]
-        if ipc and targets and sys.platform.startswith("linux"):
+        if targets and sys.platform.startswith("linux"):
             try:
-                with DesktopIPC(ipc, timeout=3) as desktop:
+                with DesktopIPC(ipc or str(home / "ipc/ipc.sock"), timeout=3) as desktop:
+                    ipc = str(home / "ipc/ipc.sock")
+                    targets = [replace(t, endpoint=ipc) for t in targets]
                     targets = [replace(t, desktop_available=True, routing_error="") for t in targets]
                     for index, target in enumerate(targets):
                         try:

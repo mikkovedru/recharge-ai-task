@@ -223,7 +223,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
     if target.kind != "thread" or target.provider != "codex":
         return DeliveryResult(target, False,
             "Native goal recovery requires a chat ID; select a chat or turn off Goal for this target", retryable=False)
-    from .goal_control import NativeGoals
+    from .goal_control import NativeGoals, GOAL_IDENTITY_FIELDS
     def perform(action, operation):
         return operation() if actions is None else actions.perform(action, operation)
     try:
@@ -291,8 +291,8 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                     if goal is None and fresh is not None:
                         log_decision(target, snapshot, "skip Goal: new goal appeared before recovery", source=source, status="skipped")
                         return DeliveryResult(target, True, "Skipped — a new goal appeared before recovery", skipped=True)
-                    if goal is not None and (fresh is None or fresh.get("createdAt") != goal.get("createdAt")
-                            or fresh.get("objective") != goal.get("objective")):
+                    if goal is not None and (fresh is None or any(
+                            fresh.get(k) != goal.get(k) for k in GOAL_IDENTITY_FIELDS)):
                         log_decision(target, snapshot, "skip Goal: goal changed before recovery", source=source, status="skipped")
                         return DeliveryResult(target, True, "Skipped — goal changed before recovery", skipped=True)
                 if goal is not None:
@@ -324,7 +324,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                         after = goals.get(target.id)
                         if after is None or not activation_verified(after["status"]):
                             raise ValueError("Goal did not remain active after continuation")
-                        if any(after.get(k) != goal.get(k) for k in ("threadId", "objective", "createdAt")):
+                        if any(after.get(k) != goal.get(k) for k in GOAL_IDENTITY_FIELDS):
                             raise ValueError("Goal changed after continuation")
                     except Exception as exc:
                         raise DeliveryUncertain("Continuation accepted, but the resulting goal state was not confirmed; check this chat") from exc

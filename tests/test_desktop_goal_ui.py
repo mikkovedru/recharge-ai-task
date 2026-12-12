@@ -24,6 +24,7 @@ class Node:
     def __init__(self, name, role="push button", children=(), action=None):
         self.name, self.role, self.children, self.action = name, role, list(children), action
     def getRoleName(self): return self.role
+    def getAttributes(self): return []
     def getState(self): return SimpleNamespace(contains=lambda state: True)
     def queryAction(self): return SimpleNamespace(doAction=self.action)
     def __iter__(self): return iter(self.children)
@@ -513,10 +514,11 @@ def test_selected_sidebar_identity_accepts_current_renderer_roles(monkeypatch, r
     assert verified == [selected]
 
 
-def test_persistently_empty_renderer_has_actionable_error_after_navigation_deadline(monkeypatch):
+@pytest.mark.parametrize('empty_frame', [False, True])
+def test_persistently_empty_renderer_has_actionable_error_after_navigation_deadline(monkeypatch, empty_frame):
     navigation_clock(monkeypatch)
     document = SidebarNode('Document', 'document web')
-    frame = SidebarNode('Frame', 'frame', [document], collection=[])
+    frame = SidebarNode('Frame', 'frame', [] if empty_frame else [document], collection=[])
     monkeypatch.setattr(ui, 'visible_frame', lambda _: frame)
     monkeypatch.setattr(ui, 'focus_codex', lambda _: 1)
     monkeypatch.setattr(ui, 'accessibility_launch_hint', lambda _: 'Next launch to try: chatgpt --force-renderer-accessibility. ')
@@ -548,15 +550,17 @@ def test_multiple_selected_sidebar_rows_never_authorize_goal_identity(monkeypatc
 
 
 
-def test_transient_empty_renderer_waits_for_real_chat_controls(monkeypatch):
+@pytest.mark.parametrize('empty_frame', [False, True])
+def test_transient_empty_renderer_waits_for_real_chat_controls(monkeypatch, empty_frame):
     navigation_clock(monkeypatch)
     selected = SidebarNode('Duplicate title', 'link', attributes=['class:sidebar-item', 'current:page'])
     document = SidebarNode('Document', 'document web')
-    frame = SidebarNode('Frame', 'frame', [document], collection=[])
+    frame = SidebarNode('Frame', 'frame', [] if empty_frame else [document], collection=[])
     reads = []
     def visible(_):
         reads.append(True)
         if len(reads) >= 5:
+            frame.children = [document]
             document.children = [selected]
         return frame
     monkeypatch.setattr(ui, 'visible_frame', visible)
@@ -564,3 +568,40 @@ def test_transient_empty_renderer_waits_for_real_chat_controls(monkeypatch):
     monkeypatch.setattr(ui, 'row_chat_id', lambda pid, row: 'chosen' if row is selected else pytest.fail('Wrong row'))
     assert ui.show_chat(TARGET, 123) is frame
     assert len(reads) >= 5
+
+
+@pytest.mark.parametrize('field,value', [('goalId', 'replacement'), ('createdAtMs', 1124)])
+def test_persisted_goal_identity_change_never_clicks_resume(monkeypatch, field, value):
+    state, button, frame = fixture(monkeypatch)
+    expected = {**GOAL, 'goalId': 'original', 'createdAtMs': 1123}
+    state['goal'] = {**expected, field: value}
+    with pytest.raises(RuntimeError, match='Goal changed'):
+        ui.resume_goal(TARGET, expected, 123)
+    assert state['clicked'] == 0 and state['restored'] == 1
+
+
+def test_verified_frame_attribute_read_activates_on_demand_renderer(monkeypatch):
+    frame = SidebarNode('Frame', 'frame', collection=[])
+    document = SidebarNode('Document', 'document web', [SidebarNode('Resume goal')])
+    requested = []
+    def attributes():
+        requested.append(True)
+        frame.children = [document]
+        return []
+    frame.getAttributes = attributes
+    scoped = []
+    monkeypatch.setattr(ui, '_application_bus', SimpleNamespace(application=lambda pid: scoped.append(pid) or [frame]))
+    monkeypatch.setattr(ui, 'active_window', lambda pid: 1)
+    assert ui.visible_frame(123) is frame
+    assert scoped == [123] and requested == [True]
+    assert list(ui.role_nodes(frame, 'push button')) == document.children
+
+
+def test_ambiguous_frames_never_request_on_demand_attributes(monkeypatch):
+    frames = [SidebarNode('A', 'frame'), SidebarNode('B', 'frame')]
+    for frame in frames:
+        frame.getAttributes = lambda: pytest.fail('Requested attributes before verifying one frame')
+    monkeypatch.setattr(ui, '_application_bus', SimpleNamespace(application=lambda pid: frames))
+    monkeypatch.setattr(ui, 'active_window', lambda pid: 1)
+    with pytest.raises(RuntimeError, match='active Codex window'):
+        ui.visible_frame(123)
