@@ -33,3 +33,11 @@ The first synchronized-master CI run failed on Windows Python 3.12 with one fail
 ## GTK focus fixture after renderer activation
 
 The first synchronized GTK/X11 CI job passed 1,465 tests but failed `test_missing_active_state_matches_exact_x11_bounds`. Production now requests `getAttributes` on the uniquely verified foreground frame to activate Chromium renderer accessibility. The synthetic frame in this older focus test omitted that method. Add the method to the fixture and assert it is called on the selected frame after exact X11 geometry matching. Existing tests continue to reject absent, hidden, ambiguous and focus-changed frames. This preserves the renderer-activation behavior rather than removing it to satisfy an incomplete fixture.
+
+## Retained draft notes after tag replacement
+
+The tagged [Release run on 4fa5b2d](https://github.com/mikkovedru/recharge-ai-task/actions/runs/49030118942) succeeded and replaced all eleven draft assets. Its action log reports creating a duplicate draft, selecting existing release `477491141` instead, and deleting the duplicate. The retained draft body still linked to old commit `31389a4`, even though the renderer used `4fa5b2d`. This is a confirmed metadata mismatch; a successful upload alone does not establish that an existing draft body was refreshed.
+
+After asset upload, explicitly run `gh release edit` for the event tag with `--draft --notes-file build/release-notes.md`. Use the same rendered body as the upload action and the event repository via `GH_REPO`. This updates the retained draft and keeps it unpublished. The release workflow regression checks that note refresh follows asset upload and uses the same body, tag and repository.
+
+The local Metacity layout run also requested a 1920-pixel client on a 1920-pixel display and received 1910 pixels. Repeating the provider layout checks on a 2560×1440 display passed all three tests; the full local GUI run then passed 1,468 tests. Give the local window manager room for decorations when reproducing tests that require an exact client size. GitHub Openbox checks passed at the workflow's existing 1920×1200 size.

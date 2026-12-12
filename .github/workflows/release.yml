@@ -162,3 +162,9 @@ jobs:
             artifacts/linux-x86_64/SHA256SUMS-linux.txt
             artifacts/windows-x86_64/*.zip
             artifacts/windows-x86_64/SHA256SUMS-windows.txt
+      - name: Refresh notes on the retained draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release edit "$RELEASE_TAG" --draft --notes-file build/release-notes.md

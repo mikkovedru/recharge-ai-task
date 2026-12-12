@@ -161,9 +161,26 @@ def test_release_builds_both_platforms_on_master_and_tags():
     assert jobs["build-linux"]["needs"] == jobs["build-windows"]["needs"] == "checks"
     assert set(jobs["draft-release"]["needs"]) == {"build-linux", "build-windows"}
     assert jobs["draft-release"]["if"] == "startsWith(github.ref, 'refs/tags/')"
-    release = jobs["draft-release"]["steps"][-1]["with"]
+    release_steps = jobs["draft-release"]["steps"]
+    release = next(step["with"] for step in release_steps if step.get("uses") == "softprops/action-gh-release@v2")
     assert release["draft"] is True
     assert "artifacts/windows-x86_64/*.zip" in release["files"]
     assert "artifacts/windows-x86_64/SHA256SUMS-windows.txt" in release["files"]
     assert "artifacts/linux-x86_64/*.flatpak" in release["files"]
     assert "artifacts/linux-x86_64/SHA256SUMS-flatpak.txt" in release["files"]
+
+
+def test_release_refreshes_retained_draft_notes_after_upload():
+    import yaml
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text())
+    steps = workflow["jobs"]["draft-release"]["steps"]
+    upload = next(i for i, step in enumerate(steps) if step.get("uses") == "softprops/action-gh-release@v2")
+    refresh = steps[-1]
+    assert len(steps) - 1 > upload
+    assert refresh["run"] == 'gh release edit "$RELEASE_TAG" --draft --notes-file build/release-notes.md'
+    assert refresh["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GH_REPO": "${{ github.repository }}",
+        "RELEASE_TAG": "${{ github.ref_name }}",
+    }
+    assert steps[upload]["with"]["body_path"] == "build/release-notes.md"
