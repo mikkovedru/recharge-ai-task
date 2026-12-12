@@ -3,11 +3,16 @@ import json
 import os
 import socket
 import struct
+import sys
 import threading
 
 import pytest
 from recharge_ai_task import desktop_tools, targets
 from recharge_ai_task.codex_ipc import DesktopIPC, DeliveryUncertain
+
+
+# The production router verifies Linux peer credentials and /proc identity.
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux app-tools sockets and peer credentials")
 
 
 @pytest.fixture
