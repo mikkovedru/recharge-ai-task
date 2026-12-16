@@ -1091,13 +1091,16 @@ class TargetPicker(Gtk.Window):
         for provider, status in statuses.items():
             status['installation'] = self.provider_details.get(provider, '')
         self.monitor_tabs.update(statuses, self.quota_interval)
-        self.provider_filter.set_visible_providers(self.installed_providers)
+        # Before the first inventory, installations are unknown, not missing.
+        # Narrowing the filter then would replace the saved chat filter with All.
+        known = self.installed_providers if self.inventory_seen else PROVIDERS
+        self.provider_filter.set_visible_providers(known)
         for provider, status in statuses.items():
             detail = status["selection"] + "\n" + (status["error"] or status["notices"] or
                 ("Monitoring on" if status["monitored"] else "Monitoring off"))
             if provider in self.provider_details:
                 detail = self.provider_details[provider] + "\n" + detail
-            self.provider_filter.set_status(provider, status["state"], detail, installed=provider in self.installed_providers)
+            self.provider_filter.set_status(provider, status["state"], detail, installed=provider in known)
         states = [status["state"] for status in statuses.values()]
         level = next((level for level in ("error", "warning", "enabled") if level in states), "off")
         self.provider_filter.set_status("all", level, "All providers · " +
@@ -1320,6 +1323,9 @@ class TargetPicker(Gtk.Window):
         lines = []
         for provider in PROVIDERS:
             title = '• <b>' + GLib.markup_escape_text(PROVIDER_LABELS.get(provider, provider)) + '</b>'
+            if not self.inventory_seen:
+                lines.append(title + ': checking installation…')
+                continue
             if provider not in self.installed_providers:
                 lines.append(title + ': not detected · see provider tab')
                 continue
