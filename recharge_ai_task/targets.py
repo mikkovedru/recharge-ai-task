@@ -461,18 +461,20 @@ def discover_windows(provider="codex", *, x11=False):
     raise RuntimeError("Window discovery supports Linux X11 and Windows")
 
 
-def discover_homes():
+def discover_homes(proc_root=Path("/proc")):
     homes = {codex_home().resolve()}
     # Each Codex profile can have a different CODEX_HOME. Read only that field
     # from same-user Codex processes; do not collect credentials or other env.
     if sys.platform.startswith("linux"):
-        for process in Path("/proc").iterdir():
+        for process in proc_root.iterdir():
             if not process.name.isdigit():
                 continue
             try:
                 if process.stat().st_uid != os.getuid():
                     continue
-                if (process / "exe").resolve().name.lower() not in {"codex", "chatgpt"}:
+                # A Codex updated while running links to "codex (deleted)".
+                executable = Path(os.readlink(process / "exe")).name.lower().removesuffix(" (deleted)")
+                if executable not in {"codex", "chatgpt"}:
                     continue
                 values = (process / "environ").read_bytes().split(b"\0")
                 value = next((v.split(b"=", 1)[1] for v in values if v.startswith(b"CODEX_HOME=")), None)
