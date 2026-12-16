@@ -245,10 +245,11 @@ class AppServer:
 
 def _saved_threads(home):
     # SQLite is a read-only fallback, with column checks for schema changes.
-    databases = sorted(home.glob("state_*.sqlite"),
+    # Ignore copies such as state_5.backup.sqlite like the other state readers.
+    databases = sorted((p for p in home.glob("state_*.sqlite") if p.stem.split("_")[-1].isdigit()),
         key=lambda p: int(p.stem.split("_")[-1]), reverse=True)
     for database in databases:
-        with sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True, timeout=1) as db:
+        with closing(sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True, timeout=1)) as db:
             db.row_factory = sqlite3.Row
             columns = {r[1] for r in db.execute("PRAGMA table_info(threads)")}
             if not {"id", "title", "archived"} <= columns:
