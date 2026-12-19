@@ -605,3 +605,115 @@ def test_ambiguous_frames_never_request_on_demand_attributes(monkeypatch):
     monkeypatch.setattr(ui, 'active_window', lambda pid: 1)
     with pytest.raises(RuntimeError, match='active Codex window'):
         ui.visible_frame(123)
+
+
+def context_sidebar_fixture(monkeypatch, *, grouped=True):
+    state = {'menu': False, 'submenu': False, 'clipboard': '', 'commands': [], 'copied': 0}
+
+    class Accessible(Node):
+        def __init__(self, *args, showing=lambda: True, attributes=(), **kwargs):
+            super().__init__(*args, **kwargs)
+            self.showing, self.attributes = showing, attributes
+        def getAttributes(self): return self.attributes
+        def getState(self):
+            return SimpleNamespace(contains=lambda flag: self.showing() if flag == ui.Atspi.StateType.SHOWING else False)
+        def queryComponent(self):
+            return SimpleNamespace(getExtents=lambda _: SimpleNamespace(x=10, y=20, width=200, height=30))
+
+    def copy_link(_):
+        state['copied'] += 1
+        state.update(clipboard='codex://threads/chosen', menu=False, submenu=False)
+        return True
+
+    row = Accessible('Duplicate title', attributes=['class:sidebar-item context-menu-focus'])
+    row.children = [Accessible(name, action=lambda _: pytest.fail('Activated Pin or Archive'))
+                    for name in ('Pin chat', 'Archive chat')]
+    row.parent = Accessible('Wrapper', 'panel', [row])
+    link = Accessible('Copy deeplink', 'menu item', action=copy_link,
+                      showing=lambda: state['menu'] and (not grouped or state['submenu']))
+    submenu = Accessible('Copy', 'menu', [link], showing=lambda: state['menu'] and state['submenu'])
+    copy = Accessible('Copy', 'menu item', attributes=['haspopup:menu'],
+                      action=lambda _: state.update(submenu=True) or True)
+    menu = Accessible('', 'menu', [copy] if grouped else [link], showing=lambda: state['menu'])
+    frame = Accessible('Frame', 'frame', [row.parent, menu, submenu] if grouped else [row.parent, menu])
+    clipboard = SimpleNamespace(set_text=lambda text, *_: state.update(clipboard=text), wait_for_text=lambda: state['clipboard'])
+    monkeypatch.setattr(ui, 'Gtk', SimpleNamespace(Clipboard=SimpleNamespace(get=lambda _: clipboard)))
+    monkeypatch.setattr(ui, 'visible_frame', lambda _: frame)
+    monkeypatch.setattr(ui, 'active_window', lambda _: 1)
+    monkeypatch.setattr(ui, 'window_bounds', lambda _: (0, 0, 800, 600))
+    navigation_clock(monkeypatch)
+
+    def command(args, **kwargs):
+        state['commands'].append(args)
+        if args[-2:] == ['click', '3']:
+            state['menu'] = True
+    monkeypatch.setattr(ui.subprocess, 'run', command)
+    return state, row, frame, menu
+
+
+@pytest.mark.parametrize('grouped', [False, True])
+@pytest.mark.parametrize('pinned', [False, True])
+def test_sidebar_without_chat_actions_copies_identity_from_its_context_menu(monkeypatch, grouped, pinned):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch, grouped=grouped)
+    if pinned:
+        row.children[0].name = 'Unpin chat'
+    assert ui.row_chat_id(123, row) == 'chosen'
+    assert state['copied'] == 1 and not state['menu']
+    assert [args for args in state['commands'] if 'click' in args] == [
+        ['xdotool', 'mousemove', '34', '35', 'click', '3']]
+    assert all(args[:2] == ['xdotool', 'mousemove'] for args in state['commands'])
+
+
+def test_sidebar_context_identity_rejects_a_preexisting_menu(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch)
+    state['menu'] = True
+    with pytest.raises(RuntimeError, match='already open'):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 0
+    assert not any('click' in args for args in state['commands'])
+
+
+def test_sidebar_context_identity_rechecks_layout_before_click(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch)
+    attributes = iter([row.attributes, []])
+    row.getAttributes = lambda: next(attributes, [])
+    with pytest.raises(RuntimeError, match='layout changed'):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 0 and not state['commands']
+
+
+def test_sidebar_context_identity_rejects_ambiguous_menus(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch)
+    frame.children.append(menu)
+    with pytest.raises(RuntimeError, match='context menu'):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 0
+
+
+def test_sidebar_context_identity_rejects_coordinates_outside_verified_window(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch)
+    monkeypatch.setattr(ui, 'window_bounds', lambda _: (400, 400, 800, 600))
+    with pytest.raises(RuntimeError, match='outside'):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 0
+    assert not any('click' in args for args in state['commands'])
+
+
+def test_sidebar_context_identity_aborts_if_focus_changes_before_click(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch)
+    def bounds(_):
+        monkeypatch.setattr(ui, 'active_window', lambda _: (_ for _ in ()).throw(ui.FocusChanged('Focus changed')))
+        return (0, 0, 800, 600)
+    monkeypatch.setattr(ui, 'window_bounds', bounds)
+    with pytest.raises(ui.FocusChanged):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 0 and not state['commands']
+
+
+def test_sidebar_context_identity_never_uses_an_ordinary_copy_action(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch)
+    menu.children[0].attributes = []
+    menu.children[0].action = lambda _: pytest.fail('Activated an ordinary Copy action')
+    with pytest.raises(RuntimeError, match='context menu'):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 0

@@ -268,17 +268,52 @@ def row_chat_id(pid, row):
         matches = [node for node in role_nodes(parent, role) if node.name == name
                    and node.getState().contains(Atspi.StateType.SHOWING)]
         return matches[0] if len(matches) == 1 else None
+    def context_row():
+        # New desktops replaced Chat actions with Pin/Archive. Only use the
+        # observed context-menu row layout; its title never proves identity.
+        return (any("context-menu-focus" in value for value in row.getAttributes())
+                and any(named(row, "push button", name) is not None for name in ("Pin chat", "Unpin chat"))
+                and named(row, "push button", "Archive chat") is not None)
     action = None
     try:
         action = named(row.parent, "push button", "Chat actions")
-        if action is None:
+        if action is None and not context_row():
             active_window(pid)
             subprocess.run(["xdotool", "mousemove", str(bounds.x+bounds.width-12), str(bounds.y+bounds.height//2)], check=True, timeout=5)
-            action = wait_for(lambda: named(row.parent, "push button", "Chat actions"), control="sidebar Chat actions button")
-        active_window(pid)
-        if not action.queryAction().doAction(0):
-            raise RuntimeError("Could not open the selected chat's actions")
-        menu = wait_for(lambda: named(frame, "menu", "Chat actions"), control="Chat actions menu")
+            wait_for(lambda: named(row.parent, "push button", "Chat actions") or context_row(), control="sidebar chat actions")
+            action = named(row.parent, "push button", "Chat actions")
+        if action is not None:
+            active_window(pid)
+            if not action.queryAction().doAction(0):
+                raise RuntimeError("Could not open the selected chat's actions")
+            menu = wait_for(lambda: named(frame, "menu", "Chat actions"), control="Chat actions menu")
+        else:
+            if not context_row():
+                raise RuntimeError("The sidebar chat actions layout changed before context navigation; no Goal action sent")
+            def visible_menus():
+                return [node for node in role_nodes(frame, "menu")
+                        if node.getState().contains(Atspi.StateType.SHOWING)]
+            if visible_menus():
+                raise RuntimeError("A Codex menu is already open; cannot verify the sidebar context menu; no Goal action sent")
+            if not row.getState().contains(Atspi.StateType.SHOWING):
+                raise RuntimeError("The selected chat disappeared before context navigation; no Goal action sent")
+            bounds = component.getExtents(Atspi.CoordType.SCREEN)
+            x, y = bounds.x + min(bounds.width // 2, 24), bounds.y + bounds.height // 2
+            wx, wy, width, height = window_bounds(active_window(pid))
+            if bounds.width <= 0 or bounds.height <= 0 or not (wx <= x < wx + width and wy <= y < wy + height):
+                raise RuntimeError("The sidebar context-menu point is outside the verified Codex window; no Goal action sent")
+            active_window(pid)
+            subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "3"], check=True, timeout=5)
+            def context_menu():
+                menus = visible_menus()
+                if len(menus) != 1 or menus[0].name not in ("", "Chat actions"):
+                    return None
+                menu = menus[0]
+                copy = named(menu, "menu item", "Copy")
+                if named(menu, "menu item", "Copy deeplink") or copy is not None and "haspopup:menu" in copy.getAttributes():
+                    return menu
+                return None
+            menu = wait_for(context_menu, control="sidebar chat context menu")
         link = named(menu, "menu item", "Copy deeplink")
         if link is None:
             copy = named(menu, "menu item", "Copy")
