@@ -104,7 +104,7 @@ def main(arguments=None):
         env[TOKEN] = token
         for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'NO_AT_BRIDGE', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE', 'GNOME_KEYRING_CONTROL'):
             env.pop(key, None)
-        command = ['dbus-run-session', '--', 'xvfb-run', '-a', '-s', '-screen 0 1920x1200x24',
+        command = ['dbus-run-session', '--', 'xvfb-run', '-a', '-s', '-screen 0 2560x1440x24',
             sys.executable, str(Path(__file__).resolve()), '--inside-session', *arguments]
         return subprocess.run(command, cwd=ROOT, env=env).returncode
 

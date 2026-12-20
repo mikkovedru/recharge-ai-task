@@ -87,6 +87,17 @@ def test_gui_runner_creates_private_namespace_and_preserves_parent_environment(t
     assert dict(os.environ) == parent
 
 
+def test_gui_virtual_display_leaves_room_for_native_window_decorations(monkeypatch):
+    monkeypatch.setattr(runner.shutil, 'which', lambda name: '/usr/bin/' + name)
+    def run(command, **kwargs):
+        screen = command[command.index('-s') + 1].split()[-1]
+        width, height, depth = map(int, screen.split('x'))
+        assert width > 1920 and height > 1080 and depth == 24
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(runner.subprocess, 'run', run)
+    assert runner.main([]) == 0
+
+
 def test_inside_session_refuses_to_launch_window_manager_on_live_display(monkeypatch):
     monkeypatch.delenv(runner.TOKEN, raising=False)
     monkeypatch.setattr(runner.subprocess, 'Popen', lambda *a, **k: pytest.fail('Started a window manager before isolation validation'))
