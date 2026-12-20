@@ -17,6 +17,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, Gdk, Gtk
 from .scoped_accessibility import ApplicationBus, AccessibilityUnavailable, AccessibilityTimeout, accessibility_launch_hint
+from .direct_accessibility import DirectApplicationBus
 from Xlib import display
 
 ACCESSIBILITY_TIMEOUT_MS = 30_000
@@ -165,12 +166,32 @@ def accessibility_bus():
     return _application_bus
 
 
+def accessibility_application(pid):
+    global _application_bus
+    try:
+        return accessibility_bus().application(pid)
+    except AccessibilityUnavailable as shared_error:
+        if getattr(_application_bus, "direct_pid", None) is not None:
+            raise
+        # A missing shared socket need not disconnect the application's own
+        # native peer. Discovery is scoped to the already verified desktop PID.
+        try:
+            direct = DirectApplicationBus(pid, timeout_ms=ACCESSIBILITY_TIMEOUT_MS)
+        except AccessibilityUnavailable as direct_error:
+            detail = str(shared_error).replace("; no Goal action sent", "")
+            raise AccessibilityUnavailable(f"{detail} Direct application connection unavailable: {direct_error}; no Goal action sent") from direct_error
+        if _application_bus is not None:
+            _application_bus.close()
+        _application_bus = direct
+        return direct.application(pid)
+
+
 def preflight_accessibility(pid):
     """Retry read-only registration once, before clipboard or focus effects."""
     global _application_bus
     for attempt in range(2):
         try:
-            return accessibility_bus().application(pid)
+            return accessibility_application(pid)
         except AccessibilityUnavailable:
             if _application_bus is not None:
                 _application_bus.close()
@@ -185,7 +206,7 @@ def visible_frame(pid):
     for attempt in range(2):
         xid = active_window(pid)
         try:
-            app = accessibility_bus().application(pid)
+            app = accessibility_application(pid)
             children = list(app)
             frames = [frame for frame in children if frame.getState().contains(Atspi.StateType.ACTIVE)]
             if not frames:

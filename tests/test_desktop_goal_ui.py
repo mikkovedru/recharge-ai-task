@@ -18,6 +18,9 @@ TARGET = Target("thread", "chosen", "Duplicate title", instance="/fixture")
 def isolated_accessibility_transport(monkeypatch):
     monkeypatch.setattr(ui, "_application_bus", None)
     monkeypatch.setattr(ui, "ApplicationBus", lambda **kwargs: SimpleNamespace(application=lambda _: None))
+    def no_peer(*args, **kwargs):
+        raise ui.AccessibilityUnavailable('No synthetic direct peer')
+    monkeypatch.setattr(ui, "DirectApplicationBus", no_peer)
 
 
 class Node:

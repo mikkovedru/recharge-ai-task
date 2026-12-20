@@ -80,3 +80,7 @@ A Goal-compatibility investigation ran its synthetic GTK tests under `dbus-run-s
 The same-user accessibility launcher was verified by executable and UID, then restarted to repair the missing socket. The repaired address accepted connections, but the existing Codex process was not registered on the new bus. No Goal was clicked. The desktop must reconnect before live native Goal activation can be verified; restarting Recharge alone cannot establish that connection.
 
 Future local GUI runs must create a private directory with mode `0700`, set it as `XDG_RUNTIME_DIR` before starting `dbus-run-session`, and use an isolated virtual display. Remove the private runtime directory only after that test session exits. The existing scoped-accessibility fixtures already isolate their own runtime directories; they cannot correct an unsafe outer command.
+
+## Direct application recovery after shared socket loss
+
+The [2026-12-20 direct-accessibility investigation](2026-12-20_direct-goal-accessibility.md) qualifies the restart guidance above. An existing, kernel-verified application peer listener can retain native controls while the shared socket is missing. Recharge now tries that scoped transport before requiring session repair. Applications without a direct listener or exposed controls retain the earlier limitation.
