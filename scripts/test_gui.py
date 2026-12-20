@@ -97,10 +97,12 @@ def main(arguments=None):
             parent_bus=os.environ.get('DBUS_SESSION_BUS_ADDRESS'), parent_display=os.environ.get('DISPLAY'))))
         marker.chmod(0o600)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), RECHARGE_AI_TASK_GUI_TESTS='1',
+            XDG_CONFIG_HOME=str(runtime / 'config'), XDG_CACHE_HOME=str(runtime / 'cache'),
+            XDG_DATA_HOME=str(runtime / 'data'),
             GDK_BACKEND='x11', XDG_SESSION_TYPE='x11', GIO_USE_VFS='local', GSETTINGS_BACKEND='memory',
             RECHARGE_AI_TASK_CONFIG_DIR=str(runtime / 'recharge-config'))
         env[TOKEN] = token
-        for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'NO_AT_BRIDGE', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE'):
+        for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'NO_AT_BRIDGE', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE', 'GNOME_KEYRING_CONTROL'):
             env.pop(key, None)
         command = ['dbus-run-session', '--', 'xvfb-run', '-a', '-s', '-screen 0 1920x1200x24',
             sys.executable, str(Path(__file__).resolve()), '--inside-session', *arguments]

@@ -92,3 +92,23 @@ def test_inside_session_refuses_to_launch_window_manager_on_live_display(monkeyp
     monkeypatch.setattr(runner.subprocess, 'Popen', lambda *a, **k: pytest.fail('Started a window manager before isolation validation'))
     with pytest.raises(RuntimeError, match='Unsafe GUI test session'):
         runner.main(['--inside-session'])
+
+
+
+def test_gui_runner_keeps_native_service_configuration_outside_login_session(tmp_path, monkeypatch):
+    keys = ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME')
+    for key in keys:
+        monkeypatch.setenv(key, str(tmp_path / ('login-' + key)))
+    monkeypatch.setenv('GNOME_KEYRING_CONTROL', '/login/keyring')
+    monkeypatch.setattr(runner.shutil, 'which', lambda name: '/usr/bin/' + name)
+    def run(command, **kwargs):
+        env = kwargs['env']
+        runtime = Path(env['XDG_RUNTIME_DIR'])
+        for key in keys:
+            assert Path(env[key]).parent == runtime
+            assert env[key] != os.environ[key]
+        assert 'GNOME_KEYRING_CONTROL' not in env
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(runner.subprocess, 'run', run)
+    assert runner.main(['--collect-only']) == 0
+    assert os.environ['GNOME_KEYRING_CONTROL'] == '/login/keyring'
