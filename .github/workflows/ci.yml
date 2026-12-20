@@ -52,13 +52,7 @@ jobs:
           /usr/bin/python3 -m venv --system-site-packages .desktop-venv
           .desktop-venv/bin/python -m pip install -e ".[tray,dev]"
       - name: Test Linux GTK interface under X11
-        run: |
-          dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1200x24" bash -c '
-            openbox >/tmp/openbox.log 2>&1 &
-            trap "kill $!" EXIT
-            sleep 1
-            RECHARGE_AI_TASK_GUI_TESTS=1 .desktop-venv/bin/python -m pytest -q
-          '
+        run: .desktop-venv/bin/python scripts/test_gui.py -q
 
       - name: Test a native Wayland session without X11
         env:

@@ -84,3 +84,7 @@ Future local GUI runs must create a private directory with mode `0700`, set it a
 ## Direct application recovery after shared socket loss
 
 The [2026-12-20 direct-accessibility investigation](2026-12-20_direct-goal-accessibility.md) qualifies the restart guidance above. An existing, kernel-verified application peer listener can retain native controls while the shared socket is missing. Recharge now tries that scoped transport before requiring session repair. Applications without a direct listener or exposed controls retain the earlier limitation.
+
+## Enforced GUI test isolation
+
+The [GUI test runner](../../scripts/test_gui.py) now creates a private runtime before starting D-Bus and Xvfb. Both its internal window-manager entry point and pytest reject missing or unsafe runtime markers, shared bus addresses and shared display values before launching GUI fixtures. [Contributor instructions](../../CONTRIBUTING.md) and CI use this entry point. Regression tests cover unsafe launches and cleanup; isolation is enforced rather than relying only on the command guidance above. CI and the documented command no longer use the unsafe pattern from the 2026-12-19 investigation. The guard cannot undo a window manager or service launched manually before pytest; the runner must be the outermost command. Which process historically unlinked the live socket remains unproven.

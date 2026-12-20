@@ -1,8 +1,19 @@
 from pathlib import Path
+import os
 import subprocess
 import sys
 
 import pytest
+
+
+def pytest_configure(config):
+    if sys.platform.startswith('linux') and os.environ.get('RECHARGE_AI_TASK_GUI_TESTS') == '1':
+        from scripts.test_gui import require_isolated_session
+        try:
+            require_isolated_session(os.environ)
+        except RuntimeError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
