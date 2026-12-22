@@ -167,6 +167,8 @@ This package uses the Freedesktop 26.08 runtime and launches Recharge as your us
 
 Local Claude Code, Muse Code, and Antigravity CLI (`agy`) sessions can be resumed by their exact session/conversation ID. For Claude and Muse, an already active session is not taken over; use a wrapped terminal for an interactive session that should keep running. For Antigravity, both `agy` CLI chats (`agy --conversation <id> --print=...`) and Antigravity Desktop chats (`agy acp --gemini-dir=... --app-data-dir=antigravity --stdio`) deliver messages and `/goal` resumes headlessly even when Antigravity Desktop or `agy` has not been started by the user; when an Antigravity Desktop chat is already open as the active tab, Recharge delivers directly to the active Desktop window using its configured send shortcut (`Enter` or `Ctrl+Enter`) and verifies in SQLite that a new user turn started before logging success. Claude Desktop uses selected window targets (the currently open chat with a focused composer). Muse consumer app/browser chats are not supported targets.
 
+**New chat…** (`Ctrl+N`) supports optional AI model and reasoning-effort or variant selection across all six providers (`codex`, `claude`, `muse`, `antigravity`, `gemini`, `opencode`). Leave fields on **Provider default** to use each provider's own default. Saved choices are shown read-only in **Targets & actions** and cannot be edited in place after queuing (remove the queued task and create a new one to change them); they apply only to new-chat creation and are not sent when continuing existing chats.
+
 ## Terminal commands
 
 Run these beside the Linux executable. On Windows replace `./recharge-ai-task` with `.\recharge-ai-task-cli.exe`.
@@ -206,6 +208,7 @@ The GUI was tested on **Linux Mint 22.3 “Zena” Cinnamon**, the [latest stabl
 - **X11 / XWayland:** window input needs `xdotool`. Prefer Codex chat-ID targets when available.
 - **Wayland:** the dashboard and chat messages work without X11. Window delivery requires accessible composer and Send controls in the target app. The tray needs AppIndicator/StatusNotifier support; GNOME may need an extension.
 - **Codex Resume goal:** requires Codex under X11 or XWayland, accessibility and a clipboard manager. Native Wayland Goal controls are not supported. Use **Send message** for a native Wayland Codex window.
+- **New-chat model and effort limits:** Gemini CLI has no CLI effort or thinking flag (configure `modelConfigs.customAliases` in Gemini's `settings.json` and enter that alias in **Model**; Recharge does not edit `settings.json`, and Gemini CLI was not installed locally so its support is fixture-verified only). OpenCode uses provider-defined variants that require a `provider/model` ID (`opencode models` does not list variants). Claude Code has no CLI model-listing command (aliases plus manual model ID entry). Muse model listing (`muse exec --list-models`) requires `muse login` or `META_API_KEY`. Many Antigravity (`agy`) model IDs already encode effort tiers, and `agy models` queries the language server (which can take several seconds). Codex passes `model` and `config.model_reasoning_effort` at `thread/start`, while first-turn delivery uses `inheritThreadSettings: True` or desktop tools (no override). See [New-chat model and effort selection](doc/investigations/2026-12-22_new-task-model-and-effort-selection.md).
 - Desktop integrations depend on provider versions and, for Codex chat routing, private desktop interfaces. Unsupported or ambiguous targets can fail. An uncertain send is not retried automatically. Prompt acceptance does not guarantee the task completed or eliminate later permission requests.
 - This tool continues work after limits recover; it does not bypass quotas. Review target messages and permissions before enabling automatic actions.
 
@@ -226,6 +229,8 @@ If you encounter problems, please fix and make a PR. Let's make this program com
 
 - [Target discovery, delivery and compatibility](docs/target-selection.md)
 - [Provider integration design](doc/architecture/2026-11-07_unified-provider-chats.md)
+- [New chat creation architecture](doc/architecture/2026-12-01_new-chat-creation.md)
+- [New-chat model and effort selection and provider limits](doc/investigations/2026-12-22_new-task-model-and-effort-selection.md)
 - [Provider API use, Claude OAuth quota monitoring and alternatives](doc/investigations/2026-12-11_provider-api-usage-and-alternatives.md)
 - [Queued follow-up messages/goals and chat UX decisions](doc/decisions/2026-12-07_queued-followups-and-chat-ux.md)
 - [Builds, release formats and publishing](RELEASE.md)
