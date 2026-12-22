@@ -164,3 +164,50 @@ def test_confirmed_action_is_not_repeated_after_partial_delivery(queued, monkeyp
     assert second.success and queued_chats.snapshot(queued.key)['phase'] == 'started'
     assert delivered == [(True, True), (True, False)]
     assert len(calls) == 1
+
+
+def test_model_and_effort_persist_across_queue_and_execute(tmp_path, monkeypatch):
+    monkeypatch.setenv('RECHARGE_AI_TASK_CONFIG_DIR', str(tmp_path / 'settings'))
+    profile = tmp_path / 'codex'
+    profile.mkdir()
+    work = tmp_path / 'project'
+    work.mkdir()
+    request = NewChatRequest('codex', str(work), 'Use model', str(profile), model='gpt-5.4', effort='high')
+    target = queued_chats.queue_chat(request).target
+    assert target.new_chat['model'] == 'gpt-5.4'
+    assert target.new_chat['effort'] == 'high'
+
+    reloaded = next(t for t in AppConfig.load().all_targets() if t.key == target.key)
+    assert reloaded.new_chat['model'] == 'gpt-5.4'
+    assert reloaded.new_chat['effort'] == 'high'
+
+    actual, calls = _stub_creation(monkeypatch, reloaded)
+    monkeypatch.setattr(
+        target_delivery,
+        'send_signals',
+        lambda targets, message, **kwargs: [DeliveryResult(targets[0], True, 'accepted', completed_actions=('prompt',))],
+    )
+    result = queued_chats.execute(reloaded, 'fallback', still_enabled=lambda: True)
+    assert result.success
+    assert len(calls) == 1
+    assert calls[0].model == 'gpt-5.4'
+    assert calls[0].effort == 'high'
+    assert queued_chats.hydrate(reloaded).id == actual.id
+
+
+def test_legacy_queued_chat_without_model_or_effort_executes(queued, monkeypatch):
+    legacy_payload = {k: v for k, v in queued.new_chat.items() if k not in ('model', 'effort')}
+    legacy_payload['removed_key'] = 'ignore-me'
+    legacy_target = replace(queued, new_chat=legacy_payload)
+    _, calls = _stub_creation(monkeypatch, legacy_target)
+    monkeypatch.setattr(
+        target_delivery,
+        'send_signals',
+        lambda targets, message, **kwargs: [
+            DeliveryResult(targets[0], True, 'accepted', completed_actions=('prompt', 'goal'))
+        ],
+    )
+    result = queued_chats.execute(legacy_target, 'fallback', still_enabled=lambda: True)
+    assert result.success
+    assert len(calls) == 1
+    assert calls[0].model == '' and calls[0].effort == ''

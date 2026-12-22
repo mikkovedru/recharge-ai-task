@@ -12,6 +12,7 @@ from urllib.parse import quote
 import uuid
 
 from .config import AppConfig, PROVIDERS, PROVIDER_LABELS
+from .model_options import opencode_cli_model, opencode_model_ref, validate_model_and_effort
 from .targets import Target, codex_home
 
 
@@ -25,6 +26,13 @@ class NewChatRequest:
     project_id: str = ""
     legacy_project: bool = False
     project_name: str = ""
+    model: str = ""
+    effort: str = ""
+
+    @classmethod
+    def from_dict(cls, data):
+        allowed = cls.__dataclass_fields__
+        return cls(**{key: value for key, value in data.items() if key in allowed})
 
     def validate(self):
         if self.provider not in PROVIDERS:
@@ -35,7 +43,7 @@ class NewChatRequest:
             raise ValueError("Enter a message or goal")
         if self.message and not self.message.strip() or self.goal and not self.goal.strip():
             raise ValueError("Message and Goal text cannot be blank")
-        if "\0" in self.message + self.goal + self.cwd + self.profile + self.project_id:
+        if "\0" in self.message + self.goal + self.cwd + self.profile + self.project_id + self.model + self.effort:
             raise ValueError("Chat text and paths cannot contain NUL characters")
         if self.goal and self.provider not in ("codex", "antigravity"):
             raise ValueError("This provider has no supported native Goal feature; choose Message")
@@ -43,6 +51,7 @@ class NewChatRequest:
             raise ValueError("Native project identities are currently supported only for Codex and Antigravity")
         if self.provider == "codex" and self.profile and not Path(self.profile).expanduser().is_dir():
             raise ValueError("Choose an existing Codex profile folder")
+        validate_model_and_effort(self.provider, self.model, self.effort)
 
 
 @dataclass(frozen=True)
@@ -72,25 +81,52 @@ def antigravity_prompt(request):
 def terminal_command(request, config):
     """Use explicit fresh-session arguments, keeping native permissions intact."""
     provider, message = request.provider, request.message
+    model, effort = validate_model_and_effort(provider, request.model, request.effort)
     if provider == "codex":
         from .quota import discover_codex
-        return [discover_codex(config.codex_path), "--", message]
+        args = [discover_codex(config.codex_path)]
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["-c", f"model_reasoning_effort={effort}"]
+        args += ["--", message]
+        return args
     if provider == "claude":
         from .claude import discover_claude
-        return [discover_claude(config.claude_path), "--session-id", str(uuid.uuid4()), "--", message]
+        args = [discover_claude(config.claude_path), "--session-id", str(uuid.uuid4())]
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["--effort", effort]
+        args += ["--", message]
+        return args
     if provider == "muse":
         from .muse import discover_muse
-        return [discover_muse(config.muse_path), "--", message]
+        args = [discover_muse(config.muse_path)]
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["--reasoning-effort", effort]
+        args += ["--", message]
+        return args
     if provider == "antigravity":
         from .google_ai import discover_google_cli
         args = [discover_google_cli(provider, getattr(config, provider + "_path"))]
         if request.project_id:
             args += ["--project", request.project_id]
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["--effort", effort]
         args.append("-i=" + antigravity_prompt(request))
         return args
     if provider == "gemini":
         from .google_ai import discover_google_cli
-        return [discover_google_cli(provider, getattr(config, provider + "_path")), "-i=" + message]
+        args = [discover_google_cli(provider, getattr(config, provider + "_path"))]
+        if model:
+            args += ["--model", model]
+        args.append("-i=" + message)
+        return args
     if provider == "opencode":
         from .opencode import discover_opencode
         return [discover_opencode(config.opencode_path), "--prompt", message]
@@ -122,9 +158,14 @@ def _create_codex(request, cwd, *, send_initial=True, allocated=None):
             from .projects import resolve_project
             project = resolve_project(server, request.project_id, home, legacy=request.legacy_project)
         try:
+            model, effort = validate_model_and_effort(request.provider, request.model, request.effort)
             params = {"cwd": cwd}
             if project:
                 params["projectId"] = project.id
+            if model:
+                params["model"] = model
+            if effort:
+                params["config"] = {"model_reasoning_effort": effort}
             record = server.call("thread/start", params)["thread"]
             identity = record["id"]
             if not isinstance(identity, str) or not identity or record.get("cwd") != cwd:
@@ -186,6 +227,7 @@ def _create_antigravity(request, cwd, *, allocated=None, timeout=45):
     from .session_catalog import _read_antigravity_sessions
     from .session_delivery import _accepted, _antigravity_result_error
 
+    model, effort = validate_model_and_effort(request.provider, request.model, request.effort)
     config = AppConfig.load()
     executable = discover_antigravity(config.antigravity_path)
     prompt = antigravity_prompt(request)
@@ -196,6 +238,10 @@ def _create_antigravity(request, cwd, *, allocated=None, timeout=45):
         if native is not None and not project_name:
             project_name = native.name
         args += ["--project", request.project_id]
+    if model:
+        args += ["--model", model]
+    if effort:
+        args += ["--effort", effort]
     args += ["--output-format", "stream-json", "--print=" + prompt]
 
     home = antigravity_cli_home().resolve()
@@ -353,11 +399,16 @@ def _create_opencode(request, cwd, *, allocated=None, timeout=300):
             pass
         return fallback
 
+    model_ref = opencode_model_ref(request.model, request.effort)
+    cli_model = opencode_cli_model(request.model, request.effort)
     env = _opencode_env(make_target("ses_pending"))
+    session_payload = {"location": {"directory": cwd}, "title": title}
+    if model_ref:
+        session_payload["model"] = model_ref
     try:
         rc, data, detail = _opencode_api_call(
             executable, cwd, env, "/api/session",
-            {"location": {"directory": cwd}, "title": title})
+            session_payload)
     except subprocess.TimeoutExpired:
         raise DeliveryUncertain(
             "OpenCode session creation timed out; check the chat list before retrying.")
@@ -376,10 +427,14 @@ def _create_opencode(request, cwd, *, allocated=None, timeout=300):
         import tempfile
         descriptor, filename = tempfile.mkstemp(
             prefix=time.strftime("%Y-%m-%d_") + "opencode-new-", suffix=".log", dir=directory)
+        run_args = [executable, "run", "--session", session_id]
+        if cli_model:
+            run_args += ["--model", cli_model]
+        run_args += ["--format", "json", *prompt_args]
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
                 process = subprocess.Popen(
-                    [executable, "run", "--session", session_id, "--format", "json", *prompt_args],
+                    run_args,
                     cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                     stdout=output, stderr=subprocess.STDOUT,
                     start_new_session=sys.platform != "win32")
@@ -451,13 +506,17 @@ def _create_gemini(request, cwd, *, allocated=None, timeout=300):
     from .google_ai import discover_google_cli, gemini_home, gemini_project_paths, gemini_user_count
     from .session_catalog import _read_gemini_sessions
 
+    model, _ = validate_model_and_effort(request.provider, request.model, request.effort)
     config = AppConfig.load()
     executable = discover_google_cli("gemini", config.gemini_path)
     message = request.message.strip()
     title = message.splitlines()[0][:80] if message else "New chat"
     home = gemini_home()
     env = {**os.environ, "GEMINI_CLI_HOME": str(home.parent)}
-    args = [executable, "--output-format", "stream-json", "-p", message]
+    args = [executable]
+    if model:
+        args += ["--model", model]
+    args += ["--output-format", "stream-json", "-p", message]
     directory = config_dir() / "session-runs"
     directory.mkdir(mode=0o700, exist_ok=True)
     descriptor, filename = tempfile.mkstemp(
@@ -567,6 +626,8 @@ def start_chat(request, *, send_initial=True, allocated=None):
     env = dict(os.environ)
     if request.provider == "codex":
         env["CODEX_HOME"] = str(Path(request.profile).expanduser().resolve() if request.profile else codex_home().resolve())
+    elif request.provider == "muse":
+        env.setdefault("MUSE_NO_AUTO_UPDATE", "1")
     if getattr(sys, "frozen", False) and sys.platform == "win32":
         cli = Path(sys.executable).with_name("recharge-ai-task-cli.exe")
         if not cli.is_file():

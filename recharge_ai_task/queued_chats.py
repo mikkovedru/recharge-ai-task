@@ -153,7 +153,7 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
         budget = ActionBudget(UsageLedger(), target, settings, source="automatic", message=message, default_message=default_message)
         if any(not budget.available(action) for action, enabled in (("prompt", prompt), ("goal", goal)) if enabled):
             return DeliveryResult(target, True, "Waiting for initial action allowances", skipped=True)
-        request = NewChatRequest(**target.new_chat)
+        request = NewChatRequest.from_dict(target.new_chat)
         request = replace(request, message=message, goal=request.goal if goal else "")
         if not actual:
             if not still_enabled():
