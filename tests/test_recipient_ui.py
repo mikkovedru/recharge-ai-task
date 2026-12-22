@@ -147,3 +147,70 @@ w.destroy()
 '''],capture_output=True,text=True,timeout=15)
     assert result.returncode==0,result.stdout+result.stderr
     assert 'CRITICAL' not in result.stderr,result.stderr
+
+
+@pytest.mark.skipif(os.environ.get("RECHARGE_AI_TASK_GUI_TESTS") != "1", reason="Requires GTK")
+def test_queued_new_chat_displays_model_and_effort_summary():
+    result=subprocess.run([sys.executable,'-c',r'''
+import time
+from recharge_ai_task import target_ui,autostart
+from recharge_ai_task.targets import Target,Inventory
+from recharge_ai_task.config import AppConfig,config_dir
+from recharge_ai_task.quota import Quota,RateWindow
+from gi.repository import Gtk
+
+autostart.autostart_target=lambda:config_dir()/'test.desktop'
+target_ui.discover_codex=lambda _:'codex'
+target_ui.fetch_quota=lambda _:Quota('test',RateWindow(5,300,0),None,False)
+target_ui.tray_control.request=lambda *a,**kw:{'desktop_watch':False,'recipient_policies':True}
+custom=Target(
+    'new_chat','queued-custom','Custom model chat',
+    provider='codex',instance='profile-a',cwd='/tmp',task_status='Queued',
+    send_prompt=True,send_goal=False,
+    new_chat={'provider':'codex','cwd':'/tmp','message':'hi','model':'gpt-6.3-astra','effort':'high'},
+)
+defaults=Target(
+    'new_chat','queued-default','Default model chat',
+    provider='claude',instance='',cwd='/tmp',task_status='Queued',
+    send_prompt=True,send_goal=False,
+    new_chat={'provider':'claude','cwd':'/tmp','message':'hi','model':'','effort':''},
+)
+model_only=Target(
+    'new_chat','queued-model-only','Model only chat',
+    provider='gemini',instance='',cwd='/tmp',task_status='Queued',
+    send_prompt=True,send_goal=False,
+    new_chat={'provider':'gemini','cwd':'/tmp','message':'hi','model':'pro','effort':''},
+)
+target_ui.discover_targets=lambda:Inventory([custom,defaults,model_only])
+AppConfig(desktop_targets=[custom.to_dict(),defaults.to_dict(),model_only.to_dict()],continue_prompt='Default').save()
+def pump(w):
+    until=time.monotonic()+.3
+    while time.monotonic()<until or w.discovery_busy or w.runtime_busy or w.quota_busy:
+        while Gtk.events_pending():Gtk.main_iteration_do(False)
+        time.sleep(.002)
+w=target_ui.TargetPicker(quit_on_close=False)
+try:
+    w.set_accept_focus(False);w.set_focus_on_map(False);w.show_all();pump(w)
+    p=w.recipient_panel
+    custom_row=p.rows[custom.key]
+    assert 'Model: gpt-6.3-astra · Effort: high' in custom_row.kind_badge.get_tooltip_text()
+    assert 'Model: gpt-6.3-astra · Effort: high' in custom_row.get_tooltip_text()
+    p.select_recipient(custom.key);pump(w)
+    assert p.new_chat_settings.get_visible()
+    assert p.new_chat_settings.get_text()=='New chat: Model gpt-6.3-astra · Effort high'
+    assert 'queued new chat' in p.new_chat_settings.get_tooltip_text()
+
+    default_row=p.rows[defaults.key]
+    assert 'Model:' not in default_row.kind_badge.get_tooltip_text()
+    assert 'Effort:' not in default_row.get_tooltip_text()
+    p.select_recipient(defaults.key);pump(w)
+    assert not p.new_chat_settings.get_visible()
+
+    p.select_recipient(model_only.key);pump(w)
+    assert p.new_chat_settings.get_visible()
+    assert p.new_chat_settings.get_text()=='New chat: Model pro'
+finally:
+    w.destroy()
+'''],capture_output=True,text=True,timeout=15)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert 'CRITICAL' not in result.stderr,result.stderr

@@ -192,6 +192,20 @@ def wrapped(text=""):
     return label
 
 
+def _new_chat_model_summary(target):
+    if target is None or target.kind != "new_chat":
+        return ""
+    data = target.new_chat or {}
+    model = str(data.get("model") or "").strip()
+    effort = str(data.get("effort") or "").strip()
+    parts = []
+    if model:
+        parts.append(f"Model: {model}")
+    if effort:
+        parts.append(f"Effort: {effort}")
+    return " · ".join(parts)
+
+
 class RecipientPanel(Gtk.Box):
     def __init__(self, picker):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -362,6 +376,11 @@ class RecipientPanel(Gtk.Box):
         self.editor_notice = wrapped()
         self.editor_notice.set_no_show_all(True)
         self.editor.pack_start(self.editor_notice, False, False, 0)
+        self.new_chat_settings = wrapped()
+        self.new_chat_settings.get_style_context().add_class("dim-label")
+        self.new_chat_settings.set_tooltip_text("Model and effort settings applied when this queued new chat is created.")
+        self.new_chat_settings.set_no_show_all(True)
+        self.editor.pack_start(self.new_chat_settings, False, False, 0)
 
         self.editor_tabs = Gtk.Notebook()
         self.editor_tabs.get_style_context().add_class("target-editor-tabs")
@@ -764,9 +783,10 @@ class RecipientPanel(Gtk.Box):
                     self.rows[key] = row
                     row.show_all()
                 caption = target_caption(target)
+                model_summary = _new_chat_model_summary(target)
                 row.title.set_markup("<b>" + GLib.markup_escape_text(caption) + "</b>")
                 row.title.set_tooltip_text(caption + "\n" + context_detail(target))
-                row.set_tooltip_text("\n".join(part for part in (caption, context_detail(target), target.cwd, target.instance) if part))
+                row.set_tooltip_text("\n".join(part for part in (caption, context_detail(target), target.cwd, target.instance, model_summary) if part))
                 kind_ctx = row.kind_badge.get_style_context()
                 kind_ctx.remove_class("kind-window")
                 kind_ctx.remove_class("kind-new-chat")
@@ -778,7 +798,10 @@ class RecipientPanel(Gtk.Box):
                 elif target.kind == "new_chat":
                     row.kind_badge.set_text("New chat")
                     kind_ctx.add_class("kind-new-chat")
-                    row.kind_badge.set_tooltip_text("Queued new chat: creates a fresh chat automatically when monitoring is on and quota is available.")
+                    badge_tip = "Queued new chat: creates a fresh chat automatically when monitoring is on and quota is available."
+                    if model_summary:
+                        badge_tip += "\n" + model_summary
+                    row.kind_badge.set_tooltip_text(badge_tip)
                     row.kind_badge.set_visible(True)
                 else:
                     row.kind_badge.set_visible(False)
@@ -1097,6 +1120,13 @@ class RecipientPanel(Gtk.Box):
             context.add_class("target-settings-preview")
         self.editor_notice.set_text("Saved settings · not in Targets & actions. Add this chat with the arrow to edit or enable its actions." if preview else "")
         self.editor_notice.set_visible(preview)
+        model_summary = _new_chat_model_summary(target)
+        if model_summary:
+            self.new_chat_settings.set_text("New chat: " + model_summary.replace(": ", " "))
+            self.new_chat_settings.set_visible(True)
+        else:
+            self.new_chat_settings.set_text("")
+            self.new_chat_settings.set_visible(False)
         editable = target is not None and not preview
         self.recovery_overrides.set_sensitive(editable)
         self.custom_row.set_sensitive(editable)
