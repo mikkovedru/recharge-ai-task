@@ -197,9 +197,7 @@ class TableLayout:
         self.timer = None
         if self.dirty:
             try:
-                config = AppConfig.load()
-                config.table_layout = self.snapshot()
-                config.save()
+                AppConfig.update(table_layout=self.snapshot())
                 self.dirty = False
             except Exception as exc:
                 self.message(f"Could not save table layout: {exc}", "error")

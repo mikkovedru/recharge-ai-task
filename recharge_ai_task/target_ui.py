@@ -713,10 +713,7 @@ class TargetPicker(Gtk.Window):
         if not visible:
             self.table.get_hadjustment().set_value(0)
         try:
-            config = AppConfig.load()
-            config.show_technical_columns = visible
-            config.save()
-            self.config = config
+            self.config = AppConfig.update(show_technical_columns=visible)
         except Exception as exc:
             self._message(f"Could not save table view: {exc}", "error")
 
@@ -751,9 +748,7 @@ class TargetPicker(Gtk.Window):
         self.filtered.refilter()
         self._provider_column_visibility()
         try:
-            config = AppConfig.load()
-            config.chat_provider_filter = self.provider_filter.get_active_id()
-            config.save()
+            AppConfig.update(chat_provider_filter=self.provider_filter.get_active_id())
         except Exception as exc:
             self._message("Could not save chat filter: " + str(exc), "warning")
 
@@ -1735,14 +1730,19 @@ class TargetPicker(Gtk.Window):
         # each other, discovery, window closing, or watch startup. Empty prompt
         # drafts may be saved, but sending/watching validates them separately.
         try:
-            config = AppConfig.load()
-            previous_watch = tray_control.watch_restart_settings(tray_control.watch_settings(config))
-            self.preferences.update(self.selected)
-            config.desktop_targets = [t.to_dict() for t in self.preferences.values()]
-            config.recipient_keys = list(self.selected)
-            config.continue_prompt = self._prompt_text()
-            config.mode = "desktop"
-            config.save()
+            prompt_text = self._prompt_text()
+            previous_watch = None
+
+            def _apply(config):
+                nonlocal previous_watch
+                previous_watch = tray_control.watch_restart_settings(tray_control.watch_settings(config))
+                self.preferences.update(self.selected)
+                config.desktop_targets = [t.to_dict() for t in self.preferences.values()]
+                config.recipient_keys = list(self.selected)
+                config.continue_prompt = prompt_text
+                config.mode = "desktop"
+
+            config = AppConfig.update(_apply)
         except Exception as exc:
             self.autosave_error = str(exc)
             self._summary()

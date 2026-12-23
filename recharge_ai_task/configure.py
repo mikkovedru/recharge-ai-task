@@ -27,10 +27,12 @@ def run_configure(*, non_interactive: dict | None = None) -> AppConfig:
     config = AppConfig.load()
 
     if non_interactive:
-        for key, value in non_interactive.items():
-            if hasattr(config, key):
-                setattr(config, key, value)
-        config.save()
+        def _apply(cfg: AppConfig) -> None:
+            for key, value in non_interactive.items():
+                if hasattr(cfg, key):
+                    setattr(cfg, key, value)
+
+        config = AppConfig.update(_apply)
         print(t("configure.saved", path=config_path()))
         return config
 
@@ -53,12 +55,13 @@ def run_configure(*, non_interactive: dict | None = None) -> AppConfig:
     except ValueError:
         grace_seconds = config.grace_seconds
 
-    config.mode = mode  # type: ignore[assignment]
-    config.provider = provider
-    config.goal_mode = goal_mode
-    config.grace_seconds = grace_seconds
-    config.continue_prompt = continue_prompt
-    config.save()
+    config = AppConfig.update(
+        mode=mode,  # type: ignore[arg-type]
+        provider=provider,
+        goal_mode=goal_mode,
+        grace_seconds=grace_seconds,
+        continue_prompt=continue_prompt,
+    )
 
     print(t("configure.saved", path=config_path()))
     print(f"  mode: {t('mode.cli') if config.mode == 'cli' else t('mode.desktop')}")

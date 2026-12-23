@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, fields as dataclass_fields, replace
+import errno
 import json
 import os
-import tempfile
-from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+import tempfile
+import threading
+import time
 from typing import Literal
 
 from ._migration import LEGACY_CONTINUE_PROMPT, environment_value, import_settings
@@ -32,6 +37,94 @@ def config_dir() -> Path:
 
 def config_path() -> Path:
     return config_dir() / "config.json"
+
+
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_PROCESS_LOCKS: dict[Path, threading.RLock] = {}
+_THREAD_LOCKS = threading.local()
+
+
+def _process_lock(lock_file: Path) -> threading.RLock:
+    with _PROCESS_LOCKS_GUARD:
+        lock = _PROCESS_LOCKS.get(lock_file)
+        if lock is None:
+            lock = threading.RLock()
+            _PROCESS_LOCKS[lock_file] = lock
+        return lock
+
+
+def _acquire_file_lock(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        while True:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                    raise
+                time.sleep(0.01)
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+
+def _release_file_lock(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def config_lock(root: Path | None = None) -> Iterator[None]:
+    """Serialize config read-modify-write operations across threads and processes."""
+    lock_dir = ensure_private_dir(Path(root) if root is not None else config_dir())
+    lock_file = (lock_dir / ".config.lock").resolve(strict=False)
+    thread_lock = _process_lock(lock_file)
+    held: dict[Path, tuple[int, int]] | None = getattr(_THREAD_LOCKS, "held", None)
+    if held is None:
+        held = {}
+        _THREAD_LOCKS.held = held
+
+    thread_lock.acquire()
+    entry = held.get(lock_file)
+    if entry is not None:
+        fd, depth = entry
+        held[lock_file] = (fd, depth + 1)
+        try:
+            yield
+        finally:
+            held[lock_file] = (fd, depth)
+            thread_lock.release()
+        return
+
+    fd: int | None = None
+    locked = False
+    try:
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lock_file, flags, 0o600)
+        ensure_private_file(lock_file)
+        _acquire_file_lock(fd)
+        locked = True
+        held[lock_file] = (fd, 1)
+        yield
+    finally:
+        held.pop(lock_file, None)
+        try:
+            if locked and fd is not None:
+                _release_file_lock(fd)
+        finally:
+            if fd is not None:
+                os.close(fd)
+            thread_lock.release()
 
 
 @dataclass
@@ -113,19 +206,37 @@ class AppConfig:
             chat_provider_filter=data.get("chat_provider_filter") if data.get("chat_provider_filter") in ("all", *PROVIDERS) else "all",
         )
 
+    @classmethod
+    def update(cls, mutator: Callable[[AppConfig], None] | None = None, **fields) -> AppConfig:
+        """Atomically load, mutate, and save config under ``config_lock``."""
+        valid_fields = {field.name for field in dataclass_fields(cls)}
+        unknown = sorted(set(fields) - valid_fields)
+        if unknown:
+            raise TypeError(f"Unknown AppConfig field(s): {', '.join(unknown)}")
+        path = config_path()
+        with config_lock(path.parent):
+            config = cls.load()
+            for name, value in fields.items():
+                setattr(config, name, value)
+            if mutator is not None:
+                mutator(config)
+            config.save()
+            return config
+
     def save(self) -> None:
         path = config_path()
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                             prefix="config-", suffix=".tmp", delete=False) as stream:
-                temporary = Path(stream.name)
-                json.dump(asdict(self), stream, ensure_ascii=False, indent=2)
-            ensure_private_file(temporary)
-            os.replace(temporary, path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        with config_lock(path.parent):
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                                 prefix="config-", suffix=".tmp", delete=False) as stream:
+                    temporary = Path(stream.name)
+                    json.dump(asdict(self), stream, ensure_ascii=False, indent=2)
+                ensure_private_file(temporary)
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
 
     def window_titles(self) -> tuple[str, ...]:
         if self.desktop_window_titles:

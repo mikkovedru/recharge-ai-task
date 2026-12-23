@@ -136,14 +136,16 @@ class WindowLayout:
 
     def _save(self):
         self.timer = None
-        if self.pending and self.snapshot() != self.initial:
+        current = self.snapshot()
+        if self.pending and current != self.initial:
             try:
-                config = AppConfig.load()
-                layouts = dict(config.ui_layout or {})
-                layouts[self.namespace] = self.snapshot()
-                config.ui_layout = layouts
-                config.save()
-                self.initial = layouts[self.namespace]
+                def _apply(config):
+                    layouts = dict(config.ui_layout or {})
+                    layouts[self.namespace] = current
+                    config.ui_layout = layouts
+
+                AppConfig.update(_apply)
+                self.initial = current
             except Exception as exc:
                 if hasattr(self.window, "_message"):
                     self.window._message(f"Could not save panel sizes: {exc}", "error")

@@ -191,30 +191,31 @@ class SettingsDialog(Gtk.Dialog):
         claude_args = shlex.split(self.claude_args.get_text())
         muse_args = shlex.split(self.muse_args.get_text())
         opencode_args = shlex.split(self.opencode_args.get_text())
-        config = AppConfig.load()
-        config.mode = self.mode.get_active_id()
-        config.codex_path = self.path.get_text().strip() or None
-        config.codex_args = args or None
-        config.provider = self.provider.get_active_id()
-        config.claude_path = self.claude_path.get_text().strip() or None
-        config.claude_args = claude_args or None
-        config.muse_path = self.muse_path.get_text().strip() or None
-        config.muse_args = muse_args or None
+        updates = {
+            "mode": self.mode.get_active_id(),
+            "codex_path": self.path.get_text().strip() or None,
+            "codex_args": args or None,
+            "provider": self.provider.get_active_id(),
+            "claude_path": self.claude_path.get_text().strip() or None,
+            "claude_args": claude_args or None,
+            "muse_path": self.muse_path.get_text().strip() or None,
+            "muse_args": muse_args or None,
+            "opencode_path": self.opencode_path.get_text().strip() or None,
+            "opencode_args": opencode_args or None,
+            "grace_seconds": self.grace.get_value_as_int(),
+            "poll_seconds": self.poll.get_value_as_int(),
+            "autostart": self.autostart.get_active(),
+            "launch_codex_desktop": self.launch_desktop.get_active(),
+            "color_theme": self.theme.get_active_id(),
+        }
         for provider, (path, arguments) in self.google_fields.items():
-            setattr(config, provider + "_path", path.get_text().strip() or None)
-            setattr(config, provider + "_args", shlex.split(arguments.get_text()) or None)
-        config.opencode_path = self.opencode_path.get_text().strip() or None
-        config.opencode_args = opencode_args or None
-        config.grace_seconds = self.grace.get_value_as_int()
-        config.poll_seconds = self.poll.get_value_as_int()
-        config.autostart = self.autostart.get_active()
-        config.launch_codex_desktop = self.launch_desktop.get_active()
-        config.color_theme = self.theme.get_active_id()
+            updates[provider + "_path"] = path.get_text().strip() or None
+            updates[provider + "_args"] = shlex.split(arguments.get_text()) or None
         # Recreate an enabled entry to update its executable/launch marker.
         previous = is_autostart_enabled()
-        set_autostart(config.autostart)
+        set_autostart(updates["autostart"])
         try:
-            config.save()
+            config = AppConfig.update(**updates)
         except Exception:
             set_autostart(previous)
             self.autostart.set_active(previous)

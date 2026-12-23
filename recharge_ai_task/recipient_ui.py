@@ -1320,10 +1320,10 @@ class RecipientPanel(Gtk.Box):
         if self.updating:
             return
         try:
-            config = AppConfig.load()
-            config.prompt_limit = self.default_prompt.value()
-            config.goal_limit = self.default_goal.value()
-            config.save()
+            config = AppConfig.update(
+                prompt_limit=self.default_prompt.value(),
+                goal_limit=self.default_goal.value(),
+            )
             self.picker.config = config
             self.picker._summary()
             self.picker.poll_runtime()

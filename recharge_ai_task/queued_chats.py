@@ -68,12 +68,13 @@ def queue_chat(request):
         status="Queued — waiting for monitoring and available quota")
     with closing(_db()) as db, db:
         db.execute("INSERT INTO tasks(key,phase) VALUES (?,'queued')", (target.key,))
-    config = AppConfig.load()
-    keys = [t.key for t in config.chosen_targets()]
-    config.desktop_targets = [*(config.desktop_targets or []), target.to_dict()]
-    config.recipient_keys = [*keys, target.key]
-    config.mode = "desktop"
-    config.save()
+    def _add_target(config: AppConfig) -> None:
+        keys = [t.key for t in config.chosen_targets()]
+        config.desktop_targets = [*(config.desktop_targets or []), target.to_dict()]
+        config.recipient_keys = [*keys, target.key]
+        config.mode = "desktop"
+
+    AppConfig.update(_add_target)
     if request.provider in ("opencode", "gemini"):
         detail = ("New chat queued in Targets & actions. It will be created while monitoring is on, "
                   "after the grace period. This provider has no shared quota to verify.")

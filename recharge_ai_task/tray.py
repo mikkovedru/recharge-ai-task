@@ -327,9 +327,7 @@ class TrayApp:
                 self._restart_timer = None
 
     def _save_monitoring_intent(self, enabled):
-        config = AppConfig.load()
-        config.monitoring_enabled = enabled
-        config.save()
+        self.config = AppConfig.update(monitoring_enabled=enabled)
 
     def _launch_saved_desktop(self):
         config = AppConfig.load()
@@ -439,10 +437,9 @@ class TrayApp:
         GLib.idle_add(show)
 
     def toggle_autostart(self, _icon=None, item=None) -> None:
-        self.config = AppConfig.load()
-        self.config.autostart = not is_autostart_enabled()
-        sync_autostart(self.config.autostart)
-        self.config.save()
+        autostart = not is_autostart_enabled()
+        sync_autostart(autostart)
+        self.config = AppConfig.update(autostart=autostart)
         if self._icon is not None:
             self._icon.update_menu()
 

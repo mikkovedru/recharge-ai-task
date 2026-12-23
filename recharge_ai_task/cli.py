@@ -190,9 +190,7 @@ def _cmd_targets(argv):
     parser.add_argument("--provider", choices=("all", *PROVIDERS), default="all")
     ns = parser.parse_args(argv)
     if ns.gui:
-        config = _load_user_config()
-        config.chat_provider_filter = ns.provider
-        config.save()
+        AppConfig.update(chat_provider_filter=ns.provider)
         from .desktop_launch import launch
         return launch([])
     from .providers import discover_all_targets
@@ -208,22 +206,29 @@ def _cmd_targets(argv):
                 parser.error(f"Target {value!r} is unavailable or ambiguous; use its full key from --json")
             if matches[0].key not in {t.key for t in selection}:
                 selection.append(matches[0])
-        previous = {t.key: t for t in config.all_targets()}
-        def choose(target):
-            saved = previous.get(target.key)
-            active = saved is not None and any(saved.signal_actions())
-            return replace(target.with_preferences(saved), send_prompt=saved.send_prompt if active else True,
-                           send_goal=saved.send_goal if active else False)
-        chosen = [choose(t) for t in selection]
-        keys = {t.key for t in chosen}
-        inactive = [replace(t, send_prompt=False, send_goal=False) if ns.provider == "all" or t.provider == ns.provider else t
-                    for key, t in previous.items() if key not in keys]
-        config.desktop_targets = [t.to_dict() for t in chosen + inactive]
-        config.mode = "desktop"
-        config.save()
+        def _apply_select(cfg):
+            previous = {t.key: t for t in cfg.all_targets()}
+            def choose(target):
+                saved = previous.get(target.key)
+                active = saved is not None and any(saved.signal_actions())
+                return replace(target.with_preferences(saved), send_prompt=saved.send_prompt if active else True,
+                               send_goal=saved.send_goal if active else False)
+            chosen = [choose(t) for t in selection]
+            keys = {t.key for t in chosen}
+            inactive = [replace(t, send_prompt=False, send_goal=False) if ns.provider == "all" or t.provider == ns.provider else t
+                        for key, t in previous.items() if key not in keys]
+            cfg.desktop_targets = [t.to_dict() for t in chosen + inactive]
+            cfg.mode = "desktop"
+
+        config = AppConfig.update(_apply_select)
     elif ns.clear:
-        config.desktop_targets = [(replace(t, send_prompt=False, send_goal=False) if ns.provider == "all" or t.provider == ns.provider else t).to_dict() for t in config.all_targets()]
-        config.save()
+        def _apply_clear(cfg):
+            cfg.desktop_targets = [
+                (replace(t, send_prompt=False, send_goal=False) if ns.provider == "all" or t.provider == ns.provider else t).to_dict()
+                for t in cfg.all_targets()
+            ]
+
+        config = AppConfig.update(_apply_clear)
     selected = {t.key: t for t in config.targets()}
     preferences = {t.key: t for t in config.all_targets()}
     if ns.json:
