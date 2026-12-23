@@ -11,7 +11,15 @@ import psutil
 
 from .config import config_dir
 from .codex_ipc import DeliveryUncertain
-from .fs_security import ensure_private_sqlite
+from .fs_security import (
+    ensure_private_sqlite,
+    is_sqlite_initialized,
+    mark_sqlite_initialized,
+    read_sqlite_user_version,
+)
+
+_SCHEMA_VERSION = 2
+_LEDGER_STORE_TAG = "delivery_ledger"
 
 
 class LimitReached(RuntimeError):
@@ -88,11 +96,18 @@ class Usage:
 class UsageLedger:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else config_dir() / "delivery.sqlite"
+        if is_sqlite_initialized(_LEDGER_STORE_TAG, self.path):
+            return
         ensure_private_sqlite(self.path)
+        header_version = read_sqlite_user_version(self.path)
+        check_existing = header_version is not None and header_version >= _SCHEMA_VERSION
         deadline = time.monotonic() + 5
         while True:
             try:
-                self._initialize(timeout=min(2, max(0, deadline - time.monotonic())))
+                self._initialize(
+                    timeout=min(2, max(0, deadline - time.monotonic())),
+                    check_existing=check_existing,
+                )
                 return
             except sqlite3.OperationalError as exc:
                 code = getattr(exc, "sqlite_errorcode", None)
@@ -102,24 +117,41 @@ class UsageLedger:
                     raise
                 time.sleep(min(.02, remaining))
 
-    def _initialize(self, timeout):
+    @staticmethod
+    def _schema_ready(db):
+        if db.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
+            return False
+        attempt_cols = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
+        if not {"owner_pid", "owner_created_at"}.issubset(attempt_cols):
+            return False
+        once_cols = {row[1] for row in db.execute("PRAGMA table_info(custom_once)")}
+        return "owner_created_at" in once_cols
+
+    def _initialize(self, timeout, *, check_existing=False):
         with self.connection(timeout=timeout) as db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, target TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created REAL NOT NULL, owner_pid INTEGER, owner_created_at REAL)")
-            attempt_cols = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
-            if "owner_pid" not in attempt_cols:
-                db.execute("ALTER TABLE attempts ADD COLUMN owner_pid INTEGER")
-            if "owner_created_at" not in attempt_cols:
-                db.execute("ALTER TABLE attempts ADD COLUMN owner_created_at REAL")
-            db.execute("CREATE INDEX IF NOT EXISTS attempts_target ON attempts(target,action,state)")
-            db.execute("CREATE TABLE IF NOT EXISTS custom_once (target TEXT NOT NULL, token TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, owner_pid INTEGER, owner_created_at REAL, PRIMARY KEY(target,token))")
-            if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(custom_once)")}:
-                db.execute("ALTER TABLE custom_once ADD COLUMN owner_created_at REAL")
+            if check_existing and self._schema_ready(db):
+                pass
+            else:
+                db.execute("BEGIN IMMEDIATE")
+                if not self._schema_ready(db):
+                    db.execute("CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, target TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created REAL NOT NULL, owner_pid INTEGER, owner_created_at REAL)")
+                    attempt_cols = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
+                    if "owner_pid" not in attempt_cols:
+                        db.execute("ALTER TABLE attempts ADD COLUMN owner_pid INTEGER")
+                    if "owner_created_at" not in attempt_cols:
+                        db.execute("ALTER TABLE attempts ADD COLUMN owner_created_at REAL")
+                    db.execute("CREATE INDEX IF NOT EXISTS attempts_target ON attempts(target,action,state)")
+                    db.execute("CREATE TABLE IF NOT EXISTS custom_once (target TEXT NOT NULL, token TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, owner_pid INTEGER, owner_created_at REAL, PRIMARY KEY(target,token))")
+                    if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(custom_once)")}:
+                        db.execute("ALTER TABLE custom_once ADD COLUMN owner_created_at REAL")
+                    db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
         ensure_private_sqlite(self.path)
+        mark_sqlite_initialized(_LEDGER_STORE_TAG, self.path)
 
     @contextmanager
     def connection(self, timeout=2):
-        ensure_private_sqlite(self.path)
+        if not is_sqlite_initialized(_LEDGER_STORE_TAG, self.path):
+            ensure_private_sqlite(self.path)
         db = sqlite3.connect(self.path, timeout=timeout)
         try:
             with db:

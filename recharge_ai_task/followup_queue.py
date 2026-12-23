@@ -13,9 +13,11 @@ from .activity import record as record_activity
 from .codex_ipc import DeliveryUncertain
 from .config import TERMINAL_PROVIDERS, config_dir
 from .delivery_status import append_status
-from .fs_security import ensure_private_sqlite
+from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
 
 _log = logging.getLogger("recharge-ai-task.followup")
+_SCHEMA_VERSION = 2
+_FOLLOWUPS_STORE_TAG = "followups"
 
 VALID_KINDS = frozenset({"message", "goal"})
 VALID_TRIGGERS = frozenset({"after_turn", "after_goal"})
@@ -118,36 +120,53 @@ def _db_path() -> Path:
 
 def _db() -> sqlite3.Connection:
     db_path = _db_path()
+    if is_sqlite_initialized(_FOLLOWUPS_STORE_TAG, db_path):
+        db = sqlite3.connect(db_path, timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
     ensure_private_sqlite(db_path)
     db = sqlite3.connect(db_path, timeout=5)
-    db.row_factory = sqlite3.Row
-    db.execute("""CREATE TABLE IF NOT EXISTS followups (
-        id TEXT PRIMARY KEY,
-        target_key TEXT NOT NULL,
-        provider TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        trigger TEXT NOT NULL,
-        text TEXT NOT NULL,
-        delivery_mode TEXT NOT NULL,
-        position INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        native_id TEXT NOT NULL DEFAULT '',
-        detail TEXT NOT NULL DEFAULT '',
-        created_at REAL NOT NULL,
-        updated_at REAL NOT NULL,
-        dispatched_at REAL,
-        owner_pid INTEGER,
-        owner_created_at REAL
-    )""")
-    if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(followups)")}:
-        try:
-            db.execute("ALTER TABLE followups ADD COLUMN owner_created_at REAL")
-            db.commit()
-        except sqlite3.OperationalError as exc:
-            if "duplicate column" not in str(exc).lower():
+    try:
+        db.row_factory = sqlite3.Row
+        if db.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if db.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
+                    db.execute("""CREATE TABLE IF NOT EXISTS followups (
+                        id TEXT PRIMARY KEY,
+                        target_key TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        trigger TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        delivery_mode TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        native_id TEXT NOT NULL DEFAULT '',
+                        detail TEXT NOT NULL DEFAULT '',
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        dispatched_at REAL,
+                        owner_pid INTEGER,
+                        owner_created_at REAL
+                    )""")
+                    if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(followups)")}:
+                        try:
+                            db.execute("ALTER TABLE followups ADD COLUMN owner_created_at REAL")
+                        except sqlite3.OperationalError as exc:
+                            if "duplicate column" not in str(exc).lower():
+                                raise
+                    db.execute("CREATE INDEX IF NOT EXISTS idx_followups_target_pos ON followups(target_key, position, created_at)")
+                    db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+                db.commit()
+            except BaseException:
+                db.rollback()
                 raise
-    db.execute("CREATE INDEX IF NOT EXISTS idx_followups_target_pos ON followups(target_key, position, created_at)")
+    except BaseException:
+        db.close()
+        raise
     ensure_private_sqlite(db_path)
+    mark_sqlite_initialized(_FOLLOWUPS_STORE_TAG, db_path)
     return db
 
 

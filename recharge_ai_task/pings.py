@@ -14,7 +14,10 @@ import uuid
 from pathlib import Path
 
 from .config import PROVIDER_SHORT_NAMES, PROVIDERS, config_dir
-from .fs_security import ensure_private_sqlite
+from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
+
+_SCHEMA_VERSION = 1
+_PINGS_STORE_TAG = "pings"
 from .quota import Quota, RateWindow, active_quota_windows
 
 PING_MODES = ("auto_weekly", "auto_5h", "specific_time")
@@ -389,15 +392,35 @@ class PingStore:
 
     def _connect(self) -> sqlite3.Connection:
         db_path = self.path
+        if is_sqlite_initialized(_PINGS_STORE_TAG, db_path):
+            conn = sqlite3.connect(db_path, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            return conn
         ensure_private_sqlite(db_path)
         conn = sqlite3.connect(db_path, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute(_SCHEMA)
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_pings_provider ON pings(provider, created_at)")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            if str(journal_mode).lower() != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
+            if conn.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    if conn.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
+                        conn.execute(_SCHEMA)
+                        conn.execute("CREATE INDEX IF NOT EXISTS idx_pings_provider ON pings(provider, created_at)")
+                        conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+        except BaseException:
+            conn.close()
+            raise
         ensure_private_sqlite(db_path)
+        mark_sqlite_initialized(_PINGS_STORE_TAG, db_path)
         return conn
 
     def list_pings(self, provider: str | None = None, enabled_only: bool = False) -> list[PingConfig]:
