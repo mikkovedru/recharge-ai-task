@@ -245,14 +245,14 @@ class AppConfig:
 
     def all_targets(self):
         from .targets import Target
-        from .delivery_policy import clear_consumed_custom_prompt
+        from .delivery_policy import clear_consumed_custom_prompts
+        targets = [Target.from_dict(value) for value in self.desktop_targets or []]
+        if any(t.new_chat is not None for t in targets):
+            from .queued_chats import hydrate_many
+            targets = hydrate_many(targets)
+        targets = clear_consumed_custom_prompts(targets)
         result = []
-        for value in self.desktop_targets or []:
-            target = Target.from_dict(value)
-            if target.new_chat is not None:
-                from .queued_chats import hydrate
-                target = hydrate(target)
-            target = clear_consumed_custom_prompt(target)
+        for target in targets:
             prompt, goal = target.signal_actions(self.goal_mode)
             result.append(replace(target, send_prompt=prompt, send_goal=goal))
         return result

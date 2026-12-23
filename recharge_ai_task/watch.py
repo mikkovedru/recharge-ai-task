@@ -105,7 +105,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
     def status(message):
         _log_status(f"[{config.provider.title()}] {message}")
 
-    from .followup_queue import has_pending_followups, process_followups
+    from .followup_queue import pending_target_keys, process_followups
     from .session_catalog import quota_profile_matches, validate_session
     if config.provider == "gemini":
         from .google_ai import gemini_session_limit_state, limitation
@@ -119,9 +119,10 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
         def limit_state(fresh):
             return session_limit_state(fresh.instance, fresh.id)
 
+    followup_keys = pending_target_keys()
     targets = tuple(
         t for t in config.desktop_targets
-        if t.provider == config.provider and (any(t.signal_actions(config.goal_mode)) or has_pending_followups(t.key))
+        if t.provider == config.provider and (any(t.signal_actions(config.goal_mode)) or t.key in followup_keys)
     )
     if not targets:
         status("Choose signal targets first: recharge-ai-task targets --gui")
@@ -275,10 +276,11 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
     if config.provider not in ("codex", "claude", "muse", "antigravity"):
         raise ValueError("Unknown AI provider")
     codex = None
-    from .followup_queue import has_pending_followups, process_followups, push_ready_native_followups
+    from .followup_queue import pending_target_keys, process_followups, push_ready_native_followups
+    followup_keys = pending_target_keys()
     targets = tuple(
         t for t in config.desktop_targets
-        if t.provider == config.provider and (any(t.signal_actions(config.goal_mode)) or has_pending_followups(t.key))
+        if t.provider == config.provider and (any(t.signal_actions(config.goal_mode)) or t.key in followup_keys)
     )
     if not targets:
         status("Choose signal targets first: recharge-ai-task targets --gui")

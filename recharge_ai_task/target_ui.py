@@ -24,7 +24,7 @@ from .recipient_ui import RecipientPanel
 from .provider_ui import ProviderButtons
 from .provider_monitor import provider_status
 from .provider_monitor_ui import ProviderMonitor, update_selectable_markup
-from .delivery_policy import invalid_messages, clear_consumed_custom_prompt, effective_limit
+from .delivery_policy import invalid_messages, clear_consumed_custom_prompts, effective_limit
 from .config import AppConfig, config_path, PROVIDER_LABELS, PROVIDERS, TERMINAL_PROVIDERS
 from .quota import discover_codex, fetch_quota, quota_from_snapshot, quota_windows
 from .claude import fetch_claude_quota
@@ -851,12 +851,15 @@ class TargetPicker(Gtk.Window):
 
     def _summary(self, saved=None, *, only_changed=False):
         consumed_settings = None
-        for key, target in list(self.preferences.items()):
-            normalized = clear_consumed_custom_prompt(target)
+        latest_by_key = None
+        pref_items = list(self.preferences.items())
+        normalized_items = clear_consumed_custom_prompts(target for _, target in pref_items)
+        for (key, target), normalized in zip(pref_items, normalized_items):
             if normalized != target:
                 if consumed_settings is None:
                     consumed_settings = saved if saved is not None else AppConfig.load()
-                latest = next((t for t in consumed_settings.all_targets() if t.key == key), None)
+                    latest_by_key = {t.key: t for t in consumed_settings.all_targets()}
+                latest = latest_by_key.get(key)
                 if latest is not None:
                     normalized = replace(normalized, custom_prompt=latest.custom_prompt, custom_prompt_once=latest.custom_prompt_once)
                 self.preferences[key] = normalized
@@ -1142,8 +1145,9 @@ class TargetPicker(Gtk.Window):
             chooser.destroy()
 
     def toggle_watch(self, *_, ensure_started=False, wait_for_block=False):
-        from .followup_queue import has_pending_followups
-        active_recipients = [t for t in self.selected.values() if any(t.signal_actions()) or has_pending_followups(t.key)]
+        from .followup_queue import pending_target_keys
+        followup_keys = pending_target_keys()
+        active_recipients = [t for t in self.selected.values() if any(t.signal_actions()) or t.key in followup_keys]
         if ensure_started and self.runtime and (self.runtime.get("desktop_watch") or self.runtime.get("watch_requested") or self.runtime.get("restarting")):
             return
         if self.runtime and (self.runtime.get("desktop_watch") or self.runtime.get("watch_requested")):
@@ -1188,7 +1192,7 @@ class TargetPicker(Gtk.Window):
                 raise RuntimeError("Restart the tray to enforce target messages and continuation limits.")
             if starting and any(t.custom_prompt_once for t in active_recipients) and not live.get("one_use_messages"):
                 raise RuntimeError("Restart the tray to use Send only once custom messages.")
-            if starting and any(has_pending_followups(t.key) for t in active_recipients) and not live.get("followup_queue"):
+            if starting and any(t.key in followup_keys for t in active_recipients) and not live.get("followup_queue"):
                 raise RuntimeError("Restart the tray to run queued follow-up monitoring.")
             if ensure_started and (live.get("desktop_watch") or live.get("watch_requested") or live.get("restarting")):
                 return live

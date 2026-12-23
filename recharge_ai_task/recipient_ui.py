@@ -759,6 +759,19 @@ class RecipientPanel(Gtk.Box):
         self.view_config = config
         usage = self._usage()
         selected = self.picker.selected
+        once_states = {}
+        once_pairs = [
+            (t.key, t.custom_prompt_once)
+            for t in selected.values()
+            if t.custom_prompt is not None and t.custom_prompt_once
+        ]
+        if once_pairs and not self.ledger_error:
+            try:
+                if self.ledger is None:
+                    self.ledger = UsageLedger()
+                once_states = self.ledger.once_states(once_pairs)
+            except Exception:
+                once_states = {}
         target = selected.get(self.selected_key) or self.picker.targets.get(self.preview_key)
         message_status = self.picker.custom_message_status(target, saved_config=config)
         prompt_text = self.picker._prompt_text()
@@ -937,7 +950,7 @@ class RecipientPanel(Gtk.Box):
                     context.add_class("target-actions-off")
                 pl, gl = effective_limit(target, "prompt", config), effective_limit(target, "goal", config)
                 pu, gu = usage.get((key, "prompt"), Usage()), usage.get((key, "goal"), Usage())
-                message = effective_message(target, prompt_text)
+                message = effective_message(target, prompt_text, once_states=once_states)
                 row.automatic = recipient_readiness(target, config, usage, message, ledger_error=self.ledger_error)
                 row.manual = recipient_readiness(target, config, usage, message, manual=True, ledger_error=self.ledger_error)
                 row.health_ok = target_health(

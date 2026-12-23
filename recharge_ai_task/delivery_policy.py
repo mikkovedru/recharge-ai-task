@@ -40,11 +40,17 @@ def effective_limit(target, action, config):
     return value
 
 
-def effective_message(target, default):
+def effective_message(target, default, *, once_states=None):
     if target.custom_prompt is None:
         return default
-    if target.custom_prompt_once and UsageLedger().once_state(target.key, target.custom_prompt_once) not in {None, "failed"}:
-        return default
+    if target.custom_prompt_once:
+        state = (
+            once_states.get((target.key, target.custom_prompt_once))
+            if once_states is not None
+            else UsageLedger().once_state(target.key, target.custom_prompt_once)
+        )
+        if state not in {None, "failed"}:
+            return default
     return target.custom_prompt
 
 
@@ -57,6 +63,23 @@ def clear_consumed_custom_prompt(target):
     if target.custom_prompt_once and UsageLedger().once_state(target.key, target.custom_prompt_once) in {"sent", "uncertain"}:
         return replace(target, custom_prompt=None, custom_prompt_once="")
     return target
+
+
+def clear_consumed_custom_prompts(targets, *, ledger=None, once_states=None):
+    """Batch-normalize consumed one-use custom prompts using a single ledger query."""
+    items = list(targets)
+    if once_states is None:
+        pairs = [(t.key, t.custom_prompt_once) for t in items if t.custom_prompt_once]
+        if not pairs:
+            return items
+        once_states = (ledger if ledger is not None else UsageLedger()).once_states(pairs)
+    result = []
+    for target in items:
+        if target.custom_prompt_once and once_states.get((target.key, target.custom_prompt_once)) in {"sent", "uncertain"}:
+            result.append(replace(target, custom_prompt=None, custom_prompt_once=""))
+        else:
+            result.append(target)
+    return result
 
 
 @dataclass(frozen=True)
@@ -196,6 +219,31 @@ class UsageLedger:
             return None
         state, owner, created_at = row
         return "uncertain" if state == "pending" and not self._owner_alive(owner, created_at) else state
+
+    def once_states(self, pairs):
+        """Return ``{(target_key, token): state}`` for existing one-use claims in one connection."""
+        unique_pairs = list(dict.fromkeys((key, token) for key, token in pairs if token))
+        if not unique_pairs:
+            return {}
+        states = {}
+        chunk_size = 400
+        with self.connection() as db:
+            for idx in range(0, len(unique_pairs), chunk_size):
+                chunk = unique_pairs[idx:idx + chunk_size]
+                placeholders = ",".join("(?,?)" for _ in chunk)
+                params = [value for pair in chunk for value in pair]
+                rows = db.execute(
+                    f"SELECT target,token,state,owner_pid,owner_created_at FROM custom_once "
+                    f"WHERE (target,token) IN ({placeholders})",
+                    params,
+                ).fetchall()
+                for target_key, token, state, owner, created_at in rows:
+                    states[(target_key, token)] = (
+                        "uncertain"
+                        if state == "pending" and not self._owner_alive(owner, created_at)
+                        else state
+                    )
+        return states
 
     def reserve_prompt(self, target, limit, message, default):
         # The allowance and one-use claim share a transaction. Separate workers
@@ -404,10 +452,20 @@ def planned_actions(target, config, usage, message, *, manual=False):
 
 def invalid_messages(targets, default, config):
     """Empty drafts only block actions that still have a message allowance."""
-    candidates = [t for t in targets if t.signal_actions()[0] and not effective_message(t, default).strip()]
+    prompt_targets = [t for t in targets if t.signal_actions()[0]]
+    if not prompt_targets:
+        return []
+    pairs = [
+        (t.key, t.custom_prompt_once)
+        for t in prompt_targets
+        if t.custom_prompt is not None and t.custom_prompt_once
+    ]
+    ledger = UsageLedger() if pairs else None
+    once_states = ledger.once_states(pairs) if pairs else {}
+    candidates = [t for t in prompt_targets if not effective_message(t, default, once_states=once_states).strip()]
     if not candidates:
         return []
-    usage = UsageLedger().snapshot()
+    usage = (ledger if ledger is not None else UsageLedger()).snapshot()
     invalid = []
     for target in candidates:
         pl = effective_limit(target, "prompt", config)

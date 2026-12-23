@@ -48,12 +48,43 @@ def _db():
     return db
 
 
+def _row_to_snapshot(row):
+    return dict(
+        phase=row[0],
+        actual=json.loads(row[1]) if row[1] else None,
+        completed=json.loads(row[2]),
+        detail=row[3],
+        owner=row[4],
+        owner_created_at=row[5],
+        queued_at=row[6],
+    )
+
+
 def snapshot(key):
     with closing(_db()) as db:
         row = db.execute("SELECT phase,actual,completed,detail,owner,owner_created_at,queued_at FROM tasks WHERE key=?", (key,)).fetchone()
-    return (dict(phase=row[0], actual=json.loads(row[1]) if row[1] else None,
-                 completed=json.loads(row[2]), detail=row[3], owner=row[4],
-                 owner_created_at=row[5], queued_at=row[6]) if row else None)
+    return _row_to_snapshot(row) if row else None
+
+
+def snapshots(keys):
+    """Return ``{key: snapshot_dict}`` for existing queued new-chat rows in one connection."""
+    unique_keys = list(dict.fromkeys(keys))
+    if not unique_keys:
+        return {}
+    result = {}
+    chunk_size = 400
+    with closing(_db()) as db:
+        for idx in range(0, len(unique_keys), chunk_size):
+            chunk = unique_keys[idx:idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                f"SELECT key,phase,actual,completed,detail,owner,owner_created_at,queued_at "
+                f"FROM tasks WHERE key IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                result[row[0]] = _row_to_snapshot(row[1:])
+    return result
 
 
 def _update(key, *, phase, actual=None, completed=(), detail="", owner=None, owner_created_at=None):
@@ -112,15 +143,9 @@ def queue_chat(request):
     return NewChatResult(detail, target)
 
 
-def hydrate(target):
-    row = snapshot(target.key)
+def _hydrate_from_snapshot(target, row):
     if row is None:
         return replace(target, task_status="Needs attention", status="New-chat checkpoint is missing; creation blocked")
-    if row["owner"]:
-        from .delivery_policy import UsageLedger
-        if not UsageLedger._owner_alive(row["owner"], row["owner_created_at"]):
-            _update(target.key, phase="uncertain", completed=row["completed"], detail="Worker stopped during startup; inspect before retrying")
-            row = snapshot(target.key)
     if row["actual"]:
         actual = Target.from_dict(row["actual"]).with_preferences(target)
         actual = replace(actual, tracking_key=target.key, new_chat=target.new_chat)
@@ -137,6 +162,59 @@ def hydrate(target):
     return replace(actual, task_status="Queued" if phase == "queued" else "Needs attention" if phase in {"uncertain", "launched"} else "Starting",
                    status=status + (": " + row["detail"] if row["detail"] else ""),
                    goal_status="Queued" if target.send_goal and phase == "queued" else actual.goal_status)
+
+
+def hydrate(target):
+    row = snapshot(target.key)
+    if row is None:
+        return _hydrate_from_snapshot(target, None)
+    if row["owner"]:
+        from .delivery_policy import UsageLedger
+        if not UsageLedger._owner_alive(row["owner"], row["owner_created_at"]):
+            _update(target.key, phase="uncertain", completed=row["completed"], detail="Worker stopped during startup; inspect before retrying")
+            row = snapshot(target.key)
+    return _hydrate_from_snapshot(target, row)
+
+
+def hydrate_many(targets):
+    """Batch-hydrate targets with queued new-chat checkpoints using bulk SQLite queries."""
+    items = list(targets)
+    new_chat_keys = [t.key for t in items if t.new_chat is not None]
+    if not new_chat_keys:
+        return items
+    rows = snapshots(new_chat_keys)
+    dead_updates = {}
+    for target in items:
+        if target.new_chat is None:
+            continue
+        row = rows.get(target.key)
+        if row and row["owner"] and target.key not in dead_updates:
+            from .delivery_policy import UsageLedger
+            if not UsageLedger._owner_alive(row["owner"], row["owner_created_at"]):
+                dead_updates[target.key] = row
+    if dead_updates:
+        detail = "Worker stopped during startup; inspect before retrying"
+        with closing(_db()) as db, db:
+            for key, row in dead_updates.items():
+                actual = Target.from_dict(row["actual"]) if row["actual"] else None
+                db.execute(
+                    "UPDATE tasks SET phase=?,actual=COALESCE(?,actual),completed=?,detail=?,owner=?,owner_created_at=? WHERE key=?",
+                    ("uncertain", json.dumps(actual.to_dict()) if actual else None,
+                     json.dumps(sorted(row["completed"])), detail, None, None, key),
+                )
+            unique_dead = list(dead_updates)
+            placeholders = ",".join("?" for _ in unique_dead)
+            refreshed = db.execute(
+                f"SELECT key,phase,actual,completed,detail,owner,owner_created_at,queued_at "
+                f"FROM tasks WHERE key IN ({placeholders})",
+                unique_dead,
+            ).fetchall()
+            for row in refreshed:
+                rows[row[0]] = _row_to_snapshot(row[1:])
+    return [
+        _hydrate_from_snapshot(target, rows.get(target.key)) if target.new_chat is not None else target
+        for target in items
+    ]
 
 
 def needs_start(target):
