@@ -15,8 +15,9 @@ from .autostart import is_autostart_enabled, sync_autostart, set_autostart
 from .config import AppConfig, config_dir, DEFAULT_CONTINUE_PROMPT
 from .delivery_policy import invalid_messages
 from .i18n import t, terminal_start_label
+from .ping_delivery import PingScheduler
 from .pty_backend import StopEvent
-from .quota import discover_codex, fetch_quota, format_quota
+from .quota import discover_codex, fetch_quota, format_quota, quota_from_snapshot
 from .watch import WatchConfig, WatchState, run_desktop_watch
 
 from .tray_backend import prepare_backend, icon_class
@@ -91,6 +92,30 @@ class TrayApp:
         self._watch_thread: threading.Thread | None = None
         self._lock = threading.RLock()
         self._picker = None
+        self._ping_scheduler = PingScheduler(quota_cache_provider=self._cached_watch_quota)
+
+    def _cached_watch_quota(self, provider: str):
+        state = self._watch_state
+        thread = self._watch_thread
+        if state is None or thread is None or not thread.is_alive():
+            return None, 0.0
+        progress = dict(state.progress) if state.progress else {}
+        obs = None
+        providers_map = progress.get("providers")
+        if isinstance(providers_map, dict):
+            obs = providers_map.get(provider)
+        elif isinstance(self._watch_settings, dict) and self._watch_settings.get("provider") == provider:
+            obs = progress
+        if not isinstance(obs, dict):
+            return None, 0.0
+        snap = obs.get("quota_snapshot")
+        fetched_at = obs.get("checked_at") or obs.get("updated_at")
+        if not snap or not isinstance(fetched_at, (int, float)):
+            return None, 0.0
+        try:
+            return quota_from_snapshot(snap), float(fetched_at)
+        except Exception:
+            return None, 0.0
 
     def _set_status(self, running: bool) -> None:
         if self._icon is None:
@@ -467,7 +492,23 @@ class TrayApp:
             self._icon.visible = False
             self._icon.visible = True
 
-    def control(self, command):
+    def control(self, command, **payload):
+        if command == "ping_sync":
+            self._ping_scheduler.wake()
+            return {"ok": True, "pings": self._ping_scheduler.status()}
+        if command == "ping_now":
+            ping_id = str(payload.get("ping_id") or "").strip()
+            if not ping_id or self._ping_scheduler.store.get(ping_id) is None:
+                return {"ok": False, "error": "Ping not found"}
+
+            def _run_ping_now() -> None:
+                try:
+                    self._ping_scheduler.trigger_now(ping_id, source="manual")
+                except Exception:
+                    _log.exception("Manual ping failed for %s", ping_id)
+
+            threading.Thread(target=_run_ping_now, daemon=True).start()
+            return {"ok": True, "started": True, "ping_id": ping_id}
         if command == "start-cli":
             self.start_normal()
         elif command in ("start-watch", "start-watch-blocked"):
@@ -515,7 +556,8 @@ class TrayApp:
                 "launched_at_startup": self.launched_at_startup,
                 "autostart": is_autostart_enabled(), "watch_error": self._watch_error,
                 "watch_progress": dict(self._watch_state.progress) if alive and self._watch_state else None,
-                "watch_settings": self._watch_settings if alive else None}
+                "watch_settings": self._watch_settings if alive else None,
+                "pings": self._ping_scheduler.status()}
 
     def run(self, *, show_gui=False, settings=False) -> None:
         _setup_logging()
@@ -538,10 +580,12 @@ class TrayApp:
             _log.info("tray started mode=%s backend=%s", self.config.mode, type(self._icon).__name__)
             self._launch_saved_desktop()
             self._restore_monitoring()
+            self._ping_scheduler.start()
             if show_gui:
                 self.open_targets(settings=settings)
             self._icon.run()
         finally:
+            self._ping_scheduler.stop()
             self.stop_service(preserve_monitoring=True)
             if self._picker is not None and not self._picker.closed:
                 self._picker.destroy()

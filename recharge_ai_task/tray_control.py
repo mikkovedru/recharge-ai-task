@@ -43,7 +43,7 @@ def control_path():
     return config_dir() / "tray-control.sock"
 
 
-def request(command="status", *, timeout=3):
+def request(command="status", *, timeout=3, **payload):
     path = control_path()
     info = path.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
@@ -51,7 +51,8 @@ def request(command="status", *, timeout=3):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(timeout)
         connection.connect(str(path))
-        connection.sendall(json.dumps({"command": command}).encode() + b"\n")
+        body = {"command": command, **payload}
+        connection.sendall(json.dumps(body).encode() + b"\n")
         stream = connection.makefile("rb")
         try:
             line = stream.readline(MAX_MESSAGE + 1)
@@ -103,8 +104,10 @@ class ControlServer:
                     line = self.rfile.readline(MAX_MESSAGE + 1)
                     if len(line) > MAX_MESSAGE or not line.endswith(b"\n"):
                         raise ValueError("Invalid tray control request")
-                    command = json.loads(line)["command"]
-                    response = {"status": handler(command)}
+                    data = json.loads(line)
+                    command = data["command"]
+                    extra = {key: value for key, value in data.items() if key != "command"}
+                    response = {"status": handler(command, **extra) if extra else handler(command)}
                 except Exception as exc:
                     response = {"error": str(exc)}
                 try:

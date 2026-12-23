@@ -69,6 +69,7 @@ def display_event(event):
         "followup_prompt": "Queued message",
         "followup_goal": "Queued goal",
         "native_queue": "Native queue",
+        "ping": "Ping",
     }.get(event["action"], event["action"])
     status = event["status"]
     project = event.get("project_name") or "not available"
