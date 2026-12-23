@@ -132,10 +132,11 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
     pending_since = {}
 
     def live_targets():
-        if config.settings_provider:
+        if config.settings_provider is not None:
             try:
                 return tuple(config.settings_provider().monitored_targets(config.provider))
-            except Exception:
+            except Exception as exc:
+                _log.warning("Could not load live targets for %s: %s", config.provider, exc)
                 return ()
         return targets
 
@@ -224,7 +225,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             message = config.continue_prompt
             delivery_target = replace(fresh.with_preferences(target), tracking_key=target.tracking_key,
                                       new_chat=target.new_chat)
-            if config.settings_provider:
+            if config.settings_provider is not None:
                 try:
                     saved = config.settings_provider()
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
@@ -232,7 +233,8 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                         continue
                     delivery_target = delivery_target.with_preferences(latest)
                     message = saved.continue_prompt
-                except Exception:
+                except Exception as exc:
+                    _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
                     continue
             delivered[target.key] = fingerprint
             if config.checkpoint:
@@ -483,24 +485,26 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
 
         if not state.pending:
             live_targets = targets
-            if config.settings_provider:
+            if config.settings_provider is not None:
                 try:
                     loaded = tuple(config.settings_provider().monitored_targets(config.provider))
                     if active_codex_profile:
                         loaded = tuple(t for t in loaded if _codex_worker_profile(t) == active_codex_profile)
-                    live_targets = loaded or targets
-                except Exception:
-                    live_targets = targets
-            followup_kwargs = {
-                "provider": config.provider,
-                "enter_presses": config.enter_presses,
-                "key_delay": config.key_delay,
-                "stop": stop,
-            }
-            if active_codex_profile:
-                followup_kwargs["current_profile"] = config.profile
-            for outcome in process_followups(live_targets, **followup_kwargs):
-                status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
+                    live_targets = loaded
+                except Exception as exc:
+                    _log.warning("Could not load live targets for %s follow-ups: %s", config.provider, exc)
+                    live_targets = ()
+            if live_targets:
+                followup_kwargs = {
+                    "provider": config.provider,
+                    "enter_presses": config.enter_presses,
+                    "key_delay": config.key_delay,
+                    "stop": stop,
+                }
+                if active_codex_profile:
+                    followup_kwargs["current_profile"] = config.profile
+                for outcome in process_followups(live_targets, **followup_kwargs):
+                    status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
             status(t("watch.polling", percent=max(0, min(100, 100-used))))
             wait(interval, "monitoring")
             continue
@@ -519,13 +523,20 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             try:
                 message = config.continue_prompt
                 delivery_target = target
-                if config.settings_provider:
+                if config.settings_provider is not None:
                     # One atomic settings read supplies both inherited text and
                     # the matching target override/token. Routing, actions and
                     # limits stay with the worker until a structural restart.
-                    saved = config.settings_provider()
-                    latest = next((t for t in saved.targets() if t.key == target.key), None)
-                    if latest is None:
+                    try:
+                        saved = config.settings_provider()
+                        monitored_keys = {t.key for t in saved.monitored_targets(config.provider)}
+                        latest = next((t for t in saved.targets() if t.key == target.key), None)
+                    except Exception as exc:
+                        _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
+                        state.in_flight = None
+                        checkpoint()
+                        continue
+                    if latest is None or target.key not in monitored_keys:
                         from .activity import record
                         from .delivery_status import append_status
                         detail = "Skipped — target is no longer enabled"

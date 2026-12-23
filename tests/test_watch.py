@@ -431,3 +431,109 @@ def test_single_codex_watch_profile_blocks_mismatched_thread(tmp_path, monkeypat
     assert fetched_homes == [str(profile_a)]
     assert sent == []
     assert target_b.key in state.delivered
+
+
+def test_desktop_watch_does_not_fallback_to_stale_targets_when_live_selection_empty(monkeypatch):
+    from recharge_ai_task import followup_queue
+
+    followup_calls = []
+    sent = []
+
+    class EmptySettings:
+        continue_prompt = "Continue"
+
+        def monitored_targets(self, _provider=None):
+            return []
+
+        def targets(self, _provider=None):
+            return [A]
+
+    class OneShotStop:
+        waited = False
+
+        def is_set(self):
+            return self.waited
+
+        def wait(self, _seconds):
+            self.waited = True
+
+    monkeypatch.setattr(watch, "discover_codex", lambda _path=None: "codex")
+    monkeypatch.setattr(watch, "fetch_quota", lambda _codex: AVAILABLE)
+    monkeypatch.setattr(followup_queue, "process_followups", lambda live, **_kw: followup_calls.append(tuple(live)) or [])
+    monkeypatch.setattr(watch, "deliver_targets", lambda targets, *a, **kw: sent.extend(t.id for t in targets))
+
+    # Follow-up loop must not receive stale startup targets.
+    monitoring_state = watch.WatchState(startup_checked=True, pending=False)
+    monitoring_cfg = watch.WatchConfig(
+        desktop_targets=(A,),
+        state=monitoring_state,
+        grace_seconds=0,
+        settings_provider=EmptySettings,
+    )
+    assert watch.run_desktop_watch(monitoring_cfg, OneShotStop()) == 0
+    assert followup_calls == []
+
+    # Quota-recovery delivery loop must skip target when live monitored selection is empty.
+    delivery_state = watch.WatchState(startup_checked=True, pending=True)
+    delivery_cfg = watch.WatchConfig(
+        desktop_targets=(A,),
+        state=delivery_state,
+        grace_seconds=0,
+        settings_provider=EmptySettings,
+    )
+    assert watch.run_desktop_watch(delivery_cfg, OneShotStop()) == 0
+    assert sent == []
+    assert A.key in delivery_state.delivered
+
+
+@pytest.mark.parametrize("exc", [OSError("unreadable config"), ValueError("corrupt json")])
+def test_desktop_watch_withholds_execution_when_live_settings_unreadable(monkeypatch, caplog, exc):
+    from recharge_ai_task import followup_queue
+    from recharge_ai_task.activity import ActivityLog
+
+    followup_calls = []
+    sent = []
+
+    def broken_settings():
+        raise exc
+
+    class OneShotStop:
+        waited = False
+
+        def is_set(self):
+            return self.waited
+
+        def wait(self, _seconds):
+            self.waited = True
+
+    monkeypatch.setattr(watch, "discover_codex", lambda _path=None: "codex")
+    monkeypatch.setattr(watch, "fetch_quota", lambda _codex: AVAILABLE)
+    monkeypatch.setattr(followup_queue, "process_followups", lambda live, **_kw: followup_calls.append(tuple(live)) or [])
+    monkeypatch.setattr(watch, "deliver_targets", lambda targets, *a, **kw: sent.extend(t.id for t in targets))
+
+    with caplog.at_level("WARNING", logger="recharge-ai-task.watch"):
+        monitoring_state = watch.WatchState(startup_checked=True, pending=False)
+        monitoring_cfg = watch.WatchConfig(
+            desktop_targets=(A,),
+            state=monitoring_state,
+            grace_seconds=0,
+            settings_provider=broken_settings,
+        )
+        assert watch.run_desktop_watch(monitoring_cfg, OneShotStop()) == 0
+
+        delivery_state = watch.WatchState(startup_checked=True, pending=True)
+        delivery_cfg = watch.WatchConfig(
+            desktop_targets=(A,),
+            state=delivery_state,
+            grace_seconds=0,
+            settings_provider=broken_settings,
+        )
+        assert watch.run_desktop_watch(delivery_cfg, OneShotStop()) == 0
+
+    assert followup_calls == []
+    assert sent == []
+    assert A.key not in delivery_state.delivered
+    assert delivery_state.pending is True
+    assert not [row for row in ActivityLog().read() if row["status"] == "failed"]
+    assert "Could not load live targets" in caplog.text
+    assert "Could not load live settings" in caplog.text
