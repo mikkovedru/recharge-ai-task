@@ -1,6 +1,7 @@
 """Same-user local control channel between the tray and its GTK windows."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -14,12 +15,27 @@ from .config import config_dir
 MAX_MESSAGE = 65536
 
 
+def prompt_digest(text):
+    """Return a compact, deterministic fingerprint for prompt text in IPC status.
+
+    Preserves None (inherited default) and "" (empty draft) as distinct values
+    so callers can distinguish inheritance, blank drafts, and whitespace edits
+    without echoing full prompt bodies over the 64 KiB control socket.
+    """
+    if text is None:
+        return None
+    if text == "":
+        return ""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"sha256:{digest}:{len(text)}"
+
+
 def watch_settings(config):
     targets = config.monitored_targets()
     providers = {target.provider for target in targets}
     return {"targets": [list(row) for row in sorted((t.key, *t.signal_actions()) for t in targets)],
-            "recipient_policies": [[t.key, t.custom_prompt, t.prompt_limit, t.goal_limit, t.custom_prompt_once] for t in sorted(targets, key=lambda t: t.key)],
-            "signal": config.continue_prompt, "goal": config.goal_mode,
+            "recipient_policies": [[t.key, prompt_digest(t.custom_prompt), t.prompt_limit, t.goal_limit, t.custom_prompt_once] for t in sorted(targets, key=lambda t: t.key)],
+            "signal": prompt_digest(config.continue_prompt), "goal": config.goal_mode,
             "grace": config.grace_seconds, "poll": config.poll_seconds,
             "codex_path": config.codex_path, "prompt_limit": config.prompt_limit, "goal_limit": config.goal_limit,
             "provider": next(iter(providers)) if len(providers) == 1 else "all",

@@ -28,7 +28,10 @@ def test_run_benchmarks_fast_mode_all_well_formed():
     assert "full_discovery_ms" in by_name["opencode_single_session_validation"].extra
     assert by_name["sqlite_repeated_init_and_read"].extra["usage_api"] == "UsageLedger.usage"
     assert by_name["target_normalization_200"].extra["targets"] == benchmark_perf.FAST_SCALE.norm_targets
-    assert by_name["tray_status_ipc_large_prompts"].extra["payload_bytes"] > 65536
+    ipc_result = by_name["tray_status_ipc_large_prompts"]
+    assert ipc_result.ok is True
+    assert ipc_result.extra["total_prompt_chars"] == benchmark_perf.FAST_SCALE.ipc_targets * benchmark_perf.FAST_SCALE.ipc_prompt_chars
+    assert ipc_result.extra["payload_bytes"] < ipc_result.extra["max_message_bytes"]
     assert "warm_p50_ms" in by_name["session_inventory_cache_1000"].extra
     assert "cold_peak_kib" in by_name["session_inventory_cache_1000"].extra
     assert by_name["followup_queue_100"].extra["items"] == benchmark_perf.FAST_SCALE.followup_items

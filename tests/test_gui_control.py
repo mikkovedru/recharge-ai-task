@@ -107,7 +107,7 @@ def test_watch_controller_tracks_actual_thread_and_settings(monkeypatch):
         changed.save()
         tray_control.request("reload")
         deadline = time.monotonic() + 3
-        while tray_control.request()["watch_settings"]["signal"] != "New signal":
+        while tray_control.request()["watch_settings"]["signal"] != tray_control.prompt_digest("New signal"):
             assert time.monotonic() < deadline
             time.sleep(.02)
         assert tray_control.request()["auto_watch_restart"]
@@ -543,3 +543,105 @@ def test_fetch_quota_passes_codex_home_env_when_specified(tmp_path, monkeypatch)
     captured.clear()
     quota.fetch_quota("/fake/codex")
     assert captured["env"] is None
+
+
+def test_watch_settings_compacts_large_prompts_for_ipc_status():
+    import json
+
+    cases = [
+        (
+            "single_70k",
+            [Target("thread", "solo", "Solo", send_prompt=True, send_goal=False, custom_prompt="s" * 70_000)],
+            "d" * 70_000,
+        ),
+        (
+            "twenty_4k",
+            [
+                Target(
+                    "thread",
+                    f"t-{i:02d}",
+                    f"Target {i:02d}",
+                    send_prompt=True,
+                    send_goal=False,
+                    custom_prompt=f"p-{i:02d}-" + ("x" * (4_000 - len(f"p-{i:02d}-"))),
+                    custom_prompt_once=f"tok-{i:02d}",
+                )
+                for i in range(20)
+            ],
+            "default-" + ("y" * 7_992),
+        ),
+    ]
+    for _label, targets, default_prompt in cases:
+        cfg = AppConfig(
+            continue_prompt=default_prompt,
+            desktop_targets=[t.to_dict() for t in targets],
+            recipient_keys=[t.key for t in targets],
+        )
+        settings = tray_control.watch_settings(cfg)
+        payload = {"status": {"desktop_watch": True, "watch_settings": settings}}
+        encoded = json.dumps(payload).encode("utf-8") + b"\n"
+        assert len(encoded) < tray_control.MAX_MESSAGE
+        assert len(encoded) < 8192
+        assert settings["signal"] != default_prompt
+        for target, row in zip(sorted(targets, key=lambda t: t.key), settings["recipient_policies"]):
+            assert row[0] == target.key
+            assert row[1] != target.custom_prompt
+            assert row[4] == target.custom_prompt_once
+
+        server = tray_control.ControlServer(lambda _cmd: payload["status"])
+        server.start()
+        try:
+            response = tray_control.request("status")
+            assert response["watch_settings"] == settings
+        finally:
+            server.close()
+
+
+def test_watch_settings_distinguishes_none_empty_whitespace_and_single_char_edits():
+    base_prompt = "Continue working on the current task."
+    edited_prompt = "Continue working on the current task!"
+    base_target = Target("thread", "a", "A", send_prompt=True, send_goal=False)
+
+    custom_variants = [None, "", " ", "  ", base_prompt, edited_prompt]
+    custom_digests = []
+    for custom in custom_variants:
+        target = Target(
+            base_target.kind,
+            base_target.id,
+            base_target.title,
+            send_prompt=True,
+            send_goal=False,
+            custom_prompt=custom,
+        )
+        cfg = AppConfig(continue_prompt=base_prompt, desktop_targets=[target.to_dict()])
+        settings = tray_control.watch_settings(cfg)
+        assert settings == tray_control.watch_settings(cfg)
+        digest = settings["recipient_policies"][0][1]
+        custom_digests.append(digest)
+
+    assert custom_digests[0] is None
+    assert custom_digests[1] == ""
+    assert len(set(custom_digests)) == len(custom_variants)
+
+    signal_variants = ["", " ", "  ", base_prompt, edited_prompt]
+    signal_digests = []
+    for text in signal_variants:
+        cfg = AppConfig(continue_prompt=text, desktop_targets=[base_target.to_dict()])
+        signal_digests.append(tray_control.watch_settings(cfg)["signal"])
+
+    assert signal_digests[0] == ""
+    assert len(set(signal_digests)) == len(signal_variants)
+
+    # Confirm 1-character change on a 70,000-character prompt changes watch_settings.
+    long_a = "a" * 69_999 + "b"
+    long_b = "a" * 69_999 + "c"
+    cfg_a = AppConfig(continue_prompt=long_a, desktop_targets=[Target("thread", "a", "A", custom_prompt=long_a).to_dict()])
+    cfg_b = AppConfig(continue_prompt=long_b, desktop_targets=[Target("thread", "a", "A", custom_prompt=long_b).to_dict()])
+    cfg_c = AppConfig(continue_prompt=long_a, desktop_targets=[Target("thread", "a", "A", custom_prompt=long_b).to_dict()])
+    settings_a = tray_control.watch_settings(cfg_a)
+    settings_b = tray_control.watch_settings(cfg_b)
+    settings_c = tray_control.watch_settings(cfg_c)
+    assert settings_a != settings_b
+    assert settings_a != settings_c
+    assert settings_b != settings_c
+    assert tray_control.watch_restart_settings(settings_a) == tray_control.watch_restart_settings(settings_b)
