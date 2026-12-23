@@ -201,10 +201,10 @@ class TrayApp:
         if invalid_messages(self.config.targets(), self.config.continue_prompt, self.config):
             raise RuntimeError("Enter a prompt message for targets with Prompt enabled")
         from . import watch_state
-        state_file = watch_state.state_path(self.config)
-        if not restarting or self._watch_state is None or self._watch_state_path != state_file:
-            self._watch_state = watch_state.load(state_file)
-        self._watch_state_path = state_file
+        state_identity = tuple((provider, profile) for _k, provider, profile in watch_state.config_scopes(self.config))
+        if not restarting or self._watch_state is None or self._watch_state_path != state_identity:
+            self._watch_state = watch_state.load(self.config)
+        self._watch_state_path = state_identity
         if not restarting:
             self._watch_state.awaiting_initial_block = wait_for_block
             for child in self._watch_state.provider_states.values():
@@ -227,7 +227,7 @@ class TrayApp:
             desktop_window_titles=self.config.window_titles(),
             desktop_targets=tuple(monitored),
             state=self._watch_state,
-            checkpoint=lambda state: watch_state.save(state_file, state),
+            scope_checkpoint=watch_state.save,
         )
 
         self._watch_error = ""

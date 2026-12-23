@@ -1,4 +1,4 @@
-"""Atomic recovery checkpoints scoped to provider profiles and targets."""
+"""Atomic recovery checkpoints scoped independently per (mode, provider, profile)."""
 import hashlib
 import json
 import os
@@ -9,22 +9,118 @@ from pathlib import Path
 
 from .config import config_dir
 from .fs_security import ensure_private_dir, ensure_private_file
+from .quota import codex_target_profile, normalize_profile_path
 
 
-def state_path(config):
-    targets = config.monitored_targets()
-    identity = [config.codex_path, sorted({t.instance for t in targets})]
+def codex_profile_worker_key(profile: str) -> str:
+    """Return the deterministic worker key for one normalized Codex profile."""
+    digest = hashlib.sha256(profile.encode("utf-8")).hexdigest()[:12]
+    return f"codex:{digest}"
+
+
+def scope_profile(provider: str, profile: str | None = None) -> str:
+    """Return the canonical normalized profile path for one (provider, profile) scope."""
+    canonical = normalize_profile_path(profile)
+    if canonical:
+        return canonical
+    name = (provider or "codex").strip().lower()
+    if name == "codex":
+        from .targets import codex_home
+        return normalize_profile_path(codex_home())
+    if name == "claude":
+        from .claude import claude_home
+        return normalize_profile_path(claude_home())
+    if name == "muse":
+        from .session_catalog import muse_home
+        return normalize_profile_path(muse_home())
+    if name == "antigravity":
+        from .antigravity import antigravity_cli_home
+        return normalize_profile_path(antigravity_cli_home())
+    if name == "gemini":
+        from .google_ai import gemini_home
+        return normalize_profile_path(gemini_home())
+    if name == "opencode":
+        from .opencode import opencode_data_home
+        return normalize_profile_path(opencode_data_home())
+    return ""
+
+
+def scope_state_path(provider: str, profile: str | None = None, *, mode: str = "desktop") -> Path:
+    """Return the stable checkpoint path keyed only by (mode, provider, canonical_profile)."""
+    canonical_mode = (mode or "desktop").strip().lower()
+    canonical_provider = (provider or "codex").strip().lower()
+    canonical_profile = scope_profile(canonical_provider, profile)
+    payload = json.dumps([canonical_mode, canonical_provider, canonical_profile], separators=(",", ":"))
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+    return config_dir() / f"watch-state-{canonical_mode}-{canonical_provider}-{digest}.json"
+
+
+def _config_mode(_config) -> str:
+    # Recovery checkpoints track desktop watch state regardless of AppConfig's CLI mode default.
+    return "desktop"
+
+
+def config_scopes(config) -> list[tuple[str, str, str]]:
+    """Return active (worker_key, provider, canonical_profile) scopes for AppConfig or WatchConfig."""
+    if not hasattr(config, "monitored_targets"):
+        provider = (getattr(config, "provider", "codex") or "codex").strip().lower()
+        if provider != "all":
+            return [(provider, provider, scope_profile(provider, getattr(config, "profile", None)))]
+        targets = tuple(getattr(config, "desktop_targets", ()))
+    else:
+        targets = tuple(config.monitored_targets())
+    providers = sorted({t.provider for t in targets})
+    scopes: list[tuple[str, str, str]] = []
+    for provider in providers:
+        if provider != "codex":
+            scopes.append((provider, provider, scope_profile(provider, None)))
+            continue
+        profiles = sorted({
+            scope_profile("codex", codex_target_profile(t))
+            for t in targets
+            if t.provider == "codex"
+        })
+        if len(profiles) == 1:
+            scopes.append(("codex", "codex", profiles[0]))
+        else:
+            for profile in profiles:
+                scopes.append((codex_profile_worker_key(profile), "codex", profile))
+    return scopes
+
+
+def legacy_state_path(config) -> Path:
+    """Return the legacy combined-hash checkpoint path for read-only migration fallback."""
+    targets = (
+        config.monitored_targets()
+        if hasattr(config, "monitored_targets")
+        else list(getattr(config, "desktop_targets", ()))
+    )
+    identity = [getattr(config, "codex_path", None), sorted({t.instance for t in targets})]
     providers = {t.provider for t in targets}
     if providers != {"codex"}:
         from .claude import claude_home
         from .session_catalog import muse_home
         from .antigravity import antigravity_cli_home
-        profiles = {"claude": str(claude_home().resolve()), "muse": str(muse_home().resolve()),
-                    "antigravity": str(antigravity_cli_home().resolve())}
-        identity = [sorted({(t.provider, t.instance or profiles.get(t.provider, "")) for t in targets}),
-                    [(p, profiles.get(p), getattr(config, p + "_path")) for p in sorted(providers)]]
+        profiles = {
+            "claude": str(claude_home().resolve()),
+            "muse": str(muse_home().resolve()),
+            "antigravity": str(antigravity_cli_home().resolve()),
+        }
+        identity = [
+            sorted({(t.provider, t.instance or profiles.get(t.provider, "")) for t in targets}),
+            [(p, profiles.get(p), getattr(config, p + "_path", None)) for p in sorted(providers)],
+        ]
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:20]
     return config_dir() / f"watch-state-{key}.json"
+
+
+def state_path(config) -> Path:
+    """Return the stable per-scope checkpoint path for single-scope configs, or legacy combined path."""
+    scopes = config_scopes(config)
+    if len(scopes) == 1:
+        _worker_key, provider, profile = scopes[0]
+        return scope_state_path(provider, profile, mode=_config_mode(config))
+    return legacy_state_path(config)
 
 
 def to_dict(state):
@@ -35,9 +131,8 @@ def to_dict(state):
     return deepcopy(data)
 
 
-def save(path, state):
+def _atomic_write_json(path: Path, data: dict) -> None:
     ensure_private_dir(path.parent)
-    data = to_dict(state)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -47,6 +142,75 @@ def save(path, state):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _read_json_file(path: Path) -> dict:
+    ensure_private_file(path)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, TypeError, KeyError) as exc:
+        raise RuntimeError(f"Cannot read recovery checkpoint {path.name}: {exc}") from exc
+
+
+def save_scope(provider: str, state, profile: str | None = None, *, mode: str = "desktop") -> Path:
+    """Atomically save one (mode, provider, profile) WatchState with 0600 permissions."""
+    path = scope_state_path(provider, profile, mode=mode)
+    _atomic_write_json(path, to_dict(state))
+    return path
+
+
+def load_scope(
+    provider: str,
+    profile: str | None = None,
+    *,
+    mode: str = "desktop",
+    legacy_state=None,
+    legacy_key: str | None = None,
+):
+    """Load one (mode, provider, profile) WatchState, optionally migrating from legacy_state."""
+    from .watch import WatchState
+    path = scope_state_path(provider, profile, mode=mode)
+    if path.exists():
+        return from_dict(_read_json_file(path))
+    if legacy_state is not None:
+        raw_children = (
+            legacy_state.get("provider_states")
+            if isinstance(legacy_state, dict)
+            else getattr(legacy_state, "provider_states", None)
+        )
+        if isinstance(raw_children, dict) and raw_children:
+            key = legacy_key or provider
+            child = raw_children.get(key)
+            if isinstance(child, dict):
+                return from_dict(child)
+            return WatchState()
+        if isinstance(legacy_state, dict):
+            return from_dict(legacy_state)
+        return from_dict(to_dict(legacy_state))
+    return WatchState()
+
+
+def save(path_or_config, state):
+    """Save WatchState to an explicit file path or independently per config scope."""
+    if isinstance(path_or_config, (str, os.PathLike)):
+        _atomic_write_json(Path(path_or_config), to_dict(state))
+        return
+    mode = _config_mode(path_or_config)
+    scopes = config_scopes(path_or_config)
+    if not scopes:
+        return
+    if len(scopes) == 1 and not state.provider_states:
+        _worker_key, provider, profile = scopes[0]
+        save_scope(provider, state, profile, mode=mode)
+        return
+    if len(scopes) == 1:
+        _worker_key, provider, profile = scopes[0]
+        _atomic_write_json(scope_state_path(provider, profile, mode=mode), to_dict(state))
+        return
+    for worker_key, provider, profile in scopes:
+        raw = state.provider_states.get(worker_key)
+        if isinstance(raw, dict):
+            _atomic_write_json(scope_state_path(provider, profile, mode=mode), raw)
 
 
 def from_dict(data):
@@ -71,12 +235,49 @@ def from_dict(data):
     return state
 
 
-def load(path):
+def load(path_or_config):
+    """Load WatchState from an explicit file path or independently per config scope."""
     from .watch import WatchState
-    if not path.exists():
+    if isinstance(path_or_config, (str, os.PathLike)):
+        path = Path(path_or_config)
+        if not path.exists():
+            return WatchState()
+        return from_dict(_read_json_file(path))
+    mode = _config_mode(path_or_config)
+    scopes = config_scopes(path_or_config)
+    if not scopes:
         return WatchState()
-    ensure_private_file(path)
-    try:
-        return from_dict(json.loads(path.read_text()))
-    except (ValueError, TypeError, KeyError) as exc:
-        raise RuntimeError(f"Cannot read recovery checkpoint {path.name}: {exc}") from exc
+    missing = any(
+        not scope_state_path(provider, profile, mode=mode).exists()
+        for _worker_key, provider, profile in scopes
+    )
+    legacy_raw = None
+    if missing:
+        legacy_path = legacy_state_path(path_or_config)
+        if legacy_path.exists():
+            legacy_raw = _read_json_file(legacy_path)
+    if len(scopes) == 1:
+        worker_key, provider, profile = scopes[0]
+        return load_scope(
+            provider,
+            profile,
+            mode=mode,
+            legacy_state=legacy_raw,
+            legacy_key=worker_key,
+        )
+    has_legacy_children = isinstance(legacy_raw, dict) and bool(legacy_raw.get("provider_states"))
+    scoped_legacy = legacy_raw if has_legacy_children else None
+    children = {
+        worker_key: load_scope(
+            provider,
+            profile,
+            mode=mode,
+            legacy_state=scoped_legacy,
+            legacy_key=worker_key,
+        )
+        for worker_key, provider, profile in scopes
+    }
+    return WatchState(
+        provider_states={worker_key: to_dict(child) for worker_key, child in children.items()},
+        awaiting_initial_block=any(child.awaiting_initial_block for child in children.values()),
+    )

@@ -73,6 +73,7 @@ class WatchConfig:
     antigravity_path: str | None = None
     settings_provider: Callable[[], AppConfig] | None = None
     profile: str | None = None
+    scope_checkpoint: Callable[[WatchConfig, WatchState], None] | None = None
 
 
 def _codex_worker_profile(target: Target) -> str:
@@ -83,8 +84,8 @@ def _codex_worker_profile(target: Target) -> str:
 
 
 def _codex_profile_worker_key(profile: str) -> str:
-    digest = hashlib.sha256(profile.encode("utf-8")).hexdigest()[:12]
-    return f"codex:{digest}"
+    from .watch_state import codex_profile_worker_key
+    return codex_profile_worker_key(profile)
 
 
 def _log_status(message: str) -> None:
@@ -295,7 +296,9 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                        send_goal=goal and "goal" not in done)
 
     def checkpoint():
-        if config.checkpoint:
+        if config.scope_checkpoint is not None:
+            config.scope_checkpoint(config, state)
+        elif config.checkpoint:
             config.checkpoint(state)
 
     def counts(selected):
@@ -676,10 +679,12 @@ def _run_provider_watches(config, stop):
             progress[field] = min((row[field] for row in rows if isinstance(row.get(field), (int, float))), default=None)
         state.progress = progress
 
-    def checkpoint(worker_key, child):
+    def checkpoint(worker_key, child, child_config):
         with lock:
             state.provider_states = {**state.provider_states, worker_key: watch_state.to_dict(child)}
             publish()
+            if config.scope_checkpoint is not None:
+                config.scope_checkpoint(child_config, child)
             if config.checkpoint:
                 config.checkpoint(state)
 
@@ -698,8 +703,9 @@ def _run_provider_watches(config, stop):
                 profile=profile,
                 state=children[worker_key],
                 desktop_targets=worker_targets,
-                checkpoint=lambda child: checkpoint(worker_key, child),
+                scope_checkpoint=None,
             )
+            child_config.checkpoint = lambda child, cfg=child_config, wk=worker_key: checkpoint(wk, child, cfg)
             code = run_desktop_watch(child_config, events[worker_key])
             if code:
                 raise RuntimeError(f"Worker exited with code {code}")

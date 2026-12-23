@@ -449,12 +449,14 @@ def test_antigravity_watch_and_queued_chat_use_antigravity_quota(tmp_path, monke
     assert watch.run_desktop_watch(cfg, StopAfterDelivery()) == 0
     assert sent == [(cid, cfg.continue_prompt)]
 
-    # Watch state path scopes to Antigravity profile and path.
+    # Watch state path scopes to Antigravity profile independently of binary path.
     config = AppConfig(desktop_targets=[target.to_dict()], antigravity_path="/bin/agy")
     p1 = watch_state.state_path(config)
     config.antigravity_path = "/opt/agy"
-    p2 = watch_state.state_path(config)
-    assert p1 != p2
+    assert watch_state.state_path(config) == p1
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(tmp_path / "other-agy"))
+    assert watch_state.state_path(config) != p1
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
 
     # Queued Antigravity new chat records profile and is not blocked as terminal-only.
     queued = queued_chats.queue_chat(NewChatRequest("antigravity", str(cwd), "Start task")).target
