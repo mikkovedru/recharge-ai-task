@@ -470,3 +470,116 @@ def test_fallback_prompt_flags_stay_literal_and_whitespace_is_not_silently_chang
     for message in ('Line one\nLine two', 'Keep  double spaces', '\tIndented'):
         with pytest.raises(ValueError, match='cannot preserve message whitespace'):
             _opencode_prompt_args(message)
+
+
+def test_single_session_read_filters_messages_and_preserves_parity(tmp_path, monkeypatch):
+    import sqlite3
+    import time
+    from recharge_ai_task import session_catalog
+
+    home = tmp_path / 'opencode'
+    home.mkdir()
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    now_ms = int(time.time() * 1000)
+    with sqlite3.connect(home / 'opencode.db') as db:
+        db.execute("CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT, name TEXT, time_archived INTEGER)")
+        db.execute("INSERT INTO project VALUES ('p1', ?, 'Proj One', NULL)", (str(repo),))
+        db.execute("INSERT INTO project VALUES ('p2', ?, 'Proj Two', NULL)", (str(repo),))
+        db.execute("""CREATE TABLE session_v2 (
+            id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT,
+            directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER,
+            time_idle INTEGER, idle_outcome TEXT, time_archived INTEGER)""")
+        db.execute("""CREATE TABLE session_message (
+            id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)""")
+        db.executemany("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+            ('ses_titled_idle', 'p1', None, 's1', str(repo), 'Titled idle', now_ms - 5000, now_ms - 1000, now_ms - 1000, 'succeeded', None),
+            ('ses_titled_run', 'p1', None, 's2', str(repo), 'Titled running', now_ms - 4000, now_ms - 2000, None, None, None),
+            ('ses_untitled', 'p1', None, 's3', str(repo), None, now_ms - 3000, now_ms - 3000, None, None, None),
+            ('ses_other', 'p2', None, 's4', str(repo), None, now_ms - 2000, now_ms - 4000, now_ms - 4000, 'succeeded', None),
+            ('ses_empty_title', 'p1', None, 's5', str(repo), '', now_ms - 1000, now_ms - 5000, now_ms - 5000, 'succeeded', None),
+        ])
+        db.executemany("INSERT INTO session_message VALUES (?,?,?,?,?)", [
+            ('m_t1', 'ses_titled_idle', 'user', now_ms - 5000, '{corrupt-titled-idle'),
+            ('m_r1', 'ses_titled_run', 'user', now_ms - 4000, '{corrupt-titled-run'),
+            ('m_u1', 'ses_untitled', 'user', now_ms - 3000, '{corrupt-first'),
+            ('m_u2', 'ses_untitled', 'user', now_ms - 2900, json.dumps({'text': '   '})),
+            ('m_u3', 'ses_untitled', 'user', now_ms - 2800, json.dumps({'content': [{'type': 'text', 'text': 'Resolved prompt'}]})),
+            ('m_u4', 'ses_untitled', 'user', now_ms - 2700, '{corrupt-after-resolved'),
+            ('m_o1', 'ses_other', 'user', now_ms - 2000, '{corrupt-other'),
+            ('m_o2', 'ses_other', 'user', now_ms - 1900, json.dumps({'text': 'Other prompt'})),
+            ('m_e1', 'ses_empty_title', 'user', now_ms - 1000, '{corrupt-empty-title'),
+        ])
+
+    queries = []
+    parsed = []
+    real_connect = opencode._connect
+    real_loads = json.loads
+
+    class _RecordingConnection:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=()):
+            queries.append((sql, tuple(params)))
+            return self._conn.execute(sql, params)
+
+        def close(self):
+            return self._conn.close()
+
+    def spy_connect(path):
+        conn, db_path = real_connect(path)
+        return (_RecordingConnection(conn), db_path) if conn is not None else (None, None)
+
+    def spy_loads(s, *args, **kwargs):
+        parsed.append(s)
+        return real_loads(s, *args, **kwargs)
+
+    monkeypatch.setattr(opencode, '_connect', spy_connect)
+    monkeypatch.setattr(session_catalog.json, 'loads', spy_loads)
+
+    full = session_catalog._read_opencode_sessions(home)
+    by_id = {t.id: t for t in full}
+    assert set(by_id) == {'ses_titled_idle', 'ses_titled_run', 'ses_untitled', 'ses_other', 'ses_empty_title'}
+    assert by_id['ses_titled_run'].task_status == 'Running'
+    assert by_id['ses_untitled'].title == 'Resolved prompt'
+    assert by_id['ses_untitled'].task_status == 'Running'
+    assert by_id['ses_other'].title == 'Other prompt'
+    assert by_id['ses_empty_title'].title == ''
+    assert '{corrupt-titled-idle' not in parsed
+    assert '{corrupt-titled-run' not in parsed
+    assert '{corrupt-after-resolved' not in parsed
+    assert '{corrupt-empty-title' not in parsed
+
+    for sid, expected in by_id.items():
+        queries.clear()
+        parsed.clear()
+        matches = session_catalog._read_opencode_sessions(home, session_id=sid)
+        assert matches == [expected]
+        msg_queries = [(sql, params) for sql, params in queries if 'FROM session_message' in sql]
+        if sid in ('ses_titled_idle', 'ses_empty_title'):
+            assert msg_queries == []
+            assert parsed == []
+        elif sid == 'ses_titled_run':
+            assert len(msg_queries) == 1
+            assert 'session_id=?' in msg_queries[0][0] and 'LIMIT 1' in msg_queries[0][0]
+            assert msg_queries[0][1] == (sid,)
+            assert parsed == []
+        elif sid == 'ses_untitled':
+            assert len(msg_queries) == 1
+            assert 'session_id=?' in msg_queries[0][0]
+            assert msg_queries[0][1] == (sid,)
+            assert '{corrupt-other' not in parsed
+            assert '{corrupt-after-resolved' not in parsed
+            assert '{corrupt-titled-idle' not in parsed
+            assert len(parsed) == 3
+        elif sid == 'ses_other':
+            assert len(msg_queries) == 1
+            assert 'session_id=?' in msg_queries[0][0]
+            assert msg_queries[0][1] == (sid,)
+            assert '{corrupt-first' not in parsed
+            assert len(parsed) == 2
+
+    queries.clear()
+    assert session_catalog._read_opencode_sessions(home, session_id='ses_missing') == []
+    assert not any('FROM session_message' in sql or 'FROM project' in sql for sql, _ in queries)

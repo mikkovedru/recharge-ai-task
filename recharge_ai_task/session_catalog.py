@@ -452,6 +452,26 @@ def _opencode_ms(value):
     return _epoch(value)
 
 
+def _opencode_user_title(data):
+    if not isinstance(data, str):
+        return ""
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    text = payload.get("text")
+    if not isinstance(text, str):
+        content = payload.get("content")
+        text = " ".join(p.get("text", "") for p in content or []
+                        if isinstance(p, dict) and p.get("type") == "text") or None
+    return _title(text) if text and text.strip() else ""
+
+
+_OPENCODE_SQL_IN_LIMIT = 500
+
+
 def _read_opencode_sessions(home, *, session_id=None):
     """Read top-level OpenCode sessions from opencode.db (V2 session_v2, V1 session).
 
@@ -475,15 +495,6 @@ def _read_opencode_sessions(home, *, session_id=None):
         columns = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
         if not {"id", "directory"} <= columns:
             return _read_opencode_json_sessions(home, session_id=session_id)
-        projects = {}
-        if "project" in tables:
-            pcols = {r[1] for r in db.execute("PRAGMA table_info(project)")}
-            if {"id", "worktree"} <= pcols:
-                wanted = [c for c in ("id", "worktree", "name") if c in pcols]
-                for row in db.execute(f"SELECT {','.join(wanted)} FROM project"):
-                    record = dict(zip(wanted, row))
-                    if isinstance(record.get("id"), str):
-                        projects[record["id"]] = record
         wanted = [c for c in (
             "id", "project_id", "parent_id", "slug", "directory", "title",
             "time_created", "time_updated", "time_idle", "idle_outcome", "time_archived",
@@ -503,42 +514,116 @@ def _read_opencode_sessions(home, *, session_id=None):
         order = "time_updated DESC" if "time_updated" in columns else "id"
         query += f" ORDER BY {order}"
         rows = [dict(zip(wanted, row)) for row in db.execute(query, params)]
+        if not rows:
+            return []
+
+        projects = {}
+        project_ids = {
+            row["project_id"] for row in rows
+            if isinstance(row.get("project_id"), str) and row["project_id"]
+        }
+        if "project" in tables and project_ids:
+            pcols = {r[1] for r in db.execute("PRAGMA table_info(project)")}
+            if {"id", "worktree"} <= pcols:
+                pwanted = [c for c in ("id", "worktree", "name") if c in pcols]
+                pquery = f"SELECT {','.join(pwanted)} FROM project"
+                pparams = ()
+                if len(project_ids) == 1:
+                    pquery += " WHERE id=?"
+                    pparams = (next(iter(project_ids)),)
+                elif len(project_ids) <= _OPENCODE_SQL_IN_LIMIT:
+                    placeholders = ",".join("?" * len(project_ids))
+                    pquery += f" WHERE id IN ({placeholders})"
+                    pparams = tuple(project_ids)
+                for row in db.execute(pquery, pparams):
+                    record = dict(zip(pwanted, row))
+                    if isinstance(record.get("id"), str):
+                        projects[record["id"]] = record
+
+        candidates = []
+        need_title = set()
+        need_started = set()
+        for row in rows:
+            sid = row.get("id")
+            if not isinstance(sid, str) or not sid:
+                continue
+            cwd = row.get("directory") if isinstance(row.get("directory"), str) else ""
+            project = projects.get(row.get("project_id") or "", {})
+            if not cwd and isinstance(project.get("worktree"), str):
+                cwd = project["worktree"]
+            if not cwd:
+                continue  # Do not guess project paths.
+            idle_at = _opencode_ms(row.get("time_idle")) if "time_idle" in row else None
+            candidates.append((row, sid, cwd, project, idle_at))
+            if not isinstance(row.get("title"), str):
+                need_title.add(sid)
+            if idle_at is None and "time_idle" in columns:
+                need_started.add(sid)
 
         first_user = {}
         started_sessions = set()
-        if "session_message" in tables and rows:
+        if "session_message" in tables and (need_title or need_started):
             try:
-                for sid, data in db.execute(
-                        "SELECT session_id,data FROM session_message WHERE type='user' ORDER BY time_created ASC"):
-                    started_sessions.add(sid)
-                    if sid in first_user or not isinstance(data, str):
-                        continue
-                    try:
-                        payload = json.loads(data)
-                    except ValueError:
-                        continue
-                    text = payload.get("text") if isinstance(payload, dict) else None
-                    if not isinstance(text, str):
-                        content = payload.get("content") if isinstance(payload, dict) else None
-                        text = " ".join(p.get("text", "") for p in content or []
-                                        if isinstance(p, dict) and p.get("type") == "text") or None
-                    if text and text.strip():
-                        first_user[sid] = _title(text)
+                if need_started and not need_title:
+                    if len(need_started) == 1:
+                        only_sid = next(iter(need_started))
+                        if db.execute(
+                            "SELECT 1 FROM session_message WHERE session_id=? AND type='user' LIMIT 1",
+                            (only_sid,),
+                        ).fetchone() is not None:
+                            started_sessions.add(only_sid)
+                    else:
+                        if len(need_started) <= _OPENCODE_SQL_IN_LIMIT:
+                            placeholders = ",".join("?" * len(need_started))
+                            msg_sql = (
+                                "SELECT DISTINCT session_id FROM session_message "
+                                f"WHERE type='user' AND session_id IN ({placeholders})"
+                            )
+                            msg_params = tuple(need_started)
+                        else:
+                            msg_sql = "SELECT DISTINCT session_id FROM session_message WHERE type='user'"
+                            msg_params = ()
+                        for (sid,) in db.execute(msg_sql, msg_params):
+                            if sid in need_started:
+                                started_sessions.add(sid)
+                else:
+                    remaining_title = set(need_title)
+                    remaining_started = set(need_started)
+                    needed_ids = remaining_title | remaining_started
+                    if len(needed_ids) == 1:
+                        msg_sql = (
+                            "SELECT session_id,data FROM session_message "
+                            "WHERE session_id=? AND type='user' ORDER BY time_created ASC"
+                        )
+                        msg_params = (next(iter(needed_ids)),)
+                    elif len(needed_ids) <= _OPENCODE_SQL_IN_LIMIT:
+                        placeholders = ",".join("?" * len(needed_ids))
+                        msg_sql = (
+                            "SELECT session_id,data FROM session_message "
+                            f"WHERE type='user' AND session_id IN ({placeholders}) ORDER BY time_created ASC"
+                        )
+                        msg_params = tuple(needed_ids)
+                    else:
+                        msg_sql = "SELECT session_id,data FROM session_message WHERE type='user' ORDER BY time_created ASC"
+                        msg_params = ()
+                    with closing(db.execute(msg_sql, msg_params)) as cursor:
+                        for sid, data in cursor:
+                            if sid in remaining_started:
+                                started_sessions.add(sid)
+                                remaining_started.discard(sid)
+                            if sid in remaining_title:
+                                title_text = _opencode_user_title(data)
+                                if title_text:
+                                    first_user[sid] = title_text
+                                    remaining_title.discard(sid)
+                            if not remaining_title and not remaining_started:
+                                break
             except sqlite3.Error:
                 pass
     finally:
         db.close()
 
-    for row in rows:
-        sid = row.get("id")
-        if not isinstance(sid, str) or not sid:
-            continue
-        cwd = row.get("directory") if isinstance(row.get("directory"), str) else ""
-        project = projects.get(row.get("project_id") or "", {})
-        if not cwd and isinstance(project.get("worktree"), str):
-            cwd = project["worktree"]
-        if not cwd:
-            continue  # Do not guess project paths.
+    for row, sid, cwd, project, idle_at in candidates:
         proj_name = _title(project.get("name")) if isinstance(project.get("name"), str) else ""
         if not proj_name and isinstance(project.get("worktree"), str) and project["worktree"].strip("/"):
             proj_name = Path(project["worktree"]).name
@@ -549,7 +634,6 @@ def _read_opencode_sessions(home, *, session_id=None):
                  or first_user.get(sid, "")
                  or (row.get("slug") if isinstance(row.get("slug"), str) and row["slug"].strip() else "")
                  or sid)
-        idle_at = _opencode_ms(row.get("time_idle")) if "time_idle" in row else None
         outcome = row.get("idle_outcome") if isinstance(row.get("idle_outcome"), str) else ""
         if idle_at is None and "time_idle" in columns and sid in started_sessions:
             task_status = "Running"
