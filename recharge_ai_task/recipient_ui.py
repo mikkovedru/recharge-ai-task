@@ -14,6 +14,7 @@ from .recipient_readiness import target_health
 from .status_display import status_colors, DARK_COLORS
 from .status_display import draw_target_border
 from .project_context import target_caption, context_detail
+from .ping_ui import PingGroupSection
 from .followup_queue import (
     add_followup,
     clear_finished,
@@ -302,6 +303,11 @@ class RecipientPanel(Gtk.Box):
             button.target-info, button.target-info image { color: @theme_text_color; }
             button.target-info:hover { background-color: mix(@theme_base_color, @theme_selected_bg_color, .18); }
             button.target-info:focus { box-shadow: inset 0 0 0 2px @theme_selected_bg_color; }
+            .targets-group-header {
+                background-color: mix(@theme_bg_color, @theme_fg_color, .045);
+                border-bottom: 1px solid @borders;
+                padding: 4px 8px;
+            }
         """)
         self.get_style_context().add_provider_for_screen(self.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.heading_row = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
@@ -341,9 +347,29 @@ class RecipientPanel(Gtk.Box):
         self.list_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.list_scroller.set_size_request(250, 60)
         self.list_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.targets_group_header = Gtk.Box(spacing=6)
+        self.targets_group_header.get_style_context().add_class("targets-group-header")
+        targets_group_label = Gtk.Label(xalign=0)
+        targets_group_label.set_markup("<b>Chats &amp; targets</b>")
+        self.targets_group_header.pack_start(targets_group_label, True, True, 0)
+        self.targets_group_header.show_all()
+        self.targets_group_header.set_no_show_all(True)
+        self.targets_group_header.hide()
+        self.ping_group = PingGroupSection(
+            get_provider_filter=lambda: self.provider_filter.get_active_id(),
+            get_quota=lambda provider: self.picker.quotas.get(provider),
+            on_new=lambda: self.picker.new_ping(),
+            on_edit=lambda ping: self.picker.new_ping(ping=ping),
+            on_changed=self._pings_changed,
+            on_message=lambda text, level="normal", provider=None: self.picker._message(text, level, provider=provider),
+            on_quota_refresh=lambda: self.picker.refresh_quota(),
+        )
+        self._ping_providers_sig = ()
         self.empty_label = Gtk.Label(label="No targets for this provider", margin=12, wrap=True)
         self.empty_label.set_no_show_all(True)
-        self.list_container.pack_start(self.list, True, True, 0)
+        self.list_container.pack_start(self.targets_group_header, False, False, 0)
+        self.list_container.pack_start(self.list, False, False, 0)
+        self.list_container.pack_start(self.ping_group, False, False, 0)
         self.list_container.pack_start(self.empty_label, False, False, 0)
         self.list_scroller.add(self.list_container)
         self.editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -587,6 +613,9 @@ class RecipientPanel(Gtk.Box):
         self.editor_scroller.add(self.editor_frame)
         self.split = picker.window_layout.pane("recipient_list_editor", self.list_scroller, self.editor_scroller, position="fit-second", resize_second=False)
         self.pack_start(self.split, True, True, 0)
+        self.ping_group.refresh()
+        self._ping_providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
+        self._sync_list_chrome()
 
     def _recolor_status(self, *_):
         colors = status_colors(self)
@@ -884,19 +913,52 @@ class RecipientPanel(Gtk.Box):
             if self.selected_key not in selected:
                 self.selected_key = None if self.selection_initialized else next(iter(selected), None)
             self.list.invalidate_filter()
-            self.provider_filter.set_counts(target.provider for target in selected.values())
+            self.ping_group.refresh(only_changed=True)
+            self._ping_providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
+            self._update_provider_filter_counts()
             self.selected_keys.intersection_update(selected)
             if self.selected_key is not None and not self.selected_keys:
                 self.selected_keys.add(self.selected_key)
             self.list.unselect_all()
             for key in self.selected_keys:
                 self.list.select_row(self.rows[key])
-            self.empty_label.set_visible(not self._visible_rows())
+            self._sync_list_chrome()
             self._load_editor(config)
             self._update_reset_help(config, usage)
             self._rendered = state
         finally:
             self.updating = False
+
+    def _update_provider_filter_counts(self):
+        providers = [target.provider for target in self.picker.selected.values()]
+        if hasattr(self, "ping_group"):
+            providers.extend(ping.provider for ping in self.ping_group.all_pings())
+        self.provider_filter.set_counts(providers)
+
+    def _sync_list_chrome(self):
+        has_pings = hasattr(self, "ping_group") and self.ping_group.has_visible_pings()
+        has_rows = bool(self._visible_rows())
+        if hasattr(self, "targets_group_header"):
+            self.targets_group_header.set_visible(has_pings)
+        self.empty_label.set_visible((not has_rows) and (not has_pings))
+
+    def _pings_changed(self):
+        self._ping_providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
+        self._update_provider_filter_counts()
+        self.list.invalidate_filter()
+        self._sync_list_chrome()
+
+    def refresh_pings(self, *, only_changed=False):
+        if not hasattr(self, "ping_group"):
+            return False
+        finished = self.ping_group.refresh(only_changed=only_changed)
+        providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
+        if providers_sig != self._ping_providers_sig:
+            self._ping_providers_sig = providers_sig
+            self._update_provider_filter_counts()
+            self.list.invalidate_filter()
+        self._sync_list_chrome()
+        return finished
 
     def _visible_rows(self):
         provider = self.provider_filter.get_active_id()
@@ -908,6 +970,8 @@ class RecipientPanel(Gtk.Box):
         self.updating = True
         try:
             self.list.invalidate_filter()
+            if hasattr(self, "ping_group"):
+                self.ping_group.apply_filter()
             rows = self._visible_rows()
             current = self.rows.get(self.selected_key)
             current = current if current in rows else next(iter(rows), None)
@@ -915,7 +979,7 @@ class RecipientPanel(Gtk.Box):
             self.list.unselect_all()
             self.selected_keys = {current.key} if current else set()
             self.list.select_row(current)
-            self.empty_label.set_visible(not rows)
+            self._sync_list_chrome()
             config = AppConfig.load()
             self._load_editor(config)
             self._update_reset_help(config)

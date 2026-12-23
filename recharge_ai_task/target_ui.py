@@ -320,7 +320,8 @@ class TargetPicker(Gtk.Window):
         self.inventory_status.set_line_wrap(True)
         self.inventory_status.set_tooltip_text("Chat statuses refresh every 15 seconds. Send message sends only the message; Resume goal resumes without a prompt. Resume goal is available for chat IDs. Message status shows current turn activity when the provider exposes it. Goal status also uses saved Goal state. Windows do not identify a fixed chat. Unavailable means the state could not be read.")
         self.buttons = []
-        self.list_toolbar = Gtk.Box(spacing=8)
+        self.list_toolbar = Gtk.Box(spacing=4)
+        self.list_toolbar.get_style_context().add_class("list-toolbar")
         self.refresh_button = WrappingButton(label="Check chats and statuses")
         self.refresh_button.connect("clicked", self.refresh)
         self.copy_button = WrappingButton(label="Copy link / ID")
@@ -332,6 +333,12 @@ class TargetPicker(Gtk.Window):
         self.new_chat_button.set_tooltip_text("Start a fresh chat with a message, native Goal, or both in any project and provider (Ctrl+N)")
         self.new_chat_button.connect("clicked", self.new_chat)
         self.list_toolbar.pack_start(self.new_chat_button, False, False, 0)
+        self.new_ping_button = WrappingButton(label="New ping…")
+        self.new_ping_button.set_image(Gtk.Image.new_from_icon_name("alarm-symbolic", Gtk.IconSize.BUTTON))
+        self.new_ping_button.set_always_show_image(True)
+        self.new_ping_button.set_tooltip_text("Schedule a lightweight quota ping to start a provider's 5-hour or weekly limit timer (Ctrl+P)")
+        self.new_ping_button.connect("clicked", self.new_ping)
+        self.list_toolbar.pack_start(self.new_ping_button, False, False, 0)
         self.toolbar_spacer = Gtk.Box()
         self.list_toolbar.pack_start(self.toolbar_spacer, True, True, 0)
         self.list_toolbar.pack_start(self.copy_button, False, False, 0)
@@ -339,9 +346,9 @@ class TargetPicker(Gtk.Window):
         self.open_button.connect("clicked", self.open_row)
         self.open_button.set_tooltip_text("Open the selected chat in its registered app; this can launch Codex desktop if it is closed. Wait for it to load, then refresh chats/statuses (Space / Enter)")
         self.list_toolbar.pack_start(self.open_button, False, False, 0)
-        for button in (self.refresh_button, self.new_chat_button, self.copy_button, self.open_button):
+        for button in (self.refresh_button, self.new_chat_button, self.new_ping_button, self.copy_button, self.open_button):
             button.set_valign(Gtk.Align.CENTER)
-        self.buttons.extend((self.refresh_button, self.new_chat_button, self.copy_button, self.open_button))
+        self.buttons.extend((self.refresh_button, self.new_chat_button, self.new_ping_button, self.copy_button, self.open_button))
         box.pack_start(self.list_toolbar, False, False, 0)
         prompt = Gtk.Box(spacing=8)
         prompt_label = Gtk.Label(label="Default message:", valign=Gtk.Align.START)
@@ -471,6 +478,8 @@ class TargetPicker(Gtk.Window):
         self.accelerators=group
         self.new_chat_button.add_accelerator("clicked", group, Gdk.KEY_n,
             Gdk.ModifierType.CONTROL_MASK, Gtk.AccelFlags.VISIBLE)
+        self.new_ping_button.add_accelerator("clicked", group, Gdk.KEY_p,
+            Gdk.ModifierType.CONTROL_MASK, Gtk.AccelFlags.VISIBLE)
         self.providers_button.add_accelerator("clicked", group, Gdk.KEY_r,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK, Gtk.AccelFlags.VISIBLE)
         for button,key,modifiers,tip in (
@@ -485,7 +494,7 @@ class TargetPicker(Gtk.Window):
                             (self.copy_button,"edit-copy-symbolic"),(self.open_button,"go-jump-symbolic")):
             button.set_image(Gtk.Image.new_from_icon_name(icon,Gtk.IconSize.BUTTON))
             button.set_always_show_image(True)
-        for button in (self.refresh_button, self.copy_button, self.open_button, self.send_button):
+        for button in (self.refresh_button, self.new_ping_button, self.copy_button, self.open_button, self.send_button):
             self._wrap_button_label(button)
         self.watch_button.set_tooltip_text("Start or stop automatic quota recovery for selected targets (Space / Enter)")
         self.search.set_tooltip_text("Search chats by title, status, project or ID (Ctrl+F)")
@@ -942,6 +951,10 @@ class TargetPicker(Gtk.Window):
                     self._apply_notice = ""
                 self.saved_signature = self._signature(saved.chosen_targets(), saved.continue_prompt) if config_path().exists() else None
                 self._summary(saved, only_changed=True)
+                if hasattr(self, "recipient_panel"):
+                    finished = self.recipient_panel.refresh_pings(only_changed=True)
+                    if finished:
+                        self.refresh_quota()
             except Exception as exc:
                 self._message(f"Could not read settings: {exc}", "error")
                 self._render_runtime()
@@ -1039,6 +1052,7 @@ class TargetPicker(Gtk.Window):
             .overview-warning {{ color: {colors['warning']}; }}
             .overview-error {{ color: {colors['error']}; }}
             .overview-compact {{ font-size: .9em; }}
+            .list-toolbar button {{ padding-left: 6px; padding-right: 6px; }}
         """.encode())
 
     @staticmethod
@@ -1296,6 +1310,8 @@ class TargetPicker(Gtk.Window):
             return False
         self._render_overview()
         self._render_quota_summary()
+        if hasattr(self, "recipient_panel") and hasattr(self.recipient_panel, "ping_group"):
+            self.recipient_panel.ping_group.update_countdowns()
         return True
 
     def _render_quota_summary(self):
@@ -1672,6 +1688,39 @@ class TargetPicker(Gtk.Window):
             self.refresh()
         self.new_chat_dialog = NewChatDialog(self, targets=list(self.targets.values()), provider=provider,
                                             cwd=cwd, profile=profile, on_created=created)
+
+    def new_ping(self, *_, ping=None):
+        from .ping_ui import PingDialog
+        existing = getattr(self, "ping_dialog", None)
+        if existing is not None and not existing.closed:
+            if ping is None and not existing.editing:
+                existing.present()
+                return
+            existing.destroy()
+        provider = self.provider_filter.get_active_id()
+        if provider == "all" and hasattr(self, "recipient_panel"):
+            rp_filter = self.recipient_panel.provider_filter.get_active_id()
+            if rp_filter != "all":
+                provider = rp_filter
+        if provider == "all":
+            provider = self.installed_providers[0] if self.installed_providers else "codex"
+
+        def saved(ping_cfg, is_new):
+            if self.closed:
+                return
+            verb = "Created" if is_new else "Updated"
+            self._message(f"{verb} quota ping: {ping_cfg.display_name()}", "normal", provider=ping_cfg.provider)
+            if hasattr(self, "recipient_panel"):
+                self.recipient_panel.refresh_pings()
+
+        self.ping_dialog = PingDialog(
+            self,
+            ping=ping,
+            provider=provider,
+            targets=list(self.targets.values()),
+            quotas=self.quotas,
+            on_saved=saved,
+        )
 
     def copy_row(self, *_):
         try:
