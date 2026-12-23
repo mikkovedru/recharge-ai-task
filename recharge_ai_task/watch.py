@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import sys
 import time
@@ -10,17 +11,19 @@ from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
 from .desktop_input import DEFAULT_WINDOW_TITLES
-from .targets import Target
+from .targets import Target, codex_home
 from .activity import target_label
 from .target_delivery import DeliveryResult, deliver_targets, recover_target, send_signals
 from .goal_control import quota_stopped_targets
 from .i18n import t
 from .quota import (
     active_quota_windows,
+    codex_target_profile,
     discover_codex,
     exhausted_windows,
     fetch_quota,
     next_recovery_reset_at,
+    normalize_profile_path,
     quota_blocked,
     quota_to_snapshot,
 )
@@ -69,6 +72,19 @@ class WatchConfig:
     muse_path: str | None = None
     antigravity_path: str | None = None
     settings_provider: Callable[[], AppConfig] | None = None
+    profile: str | None = None
+
+
+def _codex_worker_profile(target: Target) -> str:
+    raw = codex_target_profile(target)
+    if raw.strip():
+        return normalize_profile_path(raw)
+    return normalize_profile_path(codex_home())
+
+
+def _codex_profile_worker_key(profile: str) -> str:
+    digest = hashlib.sha256(profile.encode("utf-8")).hexdigest()[:12]
+    return f"codex:{digest}"
 
 
 def _log_status(message: str) -> None:
@@ -259,6 +275,11 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         return 1
     signal_targets = tuple(t for t in targets if any(t.signal_actions(config.goal_mode)))
     state = config.state if config.state is not None else WatchState()
+    active_codex_profile = (
+        normalize_profile_path(config.profile)
+        if config.provider == "codex" and config.profile and str(config.profile).strip()
+        else ""
+    )
     checked_at = None
     available = None
     last_quota = None
@@ -336,7 +357,10 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             else:
                 if codex is None:
                     codex = discover_codex(config.codex_path)
-                quota = fetch_quota(codex)
+                if active_codex_profile:
+                    quota = fetch_quota(codex, codex_home=config.profile)
+                else:
+                    quota = fetch_quota(codex)
         except Exception as exc:
             available = None
             quota_error = str(exc)
@@ -461,16 +485,21 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             live_targets = targets
             if config.settings_provider:
                 try:
-                    live_targets = tuple(config.settings_provider().monitored_targets(config.provider)) or targets
+                    loaded = tuple(config.settings_provider().monitored_targets(config.provider))
+                    if active_codex_profile:
+                        loaded = tuple(t for t in loaded if _codex_worker_profile(t) == active_codex_profile)
+                    live_targets = loaded or targets
                 except Exception:
                     live_targets = targets
-            for outcome in process_followups(
-                live_targets,
-                provider=config.provider,
-                enter_presses=config.enter_presses,
-                key_delay=config.key_delay,
-                stop=stop,
-            ):
+            followup_kwargs = {
+                "provider": config.provider,
+                "enter_presses": config.enter_presses,
+                "key_delay": config.key_delay,
+                "stop": stop,
+            }
+            if active_codex_profile:
+                followup_kwargs["current_profile"] = config.profile
+            for outcome in process_followups(live_targets, **followup_kwargs):
                 status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
             status(t("watch.polling", percent=max(0, min(100, 100-used))))
             wait(interval, "monitoring")
@@ -520,7 +549,12 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 state.in_flight = (target.key, target.title, target.project_name)
                 checkpoint()
                 from .session_catalog import quota_profile_matches
-                if not quota_profile_matches(target):
+                profile_matches = (
+                    quota_profile_matches(target, current_profile=config.profile)
+                    if active_codex_profile
+                    else quota_profile_matches(target)
+                )
+                if not profile_matches:
                     from .activity import record
                     from .delivery_status import append_status
                     detail = "This saved chat belongs to another provider profile; its quota was not checked. Restore that profile or choose a currently discovered chat."
@@ -567,22 +601,56 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
 
 
 def _run_provider_watches(config, stop):
-    """Keep quota cycles, failures and restart accounting independent per provider."""
+    """Keep quota cycles, failures and restart accounting independent per provider and Codex profile."""
     import threading
     from . import watch_state
     providers = sorted({t.provider for t in config.desktop_targets})
     if not providers:
         _log_status("Choose signal targets first: recharge-ai-task targets --gui")
         return 1
+    default_codex = normalize_profile_path(codex_home())
+    workers: list[tuple[str, str, str | None, tuple[Target, ...]]] = []
+    for provider in providers:
+        provider_targets = tuple(t for t in config.desktop_targets if t.provider == provider)
+        if provider != "codex":
+            workers.append((provider, provider, None, provider_targets))
+            continue
+        groups: dict[str, list[Target]] = {}
+        for target in provider_targets:
+            groups.setdefault(_codex_worker_profile(target), []).append(target)
+        if len(groups) == 1:
+            only_profile, only_targets = next(iter(groups.items()))
+            explicit_non_default = (
+                only_profile != default_codex
+                and any(codex_target_profile(t).strip() for t in only_targets)
+            )
+            workers.append((
+                "codex",
+                "codex",
+                only_profile if explicit_non_default else None,
+                tuple(only_targets),
+            ))
+        else:
+            for profile in sorted(groups):
+                workers.append((
+                    _codex_profile_worker_key(profile),
+                    "codex",
+                    profile,
+                    tuple(groups[profile]),
+                ))
     # Preserve legacy single-provider checkpoint contents when upgrading.
     state = config.state if config.state is not None else WatchState()
-    if len(providers) == 1 and not state.provider_states:
-        return run_desktop_watch(replace(config, provider=providers[0], state=state), stop)
+    if len(workers) == 1 and not state.provider_states:
+        _worker_key, provider, profile, worker_targets = workers[0]
+        return run_desktop_watch(
+            replace(config, provider=provider, profile=profile, desktop_targets=worker_targets, state=state),
+            stop,
+        )
     lock = threading.RLock()
     children, events, threads, errors = {}, {}, [], {}
 
     def publish():
-        observations = {p: dict(child.progress) for p, child in children.items()}
+        observations = {key: dict(child.progress) for key, child in children.items()}
         rows = list(observations.values())
         phases = [row.get("phase", "checking_quota") for row in rows]
         priority = ("delivering", "grace_period", "retry_pending", "waiting_quota", "quota_unavailable", "checking_quota", "monitoring")
@@ -597,35 +665,42 @@ def _run_provider_watches(config, stop):
             progress[field] = min((row[field] for row in rows if isinstance(row.get(field), (int, float))), default=None)
         state.progress = progress
 
-    def checkpoint(provider, child):
+    def checkpoint(worker_key, child):
         with lock:
-            state.provider_states = {**state.provider_states, provider: watch_state.to_dict(child)}
+            state.provider_states = {**state.provider_states, worker_key: watch_state.to_dict(child)}
             publish()
             if config.checkpoint:
                 config.checkpoint(state)
 
-    for provider in providers:
-        saved = state.provider_states.get(provider)
-        children[provider] = watch_state.from_dict(saved) if saved else WatchState()
+    for worker_key, _provider, _profile, _worker_targets in workers:
+        saved = state.provider_states.get(worker_key)
+        children[worker_key] = watch_state.from_dict(saved) if saved else WatchState()
         if state.awaiting_initial_block and not saved:
-            children[provider].awaiting_initial_block = True
-        events[provider] = StopEvent()
-    def worker(provider):
+            children[worker_key].awaiting_initial_block = True
+        events[worker_key] = StopEvent()
+
+    def worker(worker_key, provider, profile, worker_targets):
         try:
-            child_config = replace(config, provider=provider, state=children[provider],
-                desktop_targets=tuple(t for t in config.desktop_targets if t.provider == provider),
-                checkpoint=lambda child: checkpoint(provider, child))
-            code = run_desktop_watch(child_config, events[provider])
+            child_config = replace(
+                config,
+                provider=provider,
+                profile=profile,
+                state=children[worker_key],
+                desktop_targets=worker_targets,
+                checkpoint=lambda child: checkpoint(worker_key, child),
+            )
+            code = run_desktop_watch(child_config, events[worker_key])
             if code:
                 raise RuntimeError(f"Worker exited with code {code}")
         except Exception as exc:
             with lock:
-                errors[provider] = str(exc)
-                children[provider].progress = {"phase": "quota_unavailable", "quota_error": str(exc), "updated_at": time.time()}
+                errors[worker_key] = str(exc)
+                children[worker_key].progress = {"phase": "quota_unavailable", "quota_error": str(exc), "updated_at": time.time()}
                 publish()
-            _log.exception("%s watch failed", provider)
-    for provider in providers:
-        thread = threading.Thread(target=worker, args=(provider,), daemon=True)
+            _log.exception("%s watch failed", worker_key)
+
+    for worker_key, provider, profile, worker_targets in workers:
+        thread = threading.Thread(target=worker, args=(worker_key, provider, profile, worker_targets), daemon=True)
         threads.append(thread)
         thread.start()
     try:

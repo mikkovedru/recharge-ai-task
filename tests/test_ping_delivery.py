@@ -430,3 +430,49 @@ def test_tray_control_payload_compat_and_ping_commands(monkeypatch):
 
     app._watch_thread = SimpleNamespace(is_alive=lambda: False)
     assert app._cached_watch_quota("claude") == (None, 0.0)
+
+
+def test_codex_ping_quota_fetch_forwards_profile(tmp_path, monkeypatch):
+    profile_a = tmp_path / "profile-a"
+    profile_b = tmp_path / "profile-b"
+    profile_a.mkdir()
+    profile_b.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(profile_a))
+
+    calls = []
+    q = _quota(10, 300, 99999)
+
+    def fake_fetch(codex_path=None, timeout=15, codex_home=None):
+        calls.append((codex_path, codex_home))
+        return q
+
+    monkeypatch.setattr(pd, "fetch_quota", fake_fetch)
+    assert pd.fetch_provider_quota("codex", AppConfig(), profile=str(profile_b)) == q
+    assert calls == [(AppConfig().codex_path, str(profile_b))]
+
+    calls.clear()
+    monkeypatch.setattr(pd, "_discover_executable", lambda _prov, _cfg: "/fake/codex")
+    ping_b = PingConfig(id="pb", provider="codex", mode="auto_5h", profile=str(profile_b))
+    res = pd.send_ping(
+        ping_b,
+        AppConfig(),
+        runner=lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        record_log=False,
+    )
+    assert res.ok and res.timer_started
+    assert calls == [(AppConfig().codex_path, str(profile_b))]
+
+    # Scheduler keeps sweep cache and tray cache isolated per Codex profile.
+    calls.clear()
+    store = PingStore(tmp_path / "pings.sqlite")
+    store.save(PingConfig(id="pa", provider="codex", mode="auto_5h", profile=str(profile_a)))
+    store.save(PingConfig(id="pb", provider="codex", mode="auto_5h", profile=str(profile_b)))
+    sched = pd.PingScheduler(
+        store,
+        config_loader=AppConfig,
+        quota_fetcher=pd.fetch_provider_quota,
+        quota_cache_provider=lambda _prov: (q, 1000.0),
+        now_fn=lambda: 1000.0,
+    )
+    sched.run_once()
+    assert calls == [(AppConfig().codex_path, str(profile_b))]

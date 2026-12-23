@@ -482,3 +482,64 @@ def test_startup_router_launch_does_not_enable_monitoring(monkeypatch, tmp_path,
     assert called.wait(.2) is enabled
     assert not app.control('status')['watch_requested']
     assert not AppConfig.load().monitoring_enabled
+
+
+def test_fetch_quota_passes_codex_home_env_when_specified(tmp_path, monkeypatch):
+    import json
+    import subprocess
+
+    profile_b = tmp_path / "profile-b"
+    profile_b.mkdir()
+    captured = {}
+
+    class FakeStream:
+        def __init__(self, lines):
+            self._lines = iter(lines)
+
+        def __iter__(self):
+            return self._lines
+
+        def close(self):
+            return None
+
+    class FakeProc:
+        def __init__(self, args, **kwargs):
+            captured["args"] = args
+            captured["env"] = kwargs.get("env")
+            self.stdin = self
+            self.stdout = FakeStream([
+                json.dumps({"id": 1, "result": {}}) + "\n",
+                json.dumps({"id": 1, "result": {"rateLimits": {
+                    "planType": "pro",
+                    "primary": {"usedPercent": 15, "windowDurationMins": 300, "resetsAt": 12345},
+                }}}) + "\n",
+            ])
+
+        def write(self, _text):
+            return len(_text)
+
+        def flush(self):
+            return None
+
+        def kill(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(quota, "discover_codex", lambda _path=None: "/fake/codex")
+    monkeypatch.setattr(subprocess, "Popen", FakeProc)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "profile-a"))
+
+    result_b = quota.fetch_quota("/fake/codex", codex_home=profile_b)
+    assert result_b.primary.used_percent == 15
+    assert captured["args"] == ["/fake/codex", "app-server"]
+    assert captured["env"] is not None
+    assert captured["env"]["CODEX_HOME"] == str(profile_b)
+
+    captured.clear()
+    quota.fetch_quota("/fake/codex")
+    assert captured["env"] is None

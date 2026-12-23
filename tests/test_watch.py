@@ -395,3 +395,39 @@ def test_watch_counts_message_when_selected_goal_allowance_is_spent(monkeypatch)
     run_snapshots(monkeypatch, [RuntimeError('offline')], selected=(target,), state=state)
     assert state.progress['pending_messages'] == 1
     assert state.progress['pending_goals'] == 0
+
+
+def test_single_codex_watch_profile_blocks_mismatched_thread(tmp_path, monkeypatch):
+    profile_a = tmp_path / "profile-a"
+    profile_b = tmp_path / "profile-b"
+    profile_a.mkdir()
+    profile_b.mkdir()
+    target_b = Target("thread", "chat-b", "Chat B", provider="codex", instance=str(profile_b), send_prompt=True, send_goal=False)
+    fetched_homes = []
+    sent = []
+
+    def fake_fetch(_codex, timeout=15, codex_home=None):
+        fetched_homes.append(codex_home)
+        return AVAILABLE
+
+    class Stop:
+        waited = False
+        def is_set(self): return self.waited
+        def wait(self, _seconds): self.waited = True
+
+    monkeypatch.setattr(watch, "discover_codex", lambda _path=None: "codex")
+    monkeypatch.setattr(watch, "fetch_quota", fake_fetch)
+    monkeypatch.setattr(watch, "send_signals", lambda targets, *a, **kw: sent.extend(t.id for t in targets))
+
+    state = watch.WatchState(startup_checked=True, pending=True)
+    cfg = watch.WatchConfig(
+        provider="codex",
+        profile=str(profile_a),
+        desktop_targets=(target_b,),
+        state=state,
+        grace_seconds=0,
+    )
+    assert watch.run_desktop_watch(cfg, Stop()) == 0
+    assert fetched_homes == [str(profile_a)]
+    assert sent == []
+    assert target_b.key in state.delivered

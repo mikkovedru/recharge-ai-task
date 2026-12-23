@@ -19,6 +19,32 @@ from .i18n import t
 
 
 @dataclass(frozen=True)
+class ProviderIdentity:
+    """Normalized identity scoping quota checks and delivery to one account profile."""
+    provider: str
+    profile: str = ""
+    account_id: str | None = None
+
+
+def normalize_profile_path(path: str | Path | None) -> str:
+    """Return a canonical profile directory path, or empty string when unset."""
+    if path is None:
+        return ""
+    text = str(path).strip()
+    if not text:
+        return ""
+    return os.path.normcase(str(Path(text).expanduser().resolve(strict=False)))
+
+
+def codex_target_profile(target: Any) -> str:
+    """Extract the raw CODEX_HOME profile recorded on a Codex target."""
+    new_chat = getattr(target, "new_chat", None)
+    if isinstance(new_chat, dict) and new_chat.get("profile"):
+        return str(new_chat["profile"])
+    return str(getattr(target, "instance", "") or "")
+
+
+@dataclass(frozen=True)
 class RateWindow:
     used_percent: float
     window_duration_mins: int
@@ -295,8 +321,16 @@ def _rpc(proc: subprocess.Popen[str], pending: dict[int, Any], method: str, para
     return msg.get("result")
 
 
-def fetch_quota(codex_path: str | None = None, timeout: float = 15) -> Quota:
+def fetch_quota(
+    codex_path: str | None = None,
+    timeout: float = 15,
+    codex_home: str | Path | None = None,
+) -> Quota:
     codex = discover_codex(codex_path)
+    env = None
+    if codex_home is not None and str(codex_home).strip():
+        env = dict(os.environ)
+        env["CODEX_HOME"] = str(Path(codex_home).expanduser())
     pending: dict[int, Any] = {}
     proc = subprocess.Popen(
         [codex, "app-server"],
@@ -306,6 +340,7 @@ def fetch_quota(codex_path: str | None = None, timeout: float = 15) -> Quota:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=env,
     )
     responses = queue.Queue()
     def read_responses():

@@ -26,7 +26,8 @@ from .pings import (
     next_active_start,
     select_quota_window,
 )
-from .quota import Quota, active_quota_windows, discover_codex, fetch_quota
+from .quota import Quota, active_quota_windows, discover_codex, fetch_quota, normalize_profile_path
+from .targets import codex_home
 
 _log = logging.getLogger("recharge-ai-task.pings")
 
@@ -218,13 +219,20 @@ def build_ping_command(
     raise RuntimeError(f"Unsupported provider: {ping.provider}")
 
 
-def fetch_provider_quota(provider: str, config: AppConfig | None = None) -> Quota | None:
+def fetch_provider_quota(
+    provider: str,
+    config: AppConfig | None = None,
+    *,
+    profile: str | None = None,
+) -> Quota | None:
     """Fetch live quota for tracked providers; return None on unsupported or error."""
     if provider not in QUOTA_TRACKED_PROVIDERS:
         return None
     cfg = config if config is not None else AppConfig.load()
     try:
         if provider == "codex":
+            if profile is not None and str(profile).strip():
+                return fetch_quota(cfg.codex_path, codex_home=profile)
             return fetch_quota(cfg.codex_path)
         if provider == "claude":
             from .claude import fetch_claude_quota
@@ -350,7 +358,10 @@ def send_ping(
     if verify_quota and ping.provider in QUOTA_TRACKED_PROVIDERS:
         fetch_fn = quota_fetcher or fetch_provider_quota
         try:
-            quota = fetch_fn(ping.provider, cfg)
+            if fetch_fn is fetch_provider_quota and ping.provider == "codex" and ping.profile and str(ping.profile).strip():
+                quota = fetch_fn(ping.provider, cfg, profile=ping.profile)
+            else:
+                quota = fetch_fn(ping.provider, cfg)
         except Exception as exc:
             _log.warning("Could not verify %s quota after ping: %s", ping.provider, exc)
             quota = None
@@ -434,27 +445,39 @@ class PingScheduler:
         now_ts: float,
         sweep_cache: dict[str, Quota | None],
         *,
+        profile: str | None = None,
         force_fresh: bool = False,
     ) -> tuple[Quota | None, bool]:
         if provider not in QUOTA_TRACKED_PROVIDERS:
             return None, False
+        codex_profile = (
+            normalize_profile_path(profile)
+            if provider == "codex" and profile and str(profile).strip()
+            else ""
+        )
+        cache_key = f"{provider}:{codex_profile}" if codex_profile else provider
         if not force_fresh:
-            if provider in sweep_cache:
-                return sweep_cache[provider], True
-            if self.quota_cache_provider is not None:
+            if cache_key in sweep_cache:
+                return sweep_cache[cache_key], True
+            if self.quota_cache_provider is not None and (
+                not codex_profile or codex_profile == normalize_profile_path(codex_home())
+            ):
                 try:
                     cached, fetched_at = self.quota_cache_provider(provider)
                 except Exception:
                     cached, fetched_at = None, 0.0
                 if cached is not None and (now_ts - float(fetched_at)) <= self.quota_cache_ttl:
-                    sweep_cache[provider] = cached
+                    sweep_cache[cache_key] = cached
                     return cached, True
         try:
-            fresh = self.quota_fetcher(provider, config)
+            if self.quota_fetcher is fetch_provider_quota and codex_profile:
+                fresh = self.quota_fetcher(provider, config, profile=profile)
+            else:
+                fresh = self.quota_fetcher(provider, config)
         except Exception as exc:
             _log.warning("Could not fetch %s quota in scheduler: %s", provider, exc)
             fresh = None
-        sweep_cache[provider] = fresh
+        sweep_cache[cache_key] = fresh
         return fresh, False
 
     def _compute_post_ping_next_run(
@@ -501,7 +524,12 @@ class PingScheduler:
             except Exception as exc:
                 result = PingResult(ok=False, status="error", detail=_compact(str(exc)) or "Ping failed")
             done_ts = self.now_fn()
-            sweep_cache.pop(ping.provider, None)
+            codex_profile = (
+                normalize_profile_path(ping.profile)
+                if ping.provider == "codex" and ping.profile and str(ping.profile).strip()
+                else ""
+            )
+            sweep_cache.pop(f"{ping.provider}:{codex_profile}" if codex_profile else ping.provider, None)
             latest = self.store.get(ping.id)
             if latest is None:
                 return result
@@ -537,7 +565,9 @@ class PingScheduler:
                 if current is None or not current.enabled:
                     continue
                 now_ts = self.now_fn()
-                quota, from_cache = self._get_quota(current.provider, config, now_ts, sweep_cache)
+                quota, from_cache = self._get_quota(
+                    current.provider, config, now_ts, sweep_cache, profile=current.profile,
+                )
                 decision = evaluate_ping(current, now_ts, quota)
                 if (
                     decision.due
@@ -546,7 +576,8 @@ class PingScheduler:
                     and current.provider in QUOTA_TRACKED_PROVIDERS
                 ):
                     fresh_quota, _ = self._get_quota(
-                        current.provider, config, now_ts, sweep_cache, force_fresh=True
+                        current.provider, config, now_ts, sweep_cache,
+                        profile=current.profile, force_fresh=True,
                     )
                     decision = evaluate_ping(current, now_ts, fresh_quota)
                 if not decision.due:

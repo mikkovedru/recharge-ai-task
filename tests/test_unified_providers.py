@@ -561,3 +561,69 @@ def test_muse_v1425_session_index_filtering_renames_subcommands_and_errors(tmp_p
     deadline = time.monotonic() + 3
     while discovered.key in delivery._jobs and time.monotonic() < deadline:
         time.sleep(0.05)
+
+
+def test_multi_profile_codex_watch_isolates_quota_recovery(tmp_path, monkeypatch):
+    profile_a = tmp_path / "profile-a"
+    profile_b = tmp_path / "profile-b"
+    profile_a.mkdir()
+    profile_b.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(profile_a))
+
+    target_a = Target("thread", "chat-a", "Chat A", provider="codex", instance=str(profile_a), send_prompt=True, send_goal=False)
+    target_b = Target("thread", "chat-b", "Chat B", provider="codex", instance=str(profile_b), send_prompt=True, send_goal=False)
+    AppConfig(desktop_targets=[target_a.to_dict(), target_b.to_dict()]).save()
+
+    blocked = quota.Quota("test", quota.RateWindow(100, 300, int(time.time() + 100)), None, True)
+    available = quota.Quota("test", quota.RateWindow(10, 300, int(time.time() + 100)), None, False)
+    seen_homes = []
+    counts = {}
+    sent = []
+    stop = watch.StopEvent()
+    state = watch.WatchState()
+    lock = threading.Lock()
+
+    def fake_fetch(_codex, timeout=15, codex_home=None):
+        norm = quota.normalize_profile_path(codex_home)
+        with lock:
+            seen_homes.append(norm)
+            counts[norm] = counts.get(norm, 0) + 1
+            n = counts[norm]
+        if norm == quota.normalize_profile_path(profile_a):
+            return blocked if n == 1 else available
+        return blocked
+
+    from recharge_ai_task.target_delivery import DeliveryResult
+
+    def fake_send(targets, *args, **kwargs):
+        with lock:
+            sent.extend(t.id for t in targets)
+            stop.set()
+        return [DeliveryResult(t, True, "accepted", completed_actions=("prompt",)) for t in targets]
+
+    monkeypatch.setattr(watch, "discover_codex", lambda _path=None: "codex")
+    monkeypatch.setattr(watch, "fetch_quota", fake_fetch)
+    monkeypatch.setattr(watch, "send_signals", fake_send)
+
+    timer = threading.Timer(5, stop.set)
+    timer.start()
+    try:
+        cfg = watch.WatchConfig(
+            provider="all",
+            desktop_targets=(target_a, target_b),
+            state=state,
+            poll_seconds=1,
+            grace_seconds=0,
+        )
+        assert watch.run_desktop_watch(cfg, stop) == 0
+    finally:
+        timer.cancel()
+
+    assert sent == ["chat-a"]
+    assert set(seen_homes) == {quota.normalize_profile_path(profile_a), quota.normalize_profile_path(profile_b)}
+    assert len(state.provider_states) == 2
+    assert "codex" not in state.provider_states
+    key_a = watch._codex_profile_worker_key(quota.normalize_profile_path(profile_a))
+    key_b = watch._codex_profile_worker_key(quota.normalize_profile_path(profile_b))
+    assert state.provider_states[key_a]["delivered"] == [target_a.key]
+    assert state.provider_states[key_b]["delivered"] == []

@@ -731,6 +731,7 @@ def test_watch_retries_navigation_failure_with_unused_goal_allowance(monkeypatch
     from recharge_ai_task.quota import Quota,RateWindow
     from recharge_ai_task.activity import ActivityLog
     AppConfig(goal_limit=1).save()
+    monkeypatch.setenv('CODEX_HOME', '/profile')
     state=install_recovery(monkeypatch,task='error')
     def reject(self,target,expected):
         raise RuntimeError('Could not open the exact selected chat ID; no Goal action sent')

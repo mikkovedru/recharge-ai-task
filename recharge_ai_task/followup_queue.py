@@ -854,6 +854,7 @@ def process_followups(
     targets,
     *,
     provider: str | None = None,
+    current_profile: str | Path | None = None,
     cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
     settle_seconds: float = DEFAULT_TRANSCRIPT_SETTLE_SECONDS,
     enter_presses: int = 1,
@@ -900,7 +901,12 @@ def process_followups(
         live = _resolve_live_target(target)
         if live is None:
             continue
-        if not quota_profile_matches(live):
+        matches_profile = (
+            quota_profile_matches(live, current_profile=current_profile)
+            if current_profile is not None and str(current_profile).strip()
+            else quota_profile_matches(live)
+        )
+        if not matches_profile:
             detail = "This saved chat belongs to another provider profile; its quota was not checked. Restore that profile or choose a currently discovered chat."
             updated = _finish_item(head.id, status="failed", detail=detail)
             action = "followup_goal" if head.kind == "goal" else "followup_prompt"

@@ -387,3 +387,39 @@ def test_codex_global_state_sqlite_overrides_stale_json_and_filters_review_threa
         ])
     records = targets._saved_threads(tmp_path)
     assert [r["id"] for r in records] == ["user-1"]
+
+
+def test_quota_profile_matches_scopes_codex_threads_and_new_chats(tmp_path, monkeypatch):
+    from recharge_ai_task import quota, session_catalog
+
+    profile_a = tmp_path / "profile-a"
+    profile_b = tmp_path / "profile-b"
+    profile_a.mkdir()
+    profile_b.mkdir()
+    profile_b_link = tmp_path / "profile-b-link"
+    profile_b_link.symlink_to(profile_b)
+    monkeypatch.setenv("CODEX_HOME", str(profile_a))
+
+    thread_b = Target("thread", "t-b", "B chat", instance=str(profile_b))
+    thread_b_link = Target("thread", "t-bl", "B link", instance=str(profile_b_link))
+    window_b = Target("window", "w-b", "B win", instance=str(profile_b))
+    legacy_codex = Target("thread", "t-legacy", "Legacy")
+    new_chat_override = Target(
+        "new_chat", "n-1", "New", instance=str(profile_a), new_chat={"profile": str(profile_b)},
+    )
+    new_chat_empty = Target("new_chat", "n-2", "New empty", instance="", new_chat={})
+
+    assert not session_catalog.quota_profile_matches(thread_b)
+    assert not session_catalog.quota_profile_matches(thread_b, current_profile=profile_a)
+    assert session_catalog.quota_profile_matches(thread_b, current_profile=profile_b)
+    assert session_catalog.quota_profile_matches(thread_b_link, current_profile=profile_b)
+    assert not session_catalog.quota_profile_matches(window_b, current_profile=profile_a)
+    assert session_catalog.quota_profile_matches(window_b, current_profile=profile_b)
+    assert session_catalog.quota_profile_matches(legacy_codex)
+    assert session_catalog.quota_profile_matches(legacy_codex, current_profile=profile_a)
+    assert not session_catalog.quota_profile_matches(legacy_codex, current_profile=profile_b)
+    assert not session_catalog.quota_profile_matches(new_chat_override, current_profile=profile_a)
+    assert session_catalog.quota_profile_matches(new_chat_override, current_profile=profile_b)
+    assert not session_catalog.quota_profile_matches(new_chat_empty, current_profile=profile_a)
+    ident = quota.ProviderIdentity("codex", quota.normalize_profile_path(profile_b_link))
+    assert ident == quota.ProviderIdentity("codex", quota.normalize_profile_path(profile_b))

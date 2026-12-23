@@ -894,11 +894,23 @@ def validate_session(target):
     return fresh
 
 
-def quota_profile_matches(target):
+def quota_profile_matches(target, *, current_profile=None):
     """Automatic Code delivery must use the profile whose quota was observed."""
-    if target.new_chat is not None and target.provider == "codex":
+    if target.provider == "codex":
+        from .quota import codex_target_profile, normalize_profile_path
         from .targets import codex_home
-        return bool(target.instance) and Path(target.instance).resolve() == codex_home().resolve()
+        default_profile = normalize_profile_path(codex_home())
+        active_profile = (
+            normalize_profile_path(current_profile)
+            if current_profile is not None and str(current_profile).strip()
+            else default_profile
+        )
+        target_profile = normalize_profile_path(codex_target_profile(target))
+        if target_profile:
+            return target_profile == active_profile
+        if target.new_chat is not None:
+            return False
+        return active_profile == default_profile
     if target.kind != "session" and target.new_chat is None:
         return True
     if target.provider == "claude":
