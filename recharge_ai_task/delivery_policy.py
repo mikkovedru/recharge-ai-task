@@ -7,6 +7,8 @@ import os
 import sys
 import time
 
+import psutil
+
 from .config import config_dir
 from .codex_ipc import DeliveryUncertain
 from .fs_security import ensure_private_sqlite
@@ -50,6 +52,30 @@ def clear_consumed_custom_prompt(target):
 
 
 @dataclass(frozen=True)
+class ProcessIdentity:
+    pid: int
+    created_at: float | None = None
+
+
+def process_create_time(pid: int) -> float | None:
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        return float(psutil.Process(pid).create_time())
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.Error, OSError):
+        return None
+
+
+def current_process_identity() -> ProcessIdentity:
+    pid = os.getpid()
+    try:
+        created_at = float(psutil.Process(pid).create_time())
+    except (psutil.Error, OSError):
+        created_at = None
+    return ProcessIdentity(pid=pid, created_at=created_at)
+
+
+@dataclass(frozen=True)
 class Usage:
     used: int = 0
     uncertain: int = 0
@@ -79,11 +105,16 @@ class UsageLedger:
     def _initialize(self, timeout):
         with self.connection(timeout=timeout) as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, target TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created REAL NOT NULL, owner_pid INTEGER)")
-            if "owner_pid" not in {row[1] for row in db.execute("PRAGMA table_info(attempts)")}:
+            db.execute("CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, target TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created REAL NOT NULL, owner_pid INTEGER, owner_created_at REAL)")
+            attempt_cols = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
+            if "owner_pid" not in attempt_cols:
                 db.execute("ALTER TABLE attempts ADD COLUMN owner_pid INTEGER")
+            if "owner_created_at" not in attempt_cols:
+                db.execute("ALTER TABLE attempts ADD COLUMN owner_created_at REAL")
             db.execute("CREATE INDEX IF NOT EXISTS attempts_target ON attempts(target,action,state)")
-            db.execute("CREATE TABLE IF NOT EXISTS custom_once (target TEXT NOT NULL, token TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, owner_pid INTEGER, PRIMARY KEY(target,token))")
+            db.execute("CREATE TABLE IF NOT EXISTS custom_once (target TEXT NOT NULL, token TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, owner_pid INTEGER, owner_created_at REAL, PRIMARY KEY(target,token))")
+            if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(custom_once)")}:
+                db.execute("ALTER TABLE custom_once ADD COLUMN owner_created_at REAL")
         ensure_private_sqlite(self.path)
 
     @contextmanager
@@ -111,11 +142,15 @@ class UsageLedger:
                 "SELECT target,action,COUNT(*),SUM(state IN ('pending','uncertain')) FROM attempts WHERE state!='failed' GROUP BY target,action")}
 
     def reserve(self, key, action, limit):
+        identity = current_process_identity()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if limit is not None and self._usage(db, key, action).used >= limit:
                 raise LimitReached(f"{action.title()} limit reached")
-            return db.execute("INSERT INTO attempts(target,action,state,created,owner_pid) VALUES (?,?, 'pending', ?,?)", (key, action, time.time(), os.getpid())).lastrowid
+            return db.execute(
+                "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at) VALUES (?,?, 'pending', ?,?,?)",
+                (key, action, time.time(), identity.pid, identity.created_at),
+            ).lastrowid
 
     def finish(self, attempt, state, detail=""):
         with self.connection() as db:
@@ -124,16 +159,17 @@ class UsageLedger:
 
     def once_state(self, key, token):
         with self.connection() as db:
-            row = db.execute("SELECT state,owner_pid FROM custom_once WHERE target=? AND token=?", (key, token)).fetchone()
+            row = db.execute("SELECT state,owner_pid,owner_created_at FROM custom_once WHERE target=? AND token=?", (key, token)).fetchone()
         if row is None:
             return None
-        state, owner = row
-        return "uncertain" if state == "pending" and not self._owner_alive(owner) else state
+        state, owner, created_at = row
+        return "uncertain" if state == "pending" and not self._owner_alive(owner, created_at) else state
 
     def reserve_prompt(self, target, limit, message, default):
         # The allowance and one-use claim share a transaction. Separate workers
         # cannot both reserve the custom text, even with unlimited allowances.
         token = target.custom_prompt_once if target.custom_prompt is not None else ""
+        identity = current_process_identity()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if limit is not None and self._usage(db, target.key, "prompt").used >= limit:
@@ -143,27 +179,29 @@ class UsageLedger:
             text = target.custom_prompt if custom else default if token else message
             if not text.strip():
                 raise EmptyMessageDraft("Prompt message cannot be empty")
-            attempt = db.execute("INSERT INTO attempts(target,action,state,created,owner_pid) VALUES (?, 'prompt', 'pending', ?, ?)",
-                                 (target.key, time.time(), os.getpid())).lastrowid
+            attempt = db.execute(
+                "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at) VALUES (?, 'prompt', 'pending', ?, ?, ?)",
+                (target.key, time.time(), identity.pid, identity.created_at),
+            ).lastrowid
             if custom:
-                db.execute("INSERT OR REPLACE INTO custom_once(target,token,attempt,state,owner_pid) VALUES (?,?,?,'pending',?)",
-                           (target.key, token, attempt, os.getpid()))
+                db.execute(
+                    "INSERT OR REPLACE INTO custom_once(target,token,attempt,state,owner_pid,owner_created_at) VALUES (?,?,?,'pending',?,?)",
+                    (target.key, token, attempt, identity.pid, identity.created_at),
+                )
             return attempt, text
 
     def reset(self, keys):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             for key in keys:
-                owners = db.execute("SELECT owner_pid FROM attempts WHERE target=? AND state='pending'", (key,)).fetchall()
-                if any(self._owner_alive(pid) for (pid,) in owners):
+                owners = db.execute("SELECT owner_pid,owner_created_at FROM attempts WHERE target=? AND state='pending'", (key,)).fetchall()
+                if any(self._owner_alive(pid, created_at) for pid, created_at in owners):
                     raise ValueError("A delivery is still in progress. Wait for it to finish before resetting counts.")
                 db.execute("UPDATE custom_once SET state='uncertain' WHERE target=? AND state='pending'", (key,))
                 db.execute("DELETE FROM attempts WHERE target=?", (key,))
 
     @staticmethod
-    def _owner_alive(pid):
-        if not pid:
-            return False
+    def _pid_exists_fallback(pid):
         if sys.platform == "win32":
             import ctypes
             kernel = ctypes.windll.kernel32
@@ -183,6 +221,29 @@ class UsageLedger:
             return False
         except PermissionError:
             return True
+
+    @staticmethod
+    def _owner_alive(pid, created_at=None):
+        if type(pid) is not int or pid <= 0:
+            return False
+        try:
+            proc = psutil.Process(pid)
+            if proc.status() == psutil.STATUS_ZOMBIE:
+                return False
+            alive = True
+        except psutil.ZombieProcess:
+            return False
+        except psutil.NoSuchProcess:
+            return False
+        except (psutil.AccessDenied, psutil.Error, OSError):
+            alive = UsageLedger._pid_exists_fallback(pid)
+        if not alive:
+            return False
+        if created_at is not None:
+            actual_created = process_create_time(pid)
+            if actual_created is not None and abs(actual_created - float(created_at)) > 1.0:
+                return False
+        return True
 
 
 class ActionBudget:

@@ -107,3 +107,32 @@ def test_migration_locks_before_schema_inspection(monkeypatch, tmp_path):
     assert statements[0] == "BEGIN IMMEDIATE"
     assert statements[-1] == "COMMIT"
     assert any("ALTER TABLE attempts ADD COLUMN owner_pid" in statement for statement in statements)
+
+
+def test_legacy_schema_without_owner_created_at_migrates_and_uses_pid_fallback(tmp_path):
+    import os
+
+    path = tmp_path / "delivery.sqlite"
+    pid = os.getpid()
+    with sqlite3.connect(path) as database:
+        database.execute(
+            "CREATE TABLE attempts (id INTEGER PRIMARY KEY, target TEXT NOT NULL, action TEXT NOT NULL, "
+            "state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created REAL NOT NULL, owner_pid INTEGER)"
+        )
+        database.execute(
+            "CREATE TABLE custom_once (target TEXT NOT NULL, token TEXT NOT NULL, attempt INTEGER NOT NULL, "
+            "state TEXT NOT NULL, owner_pid INTEGER, PRIMARY KEY(target,token))"
+        )
+        database.execute("INSERT INTO attempts VALUES (1, 'target', 'prompt', 'pending', '', 0, ?)", (pid,))
+        database.execute("INSERT INTO custom_once VALUES ('target', 'tok', 1, 'pending', ?)", (pid,))
+
+    ledger = UsageLedger(path)
+    with ledger.connection() as database:
+        assert "owner_created_at" in {row[1] for row in database.execute("PRAGMA table_info(attempts)")}
+        assert "owner_created_at" in {row[1] for row in database.execute("PRAGMA table_info(custom_once)")}
+        assert database.execute("SELECT owner_pid, owner_created_at FROM attempts WHERE id=1").fetchone() == (pid, None)
+        assert database.execute("SELECT owner_pid, owner_created_at FROM custom_once").fetchone() == (pid, None)
+
+    assert ledger.once_state("target", "tok") == "pending"
+    with pytest.raises(ValueError, match="in progress"):
+        ledger.reset(["target"])

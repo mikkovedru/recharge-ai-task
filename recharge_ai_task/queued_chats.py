@@ -2,7 +2,6 @@
 from contextlib import closing
 from dataclasses import asdict, replace
 import json
-import os
 import sqlite3
 import time
 import uuid
@@ -17,22 +16,29 @@ def _db():
     db_path = config_dir() / "new-chats.sqlite"
     ensure_private_sqlite(db_path)
     db = sqlite3.connect(db_path, timeout=5)
-    db.execute("CREATE TABLE IF NOT EXISTS tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER, owner_created_at REAL)")
+    if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}:
+        try:
+            db.execute("ALTER TABLE tasks ADD COLUMN owner_created_at REAL")
+            db.commit()
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
     ensure_private_sqlite(db_path)
     return db
 
 
 def snapshot(key):
     with closing(_db()) as db:
-        row = db.execute("SELECT phase,actual,completed,detail,owner FROM tasks WHERE key=?", (key,)).fetchone()
+        row = db.execute("SELECT phase,actual,completed,detail,owner,owner_created_at FROM tasks WHERE key=?", (key,)).fetchone()
     return (dict(phase=row[0], actual=json.loads(row[1]) if row[1] else None,
-                 completed=json.loads(row[2]), detail=row[3], owner=row[4]) if row else None)
+                 completed=json.loads(row[2]), detail=row[3], owner=row[4], owner_created_at=row[5]) if row else None)
 
 
-def _update(key, *, phase, actual=None, completed=(), detail="", owner=None):
+def _update(key, *, phase, actual=None, completed=(), detail="", owner=None, owner_created_at=None):
     with closing(_db()) as db, db:
-        db.execute("UPDATE tasks SET phase=?,actual=COALESCE(?,actual),completed=?,detail=?,owner=? WHERE key=?",
-                   (phase, json.dumps(actual.to_dict()) if actual else None, json.dumps(sorted(completed)), detail, owner, key))
+        db.execute("UPDATE tasks SET phase=?,actual=COALESCE(?,actual),completed=?,detail=?,owner=?,owner_created_at=? WHERE key=?",
+                   (phase, json.dumps(actual.to_dict()) if actual else None, json.dumps(sorted(completed)), detail, owner, owner_created_at, key))
 
 
 def queue_chat(request):
@@ -90,7 +96,7 @@ def hydrate(target):
         return replace(target, task_status="Needs attention", status="New-chat checkpoint is missing; creation blocked")
     if row["owner"]:
         from .delivery_policy import UsageLedger
-        if not UsageLedger._owner_alive(row["owner"]):
+        if not UsageLedger._owner_alive(row["owner"], row["owner_created_at"]):
             _update(target.key, phase="uncertain", completed=row["completed"], detail="Worker stopped during startup; inspect before retrying")
             row = snapshot(target.key)
     if row["actual"]:
@@ -122,7 +128,7 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
     """Called by monitoring after its fresh quota/grace checks; never by Send now."""
     from .new_chat import NewChatRequest, start_chat
     from .target_delivery import DeliveryResult, send_signals
-    from .delivery_policy import ActionBudget, UsageLedger, effective_message
+    from .delivery_policy import ActionBudget, UsageLedger, current_process_identity, effective_message
     from .activity import record
     if not still_enabled():
         return DeliveryResult(target, False, "Monitoring stopped before delivery", retryable=True)
@@ -134,17 +140,20 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
             return DeliveryResult(target, True, "This new chat has already started", skipped=True)
         return send_signals([replace(hydrate(target), new_chat=None)], default_message)[0]
     # Claim and retain any previous native identity across crashes/restarts.
+    identity = current_process_identity()
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        current = db.execute("SELECT phase,owner FROM tasks WHERE key=?", (target.key,)).fetchone()
+        current = db.execute("SELECT phase,owner,owner_created_at FROM tasks WHERE key=?", (target.key,)).fetchone()
         if current[0] != row["phase"]:
             return DeliveryResult(target, True, "Startup state changed; another worker handled this task", skipped=True)
         if current[0] == "creating" or current[1]:
-            from .delivery_policy import UsageLedger
-            if not UsageLedger._owner_alive(current[1]):
-                db.execute("UPDATE tasks SET phase='uncertain',detail='Worker stopped during startup; inspect before retrying' WHERE key=?", (target.key,))
+            if not UsageLedger._owner_alive(current[1], current[2]):
+                db.execute(
+                    "UPDATE tasks SET phase='uncertain',owner=NULL,owner_created_at=NULL,detail='Worker stopped during startup; inspect before retrying' WHERE key=?",
+                    (target.key,),
+                )
             return DeliveryResult(target, False, "Another startup is in progress or stopped without confirmation; inspect this task", retryable=False, uncertain=True)
-        db.execute("UPDATE tasks SET owner=? WHERE key=?", (os.getpid(), target.key))
+        db.execute("UPDATE tasks SET owner=?,owner_created_at=? WHERE key=?", (identity.pid, identity.created_at, target.key))
     completed = set(row["completed"])
     actual = Target.from_dict(row["actual"]) if row["actual"] else None
     phase = "created" if actual else "queued"
@@ -164,16 +173,16 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
             if not still_enabled():
                 return DeliveryResult(target, False, "Monitoring stopped before new-chat creation", retryable=True)
             phase = "creating"
-            _update(target.key, phase=phase, completed=completed, owner=os.getpid())
+            _update(target.key, phase=phase, completed=completed, owner=identity.pid, owner_created_at=identity.created_at)
             def allocated(created):
                 nonlocal actual
                 actual = created
-                _update(target.key, phase="creating", actual=created, completed=completed, owner=os.getpid())
+                _update(target.key, phase="creating", actual=created, completed=completed, owner=identity.pid, owner_created_at=identity.created_at)
             if target.provider == "codex":
                 created = start_chat(request, send_initial=False, allocated=allocated)
                 actual = created.target
                 phase = "created"
-                _update(target.key, phase=phase, actual=actual, completed=completed, owner=os.getpid())
+                _update(target.key, phase=phase, actual=actual, completed=completed, owner=identity.pid, owner_created_at=identity.created_at)
             elif target.provider == "antigravity":
                 primary_action = "goal" if goal and not prompt else "prompt"
                 created = budget.perform(primary_action, lambda: start_chat(request, allocated=allocated))
@@ -186,7 +195,7 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
                 elif goal:
                     budget.confirm_goal()
                 phase = "started"
-                _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=os.getpid())
+                _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=identity.pid, owner_created_at=identity.created_at)
                 return DeliveryResult(hydrate(target), True, created.detail, completed_actions=tuple(sorted(completed)))
             elif target.provider in ("opencode", "gemini"):
                 # No shared quota exists to gate on; the provider monitor
@@ -196,7 +205,7 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
                 actual = created.target
                 completed.add("prompt")
                 phase = "started"
-                _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=os.getpid())
+                _update(target.key, phase=phase, actual=actual, completed=completed, detail=created.detail, owner=identity.pid, owner_created_at=identity.created_at)
                 return DeliveryResult(hydrate(target), True, created.detail, completed_actions=tuple(sorted(completed)))
             else:
                 def launch():
@@ -206,7 +215,7 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
                     budget.perform("prompt", launch)
                 except DeliveryUncertain as exc:
                     phase = "launched"
-                    _update(target.key, phase=phase, completed=completed, detail=str(exc), owner=os.getpid())
+                    _update(target.key, phase=phase, completed=completed, detail=str(exc), owner=identity.pid, owner_created_at=identity.created_at)
                     return DeliveryResult(target, False, str(exc), retryable=False, uncertain=True)
         if not still_enabled():
             return DeliveryResult(target, False, "Monitoring stopped; created chat retained without sending", retryable=True)
@@ -218,17 +227,20 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
             action in completed for action, enabled in zip(("prompt", "goal"), target.signal_actions()) if enabled) else "created"
         if getattr(result, "terminal_state", "") == "complete":
             phase = "started"  # Completed work needs no outstanding initial signal.
-        _update(target.key, phase=phase, actual=actual, completed=completed, detail=result.detail, owner=os.getpid())
+        _update(target.key, phase=phase, actual=actual, completed=completed, detail=result.detail, owner=identity.pid, owner_created_at=identity.created_at)
         return replace(result, target=hydrate(target))
     except Exception as exc:
         uncertain = phase == "creating" or isinstance(exc, DeliveryUncertain) or getattr(exc, "attempted", False)
         phase = "uncertain" if uncertain else phase
         if getattr(exc, "target", None):
             actual = exc.target
-        _update(target.key, phase=phase, actual=actual, completed=completed, detail=str(exc), owner=os.getpid())
+        _update(target.key, phase=phase, actual=actual, completed=completed, detail=str(exc), owner=identity.pid, owner_created_at=identity.created_at)
         from .delivery_status import append_status
         record(target, "automatic", "startup", "uncertain" if uncertain else "failed", append_status(str(exc), target))
         return DeliveryResult(target, False, str(exc), retryable=not uncertain, uncertain=uncertain)
     finally:
         with closing(_db()) as db, db:
-            db.execute("UPDATE tasks SET owner=NULL WHERE key=? AND owner=?", (target.key, os.getpid()))
+            db.execute(
+                "UPDATE tasks SET owner=NULL,owner_created_at=NULL WHERE key=? AND owner=? AND owner_created_at IS ?",
+                (target.key, identity.pid, identity.created_at),
+            )

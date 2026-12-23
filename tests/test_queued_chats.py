@@ -111,7 +111,7 @@ def test_stop_after_creation_retains_chat_without_sending(queued, monkeypatch):
 
 def test_interrupted_creation_is_blocked_without_retry(queued, monkeypatch):
     queued_chats._update(queued.key, phase='creating', owner=99999999)
-    monkeypatch.setattr('recharge_ai_task.delivery_policy.UsageLedger._owner_alive', lambda owner: False)
+    monkeypatch.setattr('recharge_ai_task.delivery_policy.UsageLedger._owner_alive', lambda owner, created_at=None: False)
     result = queued_chats.execute(queued, 'fallback')
     assert not result.success and result.uncertain and not result.retryable
     assert queued_chats.snapshot(queued.key)['phase'] == 'uncertain'
@@ -211,3 +211,56 @@ def test_legacy_queued_chat_without_model_or_effort_executes(queued, monkeypatch
     assert result.success
     assert len(calls) == 1
     assert calls[0].model == '' and calls[0].effort == ''
+
+
+def test_recycled_pid_recovers_creating_task_while_matching_identity_stays_live(queued):
+    import os
+    from recharge_ai_task.delivery_policy import process_create_time
+
+    actual = process_create_time(os.getpid())
+    assert actual is not None
+
+    queued_chats._update(queued.key, phase='creating', owner=os.getpid(), owner_created_at=actual)
+    live_target = queued_chats.hydrate(queued)
+    assert live_target.task_status == 'Starting'
+    assert queued_chats.snapshot(queued.key)['phase'] == 'creating'
+
+    blocked = queued_chats.execute(queued, 'fallback')
+    assert blocked.uncertain and not blocked.retryable
+    assert queued_chats.snapshot(queued.key)['phase'] == 'creating'
+
+    queued_chats._update(queued.key, phase='creating', owner=os.getpid(), owner_created_at=actual - 3600.0)
+    recovered_target = queued_chats.hydrate(queued)
+    assert recovered_target.task_status == 'Needs attention'
+    snap = queued_chats.snapshot(queued.key)
+    assert snap['phase'] == 'uncertain'
+    assert snap['owner'] is None
+    assert snap['owner_created_at'] is None
+
+    queued_chats._update(queued.key, phase='creating', owner=os.getpid(), owner_created_at=actual - 3600.0)
+    result = queued_chats.execute(queued, 'fallback')
+    assert result.uncertain and not result.retryable
+    snap2 = queued_chats.snapshot(queued.key)
+    assert snap2['phase'] == 'uncertain'
+    assert snap2['owner'] is None
+    assert snap2['owner_created_at'] is None
+
+
+def test_legacy_tasks_schema_migrates_and_honors_null_owner_created_at(tmp_path, monkeypatch):
+    import os
+    import sqlite3
+
+    monkeypatch.setenv('RECHARGE_AI_TASK_CONFIG_DIR', str(tmp_path / 'settings'))
+    target = Target('new_chat', 'legacy', 'Legacy', provider='codex', new_chat={})
+    db_path = tmp_path / 'settings' / 'new-chats.sqlite'
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as db:
+        db.execute("CREATE TABLE tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER)")
+        db.execute("INSERT INTO tasks VALUES (?,'creating',NULL,'[]','',?)", (target.key, os.getpid()))
+
+    hydrated = queued_chats.hydrate(target)
+    assert hydrated.task_status == 'Starting'
+    snap = queued_chats.snapshot(target.key)
+    assert snap['phase'] == 'creating'
+    assert snap['owner'] == os.getpid()
+    assert snap['owner_created_at'] is None

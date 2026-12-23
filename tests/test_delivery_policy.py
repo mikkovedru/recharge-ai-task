@@ -223,3 +223,64 @@ def test_uncertain_goal_does_not_make_rejected_message_uncertain(monkeypatch):
     assert UsageLedger().usage(target.key, 'goal') == Usage(1, 1)
     assert UsageLedger().usage(target.key, 'prompt') == Usage()
     assert 'Message rejected' in result.detail and 'Goal unconfirmed' in result.detail
+
+
+def test_owner_alive_rejects_recycled_pid_and_zombie_and_invalid_pids(monkeypatch):
+    import os
+    import psutil
+    from recharge_ai_task import delivery_policy
+
+    identity = delivery_policy.current_process_identity()
+    assert identity.pid == os.getpid()
+    actual = delivery_policy.process_create_time(os.getpid())
+    assert actual is not None and identity.created_at == pytest.approx(actual)
+
+    for bad_pid in (None, 0, -1, False, True):
+        assert UsageLedger._owner_alive(bad_pid) is False
+    assert UsageLedger._owner_alive(os.getpid(), actual) is True
+    assert UsageLedger._owner_alive(os.getpid(), actual - 3600.0) is False
+    assert UsageLedger._owner_alive(os.getpid(), None) is True
+
+    class ZombieProc:
+        def status(self):
+            return psutil.STATUS_ZOMBIE
+
+    monkeypatch.setattr(delivery_policy.psutil, "Process", lambda _pid: ZombieProc())
+    assert UsageLedger._owner_alive(os.getpid(), actual) is False
+
+    def raise_zombie(_pid):
+        raise psutil.ZombieProcess(os.getpid())
+
+    monkeypatch.setattr(delivery_policy.psutil, "Process", raise_zombie)
+    assert UsageLedger._owner_alive(os.getpid(), actual) is False
+
+    def raise_denied(_pid):
+        raise psutil.AccessDenied(os.getpid())
+
+    monkeypatch.setattr(delivery_policy.psutil, "Process", raise_denied)
+    assert delivery_policy.process_create_time(os.getpid()) is None
+    assert delivery_policy.current_process_identity() == delivery_policy.ProcessIdentity(pid=os.getpid(), created_at=None)
+
+
+def test_recycled_pid_allows_reset_and_marks_custom_once_uncertain():
+    import os
+    from recharge_ai_task.delivery_policy import process_create_time
+
+    actual = process_create_time(os.getpid())
+    assert actual is not None
+    target = replace(T, custom_prompt='Once text', custom_prompt_once='tok-recycled')
+    ledger = UsageLedger()
+    attempt, text = ledger.reserve_prompt(target, 1, 'Once text', 'Default')
+    assert text == 'Once text'
+    assert ledger.once_state(target.key, 'tok-recycled') == 'pending'
+    with pytest.raises(ValueError, match='in progress'):
+        ledger.reset([target.key])
+
+    with ledger.connection() as db:
+        db.execute('UPDATE attempts SET owner_pid=?, owner_created_at=? WHERE id=?', (os.getpid(), actual - 3600.0, attempt))
+        db.execute('UPDATE custom_once SET owner_pid=?, owner_created_at=? WHERE target=? AND token=?',
+                   (os.getpid(), actual - 3600.0, target.key, 'tok-recycled'))
+
+    assert ledger.once_state(target.key, 'tok-recycled') == 'uncertain'
+    ledger.reset([target.key])
+    assert not ledger.snapshot()

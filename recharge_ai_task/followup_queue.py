@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass, replace
 import logging
-import os
 from pathlib import Path
 import sqlite3
 import time
@@ -55,6 +54,7 @@ class FollowUpItem:
     updated_at: float = 0.0
     dispatched_at: float | None = None
     owner_pid: int | None = None
+    owner_created_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -136,8 +136,16 @@ def _db() -> sqlite3.Connection:
         created_at REAL NOT NULL,
         updated_at REAL NOT NULL,
         dispatched_at REAL,
-        owner_pid INTEGER
+        owner_pid INTEGER,
+        owner_created_at REAL
     )""")
+    if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(followups)")}:
+        try:
+            db.execute("ALTER TABLE followups ADD COLUMN owner_created_at REAL")
+            db.commit()
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
     db.execute("CREATE INDEX IF NOT EXISTS idx_followups_target_pos ON followups(target_key, position, created_at)")
     ensure_private_sqlite(db_path)
     return db
@@ -160,20 +168,22 @@ def _row_to_item(row: sqlite3.Row) -> FollowUpItem:
         updated_at=float(row["updated_at"]),
         dispatched_at=float(row["dispatched_at"]) if row["dispatched_at"] is not None else None,
         owner_pid=int(row["owner_pid"]) if row["owner_pid"] is not None else None,
+        owner_created_at=float(row["owner_created_at"]) if row["owner_created_at"] is not None else None,
     )
 
 
 def _recover_dead_claims(db: sqlite3.Connection) -> None:
-    rows = db.execute("SELECT id, owner_pid FROM followups WHERE status='dispatching'").fetchall()
+    rows = db.execute("SELECT id, owner_pid, owner_created_at FROM followups WHERE status='dispatching'").fetchall()
     if not rows:
         return
     from .delivery_policy import UsageLedger
     now = time.time()
     for row in rows:
         pid = row["owner_pid"]
-        if not pid or not UsageLedger._owner_alive(int(pid)):
+        created_at = row["owner_created_at"]
+        if not pid or not UsageLedger._owner_alive(int(pid), created_at):
             db.execute(
-                "UPDATE followups SET status='uncertain', owner_pid=NULL, updated_at=?, "
+                "UPDATE followups SET status='uncertain', owner_pid=NULL, owner_created_at=NULL, updated_at=?, "
                 "detail='Worker stopped while sending this queued item; inspect the chat before retrying' WHERE id=?",
                 (now, row["id"]),
             )
@@ -296,8 +306,8 @@ def add_followup(
         db.execute(
             """INSERT INTO followups
                (id, target_key, provider, kind, trigger, text, delivery_mode, position, status,
-                native_id, detail, created_at, updated_at, dispatched_at, owner_pid)
-               VALUES (?,?,?,?,?,?,?,?,?,'','',?,?,NULL,NULL)""",
+                native_id, detail, created_at, updated_at, dispatched_at, owner_pid, owner_created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,'','',?,?,NULL,NULL,NULL)""",
             (item_id, target.key, target.provider, kind, trigger, text, mode, pos, "queued", now, now),
         )
         row = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
@@ -350,7 +360,7 @@ def requeue_followup(item_id: str) -> FollowUpItem:
             raise ValueError(f"Only failed or unconfirmed items can be requeued (current status: {row['status']}).")
         now = time.time()
         db.execute(
-            "UPDATE followups SET status='queued', detail='', owner_pid=NULL, updated_at=? WHERE id=?",
+            "UPDATE followups SET status='queued', detail='', owner_pid=NULL, owner_created_at=NULL, updated_at=? WHERE id=?",
             (now, item_id),
         )
         updated = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
@@ -439,6 +449,8 @@ def clear_finished(target_key: str) -> int:
 
 
 def _claim_item(item_id: str) -> FollowUpItem | None:
+    from .delivery_policy import current_process_identity
+    identity = current_process_identity()
     now = time.time()
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -447,8 +459,8 @@ def _claim_item(item_id: str) -> FollowUpItem | None:
         if row is None or row["status"] != "queued" or row["owner_pid"] is not None:
             return None
         db.execute(
-            "UPDATE followups SET status='dispatching', owner_pid=?, updated_at=? WHERE id=?",
-            (os.getpid(), now, item_id),
+            "UPDATE followups SET status='dispatching', owner_pid=?, owner_created_at=?, updated_at=? WHERE id=?",
+            (identity.pid, identity.created_at, now, item_id),
         )
         claimed = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         return _row_to_item(claimed)
@@ -466,7 +478,7 @@ def _finish_item(
     now = time.time()
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        fields = ["status=?", "detail=?", "owner_pid=NULL", "updated_at=?"]
+        fields = ["status=?", "detail=?", "owner_pid=NULL", "owner_created_at=NULL", "updated_at=?"]
         values: list[object] = [status, detail[:4000], now]
         if native_id is not None:
             fields.append("native_id=?")

@@ -126,7 +126,7 @@ def test_crud_ordering_validation_and_crash_recovery(tmp_path, monkeypatch):
     assert claimed is not None and claimed.status == "dispatching"
     with pytest.raises(RuntimeError, match="currently being sent"):
         fq.delete_followup(a.id)
-    monkeypatch.setattr("recharge_ai_task.delivery_policy.UsageLedger._owner_alive", staticmethod(lambda _pid: False))
+    monkeypatch.setattr("recharge_ai_task.delivery_policy.UsageLedger._owner_alive", staticmethod(lambda _pid, _created_at=None: False))
     recovered = fq.get_followup(a.id)
     assert recovered is not None and recovered.status == "uncertain"
     assert "Worker stopped" in recovered.detail
@@ -622,4 +622,72 @@ def test_clear_finished_preserves_native_queued_and_uncertain(tmp_path, monkeypa
     assert fq.clear_finished(codex.key) == 2
     remaining = {i.id for i in fq.list_followups(codex.key)}
     assert remaining == {queued.id, native.id, uncertain.id, dispatching.id}
+
+
+def test_recycled_pid_recovers_dispatching_followup_while_matching_identity_stays_live(tmp_path, monkeypatch):
+    import sqlite3
+    from recharge_ai_task.delivery_policy import process_create_time
+
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(tmp_path / "cfg"))
+    codex = _codex_target(tmp_path)
+    item = fq.add_followup(codex, text="In flight")
+    actual = process_create_time(os.getpid())
+    assert actual is not None
+
+    claimed = fq._claim_item(item.id)
+    assert claimed is not None
+    assert claimed.owner_pid == os.getpid()
+    assert claimed.owner_created_at == pytest.approx(actual)
+
+    live = fq.get_followup(item.id)
+    assert live is not None and live.status == "dispatching"
+
+    with sqlite3.connect(fq._db_path()) as db:
+        db.execute(
+            "UPDATE followups SET owner_pid=?, owner_created_at=? WHERE id=?",
+            (os.getpid(), actual - 3600.0, item.id),
+        )
+
+    recovered = fq.get_followup(item.id)
+    assert recovered is not None
+    assert recovered.status == "uncertain"
+    assert recovered.owner_pid is None
+    assert recovered.owner_created_at is None
+    assert "Worker stopped" in recovered.detail
+
+
+def test_legacy_followups_schema_migrates_and_honors_null_owner_created_at(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(tmp_path / "cfg"))
+    db_path = fq._db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as db:
+        db.execute("""CREATE TABLE followups (
+            id TEXT PRIMARY KEY,
+            target_key TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            text TEXT NOT NULL,
+            delivery_mode TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            native_id TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            dispatched_at REAL,
+            owner_pid INTEGER
+        )""")
+        db.execute(
+            "INSERT INTO followups VALUES ('legacy-1','thread:t1','codex','message','after_turn','Hi','watched',0,'dispatching','','',1.0,1.0,NULL,?)",
+            (os.getpid(),),
+        )
+
+    item = fq.get_followup("legacy-1")
+    assert item is not None
+    assert item.status == "dispatching"
+    assert item.owner_pid == os.getpid()
+    assert item.owner_created_at is None
 
