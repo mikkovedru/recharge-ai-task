@@ -16,6 +16,7 @@ from typing import Callable
 
 from .activity import record as record_activity
 from .config import AppConfig, config_dir
+from .fs_security import ensure_private_dir
 from .pings import (
     QUOTA_TRACKED_PROVIDERS,
     PingConfig,
@@ -58,9 +59,7 @@ class PingResult:
 
 def ping_sandbox_dir() -> Path:
     """Return an isolated working directory so pings do not clutter project folders."""
-    path = config_dir() / "ping-sandbox"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return ensure_private_dir(config_dir() / "ping-sandbox")
 
 
 def _compact(text: str, limit: int = 400) -> str:

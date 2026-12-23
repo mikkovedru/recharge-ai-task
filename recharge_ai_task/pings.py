@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 from .config import PROVIDER_SHORT_NAMES, PROVIDERS, config_dir
+from .fs_security import ensure_private_sqlite
 from .quota import Quota, RateWindow, active_quota_windows
 
 PING_MODES = ("auto_weekly", "auto_5h", "specific_time")
@@ -388,7 +389,7 @@ class PingStore:
 
     def _connect(self) -> sqlite3.Connection:
         db_path = self.path
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_sqlite(db_path)
         conn = sqlite3.connect(db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -396,6 +397,7 @@ class PingStore:
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute(_SCHEMA)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_pings_provider ON pings(provider, created_at)")
+        ensure_private_sqlite(db_path)
         return conn
 
     def list_pings(self, provider: str | None = None, enabled_only: bool = False) -> list[PingConfig]:

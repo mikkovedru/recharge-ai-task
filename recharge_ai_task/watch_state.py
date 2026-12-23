@@ -5,8 +5,10 @@ import os
 import tempfile
 from dataclasses import fields
 from copy import deepcopy
+from pathlib import Path
 
 from .config import config_dir
+from .fs_security import ensure_private_dir, ensure_private_file
 
 
 def state_path(config):
@@ -34,11 +36,13 @@ def to_dict(state):
 
 
 def save(path, state):
+    ensure_private_dir(path.parent)
     data = to_dict(state)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(data, stream)
+        ensure_private_file(Path(temporary))
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -71,6 +75,7 @@ def load(path):
     from .watch import WatchState
     if not path.exists():
         return WatchState()
+    ensure_private_file(path)
     try:
         return from_dict(json.loads(path.read_text()))
     except (ValueError, TypeError, KeyError) as exc:

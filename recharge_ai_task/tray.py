@@ -14,6 +14,7 @@ from pathlib import Path
 from .autostart import is_autostart_enabled, sync_autostart, set_autostart
 from .config import AppConfig, config_dir, DEFAULT_CONTINUE_PROMPT
 from .delivery_policy import invalid_messages
+from .fs_security import ensure_private_dir, ensure_private_file
 from .i18n import t, terminal_start_label
 from .ping_delivery import PingScheduler
 from .pty_backend import StopEvent
@@ -41,10 +42,14 @@ _log = logging.getLogger("recharge-ai-task.tray")
 
 
 def _setup_logging() -> None:
+    log_path = ensure_private_dir(config_dir()) / "tray.log"
+    ensure_private_file(log_path)
+    handler = logging.FileHandler(log_path, encoding="utf-8")
+    ensure_private_file(log_path)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[logging.FileHandler(config_dir() / "tray.log", encoding="utf-8")],
+        handlers=[handler],
     )
 
 

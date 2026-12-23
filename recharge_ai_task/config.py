@@ -11,6 +11,7 @@ from typing import Literal
 
 from ._migration import LEGACY_CONTINUE_PROMPT, environment_value, import_settings
 from .desktop_input import DEFAULT_WINDOW_TITLES
+from .fs_security import ensure_private_dir, ensure_private_file
 
 Mode = Literal["cli", "desktop"]
 PROVIDER_LABELS = {"codex": "OpenAI Codex", "claude": "Anthropic Claude", "muse": "Meta Muse Code", "gemini": "Google Gemini CLI", "antigravity": "Google Antigravity", "opencode": "OpenCode"}
@@ -23,7 +24,7 @@ TERMINAL_PROVIDERS = ()
 def config_dir() -> Path:
     explicit = environment_value("CONFIG_DIR")
     root = Path(explicit).expanduser() if explicit else Path.home() / ".recharge-ai-task"
-    root.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(root)
     if not explicit:
         import_settings(root)
     return root
@@ -73,6 +74,7 @@ class AppConfig:
         path = config_path()
         if not path.exists():
             return cls()
+        ensure_private_file(path)
         data = json.loads(path.read_text(encoding="utf-8"))
         prompt = str(data.get("continue_prompt", DEFAULT_CONTINUE_PROMPT))
         if prompt == LEGACY_CONTINUE_PROMPT or prompt == "Continue" and not data.get("continue_prompt_version"):
@@ -119,6 +121,7 @@ class AppConfig:
                                              prefix="config-", suffix=".tmp", delete=False) as stream:
                 temporary = Path(stream.name)
                 json.dump(asdict(self), stream, ensure_ascii=False, indent=2)
+            ensure_private_file(temporary)
             os.replace(temporary, path)
         finally:
             if temporary is not None:

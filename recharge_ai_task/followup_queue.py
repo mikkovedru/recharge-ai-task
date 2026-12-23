@@ -14,6 +14,7 @@ from .activity import record as record_activity
 from .codex_ipc import DeliveryUncertain
 from .config import TERMINAL_PROVIDERS, config_dir
 from .delivery_status import append_status
+from .fs_security import ensure_private_sqlite
 
 _log = logging.getLogger("recharge-ai-task.followup")
 
@@ -116,7 +117,9 @@ def _db_path() -> Path:
 
 
 def _db() -> sqlite3.Connection:
-    db = sqlite3.connect(_db_path(), timeout=5)
+    db_path = _db_path()
+    ensure_private_sqlite(db_path)
+    db = sqlite3.connect(db_path, timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("""CREATE TABLE IF NOT EXISTS followups (
         id TEXT PRIMARY KEY,
@@ -136,6 +139,7 @@ def _db() -> sqlite3.Connection:
         owner_pid INTEGER
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_followups_target_pos ON followups(target_key, position, created_at)")
+    ensure_private_sqlite(db_path)
     return db
 
 

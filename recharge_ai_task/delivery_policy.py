@@ -9,6 +9,7 @@ import time
 
 from .config import config_dir
 from .codex_ipc import DeliveryUncertain
+from .fs_security import ensure_private_sqlite
 
 
 class LimitReached(RuntimeError):
@@ -61,6 +62,7 @@ class Usage:
 class UsageLedger:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else config_dir() / "delivery.sqlite"
+        ensure_private_sqlite(self.path)
         deadline = time.monotonic() + 5
         while True:
             try:
@@ -82,9 +84,11 @@ class UsageLedger:
                 db.execute("ALTER TABLE attempts ADD COLUMN owner_pid INTEGER")
             db.execute("CREATE INDEX IF NOT EXISTS attempts_target ON attempts(target,action,state)")
             db.execute("CREATE TABLE IF NOT EXISTS custom_once (target TEXT NOT NULL, token TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, owner_pid INTEGER, PRIMARY KEY(target,token))")
+        ensure_private_sqlite(self.path)
 
     @contextmanager
     def connection(self, timeout=2):
+        ensure_private_sqlite(self.path)
         db = sqlite3.connect(self.path, timeout=timeout)
         try:
             with db:

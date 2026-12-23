@@ -9,12 +9,16 @@ import uuid
 
 from .config import AppConfig, config_dir, TERMINAL_PROVIDERS
 from .codex_ipc import DeliveryUncertain
+from .fs_security import ensure_private_sqlite
 from .targets import Target
 
 
 def _db():
-    db = sqlite3.connect(config_dir() / "new-chats.sqlite", timeout=5)
+    db_path = config_dir() / "new-chats.sqlite"
+    ensure_private_sqlite(db_path)
+    db = sqlite3.connect(db_path, timeout=5)
     db.execute("CREATE TABLE IF NOT EXISTS tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER)")
+    ensure_private_sqlite(db_path)
     return db
 
 

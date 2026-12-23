@@ -4,6 +4,7 @@ import sqlite3
 import time
 
 from .config import config_dir
+from .fs_security import ensure_private_sqlite
 
 _log = logging.getLogger("recharge-ai-task.activity")
 
@@ -11,6 +12,7 @@ _log = logging.getLogger("recharge-ai-task.activity")
 class ActivityLog:
     def __init__(self):
         self.path = config_dir() / "delivery.sqlite"
+        ensure_private_sqlite(self.path)
         with sqlite3.connect(self.path, timeout=2) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS activity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL NOT NULL,
@@ -30,6 +32,7 @@ class ActivityLog:
                 except sqlite3.OperationalError:
                     if "project_name" not in {row[1] for row in db.execute("PRAGMA table_info(activity)")}:
                         raise
+        ensure_private_sqlite(self.path)
 
     def record(self, target, source, action, status, detail="", message=""):
         with sqlite3.connect(self.path, timeout=2) as db:
