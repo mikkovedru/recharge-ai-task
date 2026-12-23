@@ -521,3 +521,105 @@ def test_watch_primary_prompt_immediately_pushes_codex_native_followup_but_goal_
     assert fq.get_followup(p_fu.id).status == "native_queued"
     assert fq.get_followup(g_fu.id).status == "queued"
 
+
+def test_delete_followup_refuses_native_queued_and_preserves_row(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(tmp_path / "cfg"))
+    codex = _codex_target(tmp_path)
+    item = fq.add_followup(codex, text="Already in Codex")
+    fq._finish_item(item.id, status="native_queued", native_id="sub-1", detail="Queued natively in Codex (sub-1)")
+
+    assert fq.delete_followup(item.id) is False
+    preserved = fq.get_followup(item.id)
+    assert preserved is not None
+    assert preserved.status == "native_queued"
+    assert preserved.native_id == "sub-1"
+
+
+def test_delete_followup_refuses_uncertain_and_preserves_row(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(tmp_path / "cfg"))
+    codex = _codex_target(tmp_path)
+    item = fq.add_followup(codex, text="Uncertain delivery")
+    fq._finish_item(item.id, status="uncertain", detail="Inspect chat before retrying")
+
+    assert fq.delete_followup(item.id) is False
+    preserved = fq.get_followup(item.id)
+    assert preserved is not None
+    assert preserved.status == "uncertain"
+
+
+def test_stop_tracking_followup_and_allow_stop_tracking_flag(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(tmp_path / "cfg"))
+    codex = _codex_target(tmp_path)
+    native_a = fq.add_followup(codex, text="Native A")
+    native_b = fq.add_followup(codex, text="Native B")
+    uncertain_a = fq.add_followup(codex, text="Uncertain A")
+    uncertain_b = fq.add_followup(codex, text="Uncertain B")
+    dispatching = fq.add_followup(codex, text="In flight")
+    queued = fq.add_followup(codex, text="Still queued")
+    sent = fq.add_followup(codex, text="Already sent")
+    failed = fq.add_followup(codex, text="Failed item")
+
+    fq._finish_item(native_a.id, status="native_queued", native_id="sub-a")
+    fq._finish_item(native_b.id, status="native_queued", native_id="sub-b")
+    fq._finish_item(uncertain_a.id, status="uncertain", detail="Uncertain A")
+    fq._finish_item(uncertain_b.id, status="uncertain", detail="Uncertain B")
+    fq._finish_item(sent.id, status="sent", detail="Done", dispatched=True)
+    fq._finish_item(failed.id, status="failed", detail="Err")
+    claimed = fq._claim_item(dispatching.id)
+    assert claimed is not None and claimed.status == "dispatching"
+
+    assert fq.stop_tracking_followup("missing-id") is False
+    assert fq.stop_tracking_followup(dispatching.id) is False
+    assert fq.stop_tracking_followup(queued.id) is False
+    assert fq.stop_tracking_followup(sent.id) is False
+    assert fq.stop_tracking_followup(failed.id) is False
+    with pytest.raises(RuntimeError, match="currently being sent"):
+        fq.delete_followup(dispatching.id, allow_stop_tracking=True)
+    assert fq.get_followup(dispatching.id) is not None
+
+    assert fq.stop_tracking_followup(native_a.id) is True
+    assert fq.get_followup(native_a.id) is None
+    assert fq.stop_tracking_followup(uncertain_a.id) is True
+    assert fq.get_followup(uncertain_a.id) is None
+
+    assert fq.delete_followup(native_b.id, allow_stop_tracking=True) is True
+    assert fq.get_followup(native_b.id) is None
+    assert fq.delete_followup(uncertain_b.id, allow_stop_tracking=True) is True
+    assert fq.get_followup(uncertain_b.id) is None
+
+
+def test_delete_followup_still_deletes_queued_and_finished_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(tmp_path / "cfg"))
+    codex = _codex_target(tmp_path)
+    queued = fq.add_followup(codex, text="Queued")
+    sent = fq.add_followup(codex, text="Sent")
+    failed = fq.add_followup(codex, text="Failed")
+    fq._finish_item(sent.id, status="sent", detail="Done", dispatched=True)
+    fq._finish_item(failed.id, status="failed", detail="Err")
+
+    assert fq.delete_followup(queued.id) is True
+    assert fq.delete_followup(sent.id) is True
+    assert fq.delete_followup(failed.id) is True
+    assert fq.list_followups(codex.key) == []
+
+
+def test_clear_finished_preserves_native_queued_and_uncertain(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(tmp_path / "cfg"))
+    codex = _codex_target(tmp_path)
+    queued = fq.add_followup(codex, text="Queued")
+    native = fq.add_followup(codex, text="In Codex")
+    uncertain = fq.add_followup(codex, text="Uncertain")
+    dispatching = fq.add_followup(codex, text="Dispatching")
+    sent = fq.add_followup(codex, text="Sent")
+    failed = fq.add_followup(codex, text="Failed")
+
+    fq._finish_item(native.id, status="native_queued", native_id="sub-1")
+    fq._finish_item(uncertain.id, status="uncertain", detail="Check chat")
+    fq._finish_item(sent.id, status="sent", detail="Done", dispatched=True)
+    fq._finish_item(failed.id, status="failed", detail="Err")
+    assert fq._claim_item(dispatching.id) is not None
+
+    assert fq.clear_finished(codex.key) == 2
+    remaining = {i.id for i in fq.list_followups(codex.key)}
+    assert remaining == {queued.id, native.id, uncertain.id, dispatching.id}
+

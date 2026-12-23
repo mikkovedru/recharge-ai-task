@@ -22,6 +22,7 @@ VALID_TRIGGERS = frozenset({"after_turn", "after_goal"})
 VALID_DELIVERY_MODES = frozenset({"native", "watched"})
 VALID_STATUSES = frozenset({"queued", "dispatching", "native_queued", "sent", "failed", "uncertain"})
 ACTIVE_STATUSES = frozenset({"queued", "dispatching", "native_queued"})
+STOP_TRACKING_STATUSES = frozenset({"native_queued", "uncertain"})
 DEFAULT_COOLDOWN_SECONDS = 15.0
 DEFAULT_TRANSCRIPT_SETTLE_SECONDS = 5.0
 
@@ -385,17 +386,39 @@ def move_followup(item_id: str, delta: int) -> bool:
         return True
 
 
-def delete_followup(item_id: str) -> bool:
+def _remove_followup(
+    item_id: str,
+    *,
+    allow_stop_tracking: bool = False,
+    only_stop_tracking: bool = False,
+) -> bool:
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         _recover_dead_claims(db)
         row = db.execute("SELECT status, owner_pid FROM followups WHERE id=?", (item_id,)).fetchone()
         if row is None:
             return False
-        if row["status"] == "dispatching":
+        status = row["status"]
+        if status == "dispatching":
+            if only_stop_tracking:
+                return False
             raise RuntimeError("This queued item is currently being sent; wait for delivery to finish.")
+        if only_stop_tracking:
+            if status not in STOP_TRACKING_STATUSES:
+                return False
+        elif status in STOP_TRACKING_STATUSES and not allow_stop_tracking:
+            return False
         db.execute("DELETE FROM followups WHERE id=?", (item_id,))
         return True
+
+
+def delete_followup(item_id: str, *, allow_stop_tracking: bool = False) -> bool:
+    return _remove_followup(item_id, allow_stop_tracking=allow_stop_tracking)
+
+
+def stop_tracking_followup(item_id: str) -> bool:
+    """Stop tracking a native_queued or uncertain item locally without remote cancellation."""
+    return _remove_followup(item_id, allow_stop_tracking=True, only_stop_tracking=True)
 
 
 def clear_finished(target_key: str) -> int:

@@ -16,14 +16,17 @@ from .status_display import draw_target_border
 from .project_context import target_caption, context_detail
 from .ping_ui import PingGroupSection
 from .followup_queue import (
+    STOP_TRACKING_STATUSES,
     add_followup,
     clear_finished,
     delete_followup,
+    get_followup,
     list_followups,
     move_followup,
     provider_queue_capability,
     push_codex_native_queue,
     requeue_followup,
+    stop_tracking_followup,
     update_followup,
 )
 
@@ -37,6 +40,78 @@ class ActionFlowBoxChild(Gtk.FlowBoxChild):
 
     def do_get_preferred_height(self):
         return self.do_get_preferred_height_for_width(self.get_allocated_width())
+
+
+class StopTrackingDialog(Gtk.Dialog):
+    """Keyboard-accessible confirmation before stopping local tracking of a follow-up."""
+
+    def __init__(self, parent: Gtk.Widget | None, item):
+        toplevel = parent.get_toplevel() if parent is not None else None
+        transient = toplevel if isinstance(toplevel, Gtk.Window) else None
+        super().__init__(
+            title=f"Stop tracking queued {item.kind}",
+            transient_for=transient,
+            modal=True,
+            destroy_with_parent=True,
+        )
+        self.set_resizable(False)
+        self.cancel_button = self.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        self.confirm_button = self.add_button("Stop tracking", Gtk.ResponseType.OK)
+        self.confirm_button.get_style_context().add_class("destructive-action")
+        self.cancel_button.set_tooltip_text("Keep tracking this item (Escape)")
+        self.confirm_button.set_tooltip_text("Remove local tracking from Recharge only (Enter)")
+        self.set_default_response(Gtk.ResponseType.CANCEL)
+        self.connect("key-press-event", self._on_key)
+
+        content = self.get_content_area()
+        content.set_spacing(8)
+        content.set_border_width(14)
+        if item.status == "native_queued":
+            heading_text = f"Stop tracking this {item.kind} in Recharge?"
+            detail_text = (
+                "Codex does not support remote queue cancellation. "
+                "Stopping tracking only removes this item from Recharge and stops status checks; "
+                "Codex may still run it."
+            )
+        else:
+            heading_text = f"Stop tracking this unconfirmed {item.kind}?"
+            detail_text = (
+                "Recharge cannot confirm or cancel whether this item was delivered. "
+                "Stopping tracking only removes this item from Recharge; inspect the chat before re-sending."
+            )
+        heading = Gtk.Label(xalign=0)
+        heading.set_markup(f"<b>{GLib.markup_escape_text(heading_text)}</b>")
+        heading.set_line_wrap(True)
+        heading.set_max_width_chars(46)
+        detail = Gtk.Label(label=detail_text, xalign=0)
+        detail.set_line_wrap(True)
+        detail.set_max_width_chars(46)
+        preview_text = " ".join(item.text.splitlines()).strip()
+        if len(preview_text) > 120:
+            preview_text = preview_text[:119] + "…"
+        preview = Gtk.Label(label=preview_text, xalign=0)
+        preview.set_line_wrap(True)
+        preview.set_max_width_chars(46)
+        preview.get_style_context().add_class("dim-label")
+        content.pack_start(heading, False, False, 0)
+        content.pack_start(detail, False, False, 0)
+        if preview_text:
+            content.pack_start(preview, False, False, 0)
+        self.show_all()
+        self.cancel_button.grab_focus()
+
+    def _on_key(self, _widget, event) -> bool:
+        if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right) and not (
+            event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK)
+        ):
+            focused = self.get_focus()
+            if focused is self.cancel_button and event.keyval == Gdk.KEY_Right:
+                self.confirm_button.grab_focus()
+                return True
+            if focused is self.confirm_button and event.keyval == Gdk.KEY_Left:
+                self.cancel_button.grab_focus()
+                return True
+        return False
 
 
 class LimitControl(Gtk.Box):
@@ -1717,7 +1792,27 @@ class RecipientPanel(Gtk.Box):
                 controls.pack_start(edit_btn, False, False, 0)
                 item_row.edit_button = edit_btn
 
-            if item.status != "dispatching":
+            if item.status in STOP_TRACKING_STATUSES:
+                stop_btn = Gtk.Button(label="Stop tracking")
+                stop_btn.get_style_context().add_class("target-info")
+                stop_btn.get_style_context().add_class("followup-action")
+                if item.status == "native_queued":
+                    stop_btn.get_accessible().set_name("Stop tracking item in Codex")
+                    stop_btn.set_tooltip_text(
+                        "Stop tracking this item in Recharge only. "
+                        "Codex does not support remote queue cancellation, so this message may still run in Codex (Enter / Space)"
+                    )
+                else:
+                    stop_btn.get_accessible().set_name("Stop tracking unconfirmed item")
+                    stop_btn.set_tooltip_text(
+                        "Stop tracking this unconfirmed item in Recharge only. "
+                        "Recharge cannot confirm or cancel delivery, so inspect the chat before re-sending (Enter / Space)"
+                    )
+                stop_btn.set_sensitive(editable)
+                stop_btn.connect("clicked", lambda _b, iid=item.id: self._stop_tracking_followup(iid))
+                controls.pack_start(stop_btn, False, False, 0)
+                item_row.stop_tracking_button = stop_btn
+            elif item.status != "dispatching":
                 del_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.MENU)
                 del_btn.get_style_context().add_class("target-info")
                 del_btn.get_style_context().add_class("followup-action")
@@ -1878,13 +1973,68 @@ class RecipientPanel(Gtk.Box):
         except Exception as exc:
             self._set_followup_feedback(str(exc), "error")
 
+    def _confirm_stop_tracking(self, item) -> bool:
+        dialog = StopTrackingDialog(self, item)
+        try:
+            return dialog.run() == Gtk.ResponseType.OK
+        finally:
+            dialog.destroy()
+
     def _delete_followup(self, item_id):
         try:
-            if self.editing_followup_id == item_id:
-                self.editing_followup_id = None
-                self.followup_text_buffer.set_text("")
-            delete_followup(item_id)
-            self._set_followup_feedback("")
+            if delete_followup(item_id):
+                if self.editing_followup_id == item_id:
+                    self.editing_followup_id = None
+                    self.followup_text_buffer.set_text("")
+                self._set_followup_feedback("")
+                self.picker._followups_changed()
+                return
+            current = get_followup(item_id)
+            if current is not None and current.status in STOP_TRACKING_STATUSES:
+                self._set_followup_feedback(
+                    "Use Stop tracking and confirm before removing an item that is in Codex or unconfirmed.",
+                    "warning",
+                )
+            self.picker._followups_changed()
+        except Exception as exc:
+            self._set_followup_feedback(str(exc), "error")
+
+    def _stop_tracking_followup(self, item_id):
+        try:
+            item = get_followup(item_id)
+            if item is None:
+                self.picker._followups_changed()
+                return
+            if item.status == "dispatching":
+                self._set_followup_feedback(
+                    "This queued item is currently being sent; wait for delivery to finish.",
+                    "error",
+                )
+                self.picker._followups_changed()
+                return
+            if item.status not in STOP_TRACKING_STATUSES:
+                self.picker._followups_changed()
+                return
+            if not self._confirm_stop_tracking(item):
+                return
+            if stop_tracking_followup(item_id):
+                if self.editing_followup_id == item_id:
+                    self.editing_followup_id = None
+                    self.followup_text_buffer.set_text("")
+                msg = (
+                    "Stopped tracking locally. Codex does not support remote cancellation, so this item may still run."
+                    if item.status == "native_queued"
+                    else "Stopped tracking locally. Inspect the chat before re-sending."
+                )
+                self._set_followup_feedback(msg, "warning")
+                self.picker._followups_changed()
+                return
+            current = get_followup(item_id)
+            if current is not None and current.status == "dispatching":
+                self._set_followup_feedback(
+                    "This queued item is currently being sent; wait for delivery to finish.",
+                    "error",
+                )
             self.picker._followups_changed()
         except Exception as exc:
             self._set_followup_feedback(str(exc), "error")

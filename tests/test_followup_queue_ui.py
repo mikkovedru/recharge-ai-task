@@ -336,3 +336,92 @@ try:
 finally:
     w.destroy()
 """)
+
+
+def test_native_queued_and_uncertain_require_stop_tracking_confirmation():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq, recipient_ui
+codex_chat = replace(a, title="Codex Tracking", send_prompt=True, send_goal=False)
+target_ui.discover_targets = lambda: Inventory(
+    [codex_chat], providers=("codex",), installed_providers=("codex",))
+w = make()
+p = w.recipient_panel
+try:
+    w.update_recipient(codex_chat)
+    w._apply_inventory(target_ui.discover_targets()); pump(w)
+
+    native_item = fq.add_followup(codex_chat, text="Native queued msg")
+    uncertain_item = fq.add_followup(codex_chat, text="Uncertain msg")
+    queued_item = fq.add_followup(codex_chat, text="Normal queued msg")
+    dispatching_item = fq.add_followup(codex_chat, text="Sending msg")
+    fq._finish_item(native_item.id, status="native_queued", native_id="sub-9", detail="Queued natively in Codex (sub-9)")
+    fq._finish_item(uncertain_item.id, status="uncertain", detail="Inspect chat before retrying")
+    assert fq._claim_item(dispatching_item.id) is not None
+
+    p.select_recipient(codex_chat.key)
+    p.editor_tabs.set_current_page(1); pump(w)
+
+    native_row = p.followup_item_rows[native_item.id]
+    uncertain_row = p.followup_item_rows[uncertain_item.id]
+    queued_row = p.followup_item_rows[queued_item.id]
+    dispatching_row = p.followup_item_rows[dispatching_item.id]
+
+    assert not hasattr(native_row, "delete_button")
+    assert native_row.stop_tracking_button.get_label() == "Stop tracking"
+    native_tip = native_row.stop_tracking_button.get_tooltip_text()
+    assert "does not support remote queue cancellation" in native_tip
+    assert "may still run" in native_tip
+
+    assert not hasattr(uncertain_row, "delete_button")
+    assert uncertain_row.stop_tracking_button.get_label() == "Stop tracking"
+    assert "cannot confirm or cancel" in uncertain_row.stop_tracking_button.get_tooltip_text()
+
+    assert hasattr(queued_row, "delete_button") and not hasattr(queued_row, "stop_tracking_button")
+    assert not hasattr(dispatching_row, "delete_button") and not hasattr(dispatching_row, "stop_tracking_button")
+
+    # Verify dialog defaults safely to Cancel and shows non-cancellation warnings.
+    for item_obj, expected_phrase in (
+        (fq.get_followup(native_item.id), "Codex does not support remote queue cancellation"),
+        (fq.get_followup(uncertain_item.id), "cannot confirm or cancel"),
+    ):
+        dlg = recipient_ui.StopTrackingDialog(p, item_obj)
+        try:
+            assert dlg.get_focus() is dlg.cancel_button
+            assert dlg.cancel_button.has_default()
+            labels = [c.get_text() for c in dlg.get_content_area().get_children() if isinstance(c, Gtk.Label)]
+            assert any(expected_phrase in text for text in labels), labels
+        finally:
+            dlg.destroy()
+
+    # Direct delete call refuses native_queued and shows warning feedback.
+    p._delete_followup(native_item.id); pump(w)
+    assert fq.get_followup(native_item.id) is not None
+    assert "Stop tracking" in p._followup_feedback_text
+
+    # Declining confirmation leaves both items tracked.
+    confirm_calls = []
+    confirmed = {"ok": False}
+    def fake_confirm(item):
+        confirm_calls.append((item.id, item.status))
+        return confirmed["ok"]
+    p._confirm_stop_tracking = fake_confirm
+
+    p.followup_item_rows[native_item.id].stop_tracking_button.clicked(); pump(w)
+    p.followup_item_rows[uncertain_item.id].stop_tracking_button.clicked(); pump(w)
+    assert confirm_calls == [(native_item.id, "native_queued"), (uncertain_item.id, "uncertain")]
+    assert fq.get_followup(native_item.id) is not None
+    assert fq.get_followup(uncertain_item.id) is not None
+
+    # Confirming removes local tracking for both items.
+    confirmed["ok"] = True
+    p.followup_item_rows[native_item.id].stop_tracking_button.clicked(); pump(w)
+    assert fq.get_followup(native_item.id) is None
+    assert "may still run" in p._followup_feedback_text
+
+    p.followup_item_rows[uncertain_item.id].stop_tracking_button.clicked(); pump(w)
+    assert fq.get_followup(uncertain_item.id) is None
+    assert fq.get_followup(queued_item.id) is not None
+    assert fq.get_followup(dispatching_item.id) is not None
+finally:
+    w.destroy()
+''')
