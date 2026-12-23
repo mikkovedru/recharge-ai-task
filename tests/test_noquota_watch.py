@@ -136,3 +136,76 @@ def test_followup_waits_for_confirmed_idle_chat(monitored, monkeypatch, status):
     monkeypatch.setattr(followup_queue, '_dispatch_session_watched', lambda *_, **__: pytest.fail('Chat not idle'))
     assert followup_queue._process_session_target(monitored, monitored, None,
         cooldown_seconds=0, settle_seconds=0, now=200, enter_presses=1, key_delay=0) == []
+
+
+@pytest.mark.parametrize('provider', ['opencode', 'gemini'])
+def test_noquota_queued_new_chat_respects_per_task_queued_at_after_worker_running(tmp_path, monkeypatch, provider):
+    from recharge_ai_task import queued_chats
+    from recharge_ai_task.new_chat import NewChatRequest
+
+    clock = [1000.0]
+    monkeypatch.setattr(watch.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(followup_queue, 'process_followups', lambda *_, **__: [])
+    executed = []
+
+    def fake_execute(target, _msg, **_kw):
+        executed.append((target.key, clock[0]))
+        return target_delivery.DeliveryResult(target, True, 'started')
+
+    monkeypatch.setattr(queued_chats, 'execute', fake_execute)
+
+    # Worker starts at t=1000, task is queued later at t=1200 with grace=60s.
+    target = queued_chats.queue_chat(NewChatRequest(provider, str(tmp_path), 'Start later')).target
+    with queued_chats._db() as db:
+        db.execute("UPDATE tasks SET queued_at=? WHERE key=?", (1200.0, target.key))
+
+    class RunningWorkerStop:
+        polls = 0
+
+        def is_set(self):
+            return self.polls >= 3
+
+        def wait(self, _seconds):
+            self.polls += 1
+            if self.polls == 1:
+                clock[0] = 1230.0  # worker running 230s >= 60s, task age 30s < 60s
+            elif self.polls == 2:
+                clock[0] = 1260.0  # task age 60s >= 60s
+
+    cfg = watch.WatchConfig(provider=provider, desktop_targets=(target,), grace_seconds=60, poll_seconds=1)
+    assert watch.run_desktop_watch(cfg, RunningWorkerStop()) == 0
+    assert executed == [(target.key, 1260.0)]
+
+
+@pytest.mark.parametrize('provider', ['opencode', 'gemini'])
+def test_noquota_queued_new_chat_survives_worker_restart_without_resetting_grace(tmp_path, monkeypatch, provider):
+    from recharge_ai_task import queued_chats
+    from recharge_ai_task.new_chat import NewChatRequest
+
+    clock = [2000.0]
+    monkeypatch.setattr(watch.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(followup_queue, 'process_followups', lambda *_, **__: [])
+    executed = []
+
+    def fake_execute(target, _msg, **_kw):
+        executed.append((target.key, clock[0]))
+        return target_delivery.DeliveryResult(target, True, 'started')
+
+    monkeypatch.setattr(queued_chats, 'execute', fake_execute)
+
+    target = queued_chats.queue_chat(NewChatRequest(provider, str(tmp_path), 'Restarted')).target
+    with queued_chats._db() as db:
+        db.execute("UPDATE tasks SET queued_at=? WHERE key=?", (1940.0, target.key))  # queued 60s ago
+
+    class OneTickStop:
+        done = False
+
+        def is_set(self):
+            return self.done
+
+        def wait(self, _seconds):
+            self.done = True
+
+    cfg = watch.WatchConfig(provider=provider, desktop_targets=(target,), grace_seconds=60, poll_seconds=1)
+    assert watch.run_desktop_watch(cfg, OneTickStop()) == 0
+    assert executed == [(target.key, 2000.0)]

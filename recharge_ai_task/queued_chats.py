@@ -16,23 +16,26 @@ def _db():
     db_path = config_dir() / "new-chats.sqlite"
     ensure_private_sqlite(db_path)
     db = sqlite3.connect(db_path, timeout=5)
-    db.execute("CREATE TABLE IF NOT EXISTS tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER, owner_created_at REAL)")
-    if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}:
-        try:
-            db.execute("ALTER TABLE tasks ADD COLUMN owner_created_at REAL")
-            db.commit()
-        except sqlite3.OperationalError as exc:
-            if "duplicate column" not in str(exc).lower():
-                raise
+    db.execute("CREATE TABLE IF NOT EXISTS tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER, owner_created_at REAL, queued_at REAL)")
+    existing_columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
+    for column, column_type in (("owner_created_at", "REAL"), ("queued_at", "REAL")):
+        if column not in existing_columns:
+            try:
+                db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {column_type}")
+                db.commit()
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
     ensure_private_sqlite(db_path)
     return db
 
 
 def snapshot(key):
     with closing(_db()) as db:
-        row = db.execute("SELECT phase,actual,completed,detail,owner,owner_created_at FROM tasks WHERE key=?", (key,)).fetchone()
+        row = db.execute("SELECT phase,actual,completed,detail,owner,owner_created_at,queued_at FROM tasks WHERE key=?", (key,)).fetchone()
     return (dict(phase=row[0], actual=json.loads(row[1]) if row[1] else None,
-                 completed=json.loads(row[2]), detail=row[3], owner=row[4], owner_created_at=row[5]) if row else None)
+                 completed=json.loads(row[2]), detail=row[3], owner=row[4],
+                 owner_created_at=row[5], queued_at=row[6]) if row else None)
 
 
 def _update(key, *, phase, actual=None, completed=(), detail="", owner=None, owner_created_at=None):
@@ -66,14 +69,15 @@ def queue_chat(request):
         profile = str(gemini_home())
     identity = str(uuid.uuid4())
     title = (request.message or request.goal).strip().splitlines()[0][:80]
+    now = time.time()
     target = Target("new_chat", identity, title, provider=request.provider, cwd=request.cwd, instance=profile,
         new_chat=asdict(request), send_prompt=bool(request.message), send_goal=bool(request.goal),
         custom_prompt=request.message or None, custom_prompt_once=identity if request.message else "",
         project_name=request.project_name,
-        task_status="Queued", goal_status="Queued" if request.goal else "No goal", last_active_at=time.time(),
+        task_status="Queued", goal_status="Queued" if request.goal else "No goal", last_active_at=now,
         status="Queued — waiting for monitoring and available quota")
     with closing(_db()) as db, db:
-        db.execute("INSERT INTO tasks(key,phase) VALUES (?,'queued')", (target.key,))
+        db.execute("INSERT INTO tasks(key,phase,queued_at) VALUES (?,'queued',?)", (target.key, now))
     def _add_target(config: AppConfig) -> None:
         keys = [t.key for t in config.chosen_targets()]
         config.desktop_targets = [*(config.desktop_targets or []), target.to_dict()]

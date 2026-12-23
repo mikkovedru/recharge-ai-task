@@ -195,7 +195,14 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                 from .queued_chats import execute, hydrate, needs_start, snapshot
                 target = hydrate(target)
                 if needs_start(target):
-                    if now - started_at >= config.grace_seconds:
+                    row = snapshot(target.key)
+                    raw_queued_at = row.get("queued_at") if row else None
+                    task_queued_at = (
+                        float(raw_queued_at)
+                        if isinstance(raw_queued_at, (int, float))
+                        else started_at
+                    )
+                    if now - task_queued_at >= config.grace_seconds:
                         try:
                             result = execute(target, config.continue_prompt,
                                              still_enabled=lambda: not stop.is_set(), startup_only=True)

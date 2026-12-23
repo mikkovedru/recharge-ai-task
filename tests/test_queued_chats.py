@@ -264,3 +264,33 @@ def test_legacy_tasks_schema_migrates_and_honors_null_owner_created_at(tmp_path,
     assert snap['phase'] == 'creating'
     assert snap['owner'] == os.getpid()
     assert snap['owner_created_at'] is None
+    assert snap['queued_at'] is None
+
+
+def test_queued_at_persists_on_creation_and_migrates_legacy_db(tmp_path, monkeypatch):
+    import sqlite3
+    import time
+
+    monkeypatch.setenv('RECHARGE_AI_TASK_CONFIG_DIR', str(tmp_path / 'settings'))
+    monkeypatch.setattr(time, 'time', lambda: 12345.5)
+    profile = tmp_path / 'codex'
+    profile.mkdir()
+    work = tmp_path / 'project'
+    work.mkdir()
+    target = queued_chats.queue_chat(NewChatRequest('codex', str(work), 'Initial', profile=str(profile))).target
+    assert queued_chats.snapshot(target.key)['queued_at'] == 12345.5
+
+    # Updating task lifecycle columns must preserve queued_at.
+    queued_chats._update(target.key, phase='created', actual=Target('thread', 't1', 'New', instance=str(profile)))
+    assert queued_chats.snapshot(target.key)['queued_at'] == 12345.5
+
+    # Legacy database without queued_at migrates cleanly with NULL queued_at.
+    legacy_dir = tmp_path / 'legacy-settings'
+    legacy_dir.mkdir()
+    monkeypatch.setenv('RECHARGE_AI_TASK_CONFIG_DIR', str(legacy_dir))
+    legacy_db = legacy_dir / 'new-chats.sqlite'
+    with sqlite3.connect(legacy_db) as db:
+        db.execute("CREATE TABLE tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER, owner_created_at REAL)")
+        db.execute("INSERT INTO tasks VALUES ('k-legacy','queued',NULL,'[]','',NULL,NULL)")
+    snap = queued_chats.snapshot('k-legacy')
+    assert snap['phase'] == 'queued' and snap['queued_at'] is None
