@@ -1,6 +1,7 @@
 """Read local Claude Code, Muse Code, and Antigravity CLI chat metadata without starting a model."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import closing
 from dataclasses import replace
 import datetime as dt
@@ -9,13 +10,16 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 from urllib.parse import quote, unquote, urlparse
 import uuid
 
 from .targets import Target, Inventory
 
-_cache = {}
+_CACHE_MAX_ENTRIES = 10000
+_cache: OrderedDict = OrderedDict()
+_cache_lock = threading.Lock()
 _CLAUDE_WRAPPER_PREFIXES = (
     "<command-name>",
     "<command-message>",
@@ -365,9 +369,11 @@ def read_session(path, provider, home, *, claude_index=None, muse_index=None):
             muse_index.get("msp_last_activity_at_us"),
         )
     signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns, index_sig)
-    cached = _cache.get(cache_key)
-    if cached and cached[0] == signature:
-        return cached[1]
+    with _cache_lock:
+        cached = _cache.get(cache_key)
+        if cached and cached[0] == signature:
+            _cache.move_to_end(cache_key)
+            return cached[1]
     title = explicit_title = auto_title = prompt = last_prompt = cwd = ""
     updated = None
     status = "Saved local session"
@@ -441,9 +447,11 @@ def read_session(path, provider, home, *, claude_index=None, muse_index=None):
                     instance=str(home.resolve()), endpoint=str(path.resolve()), cwd=cwd,
                     status=status, task_status="Saved", goal_status="Unavailable",
                     last_active_at=updated, provider=provider, project_name=Path(cwd).name)
-    if len(_cache) > 10000:
-        _cache.clear()
-    _cache[cache_key] = (signature, result)
+    with _cache_lock:
+        _cache[cache_key] = (signature, result)
+        _cache.move_to_end(cache_key)
+        while _cache and len(_cache) > _CACHE_MAX_ENTRIES:
+            _cache.popitem(last=False)
     return result
 
 

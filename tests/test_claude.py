@@ -393,3 +393,61 @@ def test_claude_usage_ordering_submicrosecond_reset_user_agent_and_env_token_fal
     }), encoding='utf-8')
     loaded = projects.load_projects('claude').projects
     assert [p.roots for p in loaded] == [(str(existing),)]
+
+
+def test_session_cache_uses_lru_eviction(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    import uuid
+    from recharge_ai_task import session_catalog
+
+    home = tmp_path / 'claude'
+    project_dir = home / 'projects' / 'proj'
+    project_dir.mkdir(parents=True)
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    paths = []
+    for idx in range(4):
+        sid = str(uuid.UUID(int=idx + 1))
+        path = project_dir / f'{sid}.jsonl'
+        path.write_text(json.dumps({
+            'type': 'user',
+            'sessionId': sid,
+            'cwd': str(repo),
+            'timestamp': f'2026-11-06T14:0{idx}:00Z',
+            'message': {'content': f'Session {idx}'},
+        }) + '\n', encoding='utf-8')
+        paths.append(path)
+
+    parsed = []
+    real_records = session_catalog._records
+
+    def spy_records(path):
+        parsed.append(Path(path))
+        yield from real_records(path)
+
+    assert isinstance(session_catalog._cache, OrderedDict)
+    monkeypatch.setattr(session_catalog, '_cache', OrderedDict())
+    monkeypatch.setattr(session_catalog, '_CACHE_MAX_ENTRIES', 3)
+    monkeypatch.setattr(session_catalog, '_records', spy_records)
+    for path in paths[:3]:
+        assert session_catalog.read_session(path, 'claude', home) is not None
+    assert parsed == paths[:3]
+    assert len(session_catalog._cache) == 3
+
+    # Touch session 0 so session 1 becomes the least-recently-used entry.
+    assert session_catalog.read_session(paths[0], 'claude', home) is not None
+    assert parsed == paths[:3]
+
+    # Inserting session 3 evicts only session 1, keeping hot sessions 0, 2, 3.
+    assert session_catalog.read_session(paths[3], 'claude', home) is not None
+    assert parsed == paths
+    assert len(session_catalog._cache) == 3
+
+    for hot in (paths[0], paths[2], paths[3]):
+        assert session_catalog.read_session(hot, 'claude', home) is not None
+    assert parsed == paths
+
+    # Session 1 was evicted and must be re-parsed (evicting now-oldest session 0).
+    assert session_catalog.read_session(paths[1], 'claude', home) is not None
+    assert parsed == paths + [paths[1]]
+    assert len(session_catalog._cache) == 3
