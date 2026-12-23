@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import sys
 import threading
 import time
@@ -56,26 +57,61 @@ def _continue_prompt(config: WrapperConfig, first_goal_resume: bool) -> str:
     return config.continue_prompt
 
 
-def wait_for_quota_recovery(pty, stop, codex, fallback_at, grace_seconds, initial=None, poll_seconds=30):
-    """Poll while proxying terminal output, including early resets/refills."""
+def _sleep_with_proxy(pty, stop, wake_at, user_input=None) -> bool:
+    """Call sleep_with_proxy while honoring user_input even with 3-arg test doubles."""
+    if user_input is None:
+        return sleep_with_proxy(pty, stop, wake_at)
+    if user_input.is_set():
+        return False
+    params = list(inspect.signature(sleep_with_proxy).parameters.values())
+    accepts_user_input = (
+        len(params) >= 4
+        and params[3].kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ) or any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+    result = (
+        sleep_with_proxy(pty, stop, wake_at, user_input)
+        if accepts_user_input
+        else sleep_with_proxy(pty, stop, wake_at)
+    )
+    return False if user_input.is_set() else result
+
+
+def wait_for_quota_recovery(pty, stop, codex, fallback_at, grace_seconds, initial=None, poll_seconds=30, user_input=None):
+    """Poll while proxying terminal output, including early resets/refills.
+
+    Returns None if manual user input cancels the wait; False means exit.
+    """
     interval = max(1, poll_seconds)
     recovered_at = None
     snapshot = initial
     last_error = None
+
+    def _cancelled() -> bool:
+        if user_input is not None and user_input.is_set():
+            _log("[recharge-ai-task] Manual terminal input cancelled Recharge's pending continuation.")
+            return True
+        return False
+
     while not stop.is_set() and pty.isalive():
+        if _cancelled():
+            return None
         try:
             quota = snapshot if snapshot is not None else fetch_quota(codex)
             last_error = None
         except Exception as exc:
+            if _cancelled():
+                return None
             if str(exc) != last_error:
                 _log(f"[recharge-ai-task] Quota check unavailable: {exc}; retaining terminal-time fallback.")
             last_error = str(exc)
             if time.time() >= fallback_at:
                 return True
-            if not sleep_with_proxy(pty, stop, min(fallback_at, time.time() + interval)):
-                return False
+            if not _sleep_with_proxy(pty, stop, min(fallback_at, time.time() + interval), user_input):
+                return None if _cancelled() else False
             snapshot = None
             continue
+        if _cancelled():
+            return None
         now = time.time()
         if quota_blocked(quota):
             recovered_at = None
@@ -88,8 +124,8 @@ def wait_for_quota_recovery(pty, stop, codex, fallback_at, grace_seconds, initia
             if now >= due:
                 return True
             due = min(due, now + interval)
-        if not sleep_with_proxy(pty, stop, due):
-            return False
+        if not _sleep_with_proxy(pty, stop, due, user_input):
+            return None if _cancelled() else False
         snapshot = None
     return False
 
@@ -368,13 +404,32 @@ def run_wrapper(config: WrapperConfig) -> int:
                 if ready is None:
                     return
             else:
-                ready = (wait_for_quota_recovery(pty, stop, codex, wake_at, config.grace_seconds, initial=quota, poll_seconds=config.poll_seconds)
-                         if quota_enabled else sleep_with_proxy(pty, stop, wake_at))
+                if quota_enabled:
+                    ready = wait_for_quota_recovery(
+                        pty,
+                        stop,
+                        codex,
+                        wake_at,
+                        config.grace_seconds,
+                        initial=quota,
+                        poll_seconds=config.poll_seconds,
+                        user_input=user_input,
+                    )
+                else:
+                    ready = _sleep_with_proxy(pty, stop, wake_at, user_input)
+                    if not ready and user_input.is_set():
+                        _log("[recharge-ai-task] Manual terminal input cancelled Recharge's pending continuation.")
+                        ready = None
+                if ready is None:
+                    return
             if not ready:
                 _log(f"[recharge-ai-task] {t('cli.exited_before_continue')}")
                 stop.set()
                 return
 
+            if user_input.is_set():
+                _log("[recharge-ai-task] Manual terminal input cancelled Recharge's pending continuation.")
+                return
             if config.provider == "claude":
                 watcher.reset()
             _submit(pty, prompt, config.enter_presses, config.key_delay, carriage_return=config.provider in ("claude", "gemini", "antigravity", "opencode"))
@@ -393,11 +448,12 @@ def run_wrapper(config: WrapperConfig) -> int:
 
         def write(self, data):
             user_input.set()
+            stop.wake()
             if observation:
                 observation.update("cancelled" if waiting_for_reset else "running")
             pty.write(data)
 
-    stdin_pty = InputProxy() if config.provider in ("claude", "muse", "gemini", "antigravity", "opencode") else pty
+    stdin_pty = InputProxy()
     stdin_thread = threading.Thread(target=forward_stdin, args=(stdin_pty, stop), daemon=True)
     reader_thread = threading.Thread(target=reader, daemon=True)
 

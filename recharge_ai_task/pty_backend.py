@@ -60,9 +60,14 @@ def forward_stdin(pty: PtySession, stop: StopEvent) -> None:
     _forward(pty, stop)
 
 
-def sleep_with_proxy(pty: PtySession, stop: StopEvent, wake_at: int) -> bool:
+def sleep_with_proxy(
+    pty: PtySession,
+    stop: StopEvent,
+    wake_at: int,
+    user_input: threading.Event | None = None,
+) -> bool:
     if sys.platform == "win32":
         from .pty_win import sleep_with_proxy as _sleep
     else:
         from .pty_unix import sleep_with_proxy as _sleep
-    return _sleep(pty, stop, wake_at)
+    return _sleep(pty, stop, wake_at, user_input)

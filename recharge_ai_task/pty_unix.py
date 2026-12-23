@@ -160,8 +160,15 @@ def forward_stdin(pty: UnixPtySession, stop: StopEvent) -> None:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
-def sleep_with_proxy(pty: UnixPtySession, stop: StopEvent, wake_at: int) -> bool:
+def sleep_with_proxy(
+    pty: UnixPtySession,
+    stop: StopEvent,
+    wake_at: int,
+    user_input: threading.Event | None = None,
+) -> bool:
     while not stop.is_set() and pty.isalive():
+        if user_input is not None and user_input.is_set():
+            return False
         remaining = wake_at - int(time.time())
         if remaining <= 0:
             return True
@@ -169,5 +176,7 @@ def sleep_with_proxy(pty: UnixPtySession, stop: StopEvent, wake_at: int) -> bool
         if data:
             sys.stdout.write(data)
             sys.stdout.flush()
+        if user_input is not None and user_input.is_set():
+            return False
         stop.wait(min(1.0, float(remaining)))
     return pty.isalive() and not stop.is_set()
