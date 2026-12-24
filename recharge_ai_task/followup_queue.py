@@ -688,6 +688,18 @@ def push_codex_native_queue(
         if goal_state is not None and parse_task_status(goal_state) in _NATIVE_QUEUE_BLOCKED_GOAL_STATUSES:
             return DispatchOutcome(item, "skipped", f"Codex goal is {goal_state}; waiting before native queue push.")
 
+    from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
+    gate = evaluate_execution_gate(
+        ExecutionContext(
+            target=live,
+            action="followup",
+            manual=(source == "manual"),
+        )
+    )
+    blocking = tuple(r for r in gate.reasons if r is not BlockReason.SESSION_BUSY)
+    if blocking:
+        return DispatchOutcome(item, "skipped", gate.detail)
+
     claimed = _claim_item(item.id)
     if claimed is None:
         return DispatchOutcome(item, "skipped", "Queued item is already being handled.")
@@ -752,7 +764,14 @@ def push_ready_native_followups(target, *, source: str = "automatic", require_ac
 
 def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automatic") -> DispatchOutcome:
     from .goal_control import NativeGoals
+    from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
     from .target_delivery import _send_thread, recover_target
+
+    gate = evaluate_execution_gate(
+        ExecutionContext(target=live, action="followup", manual=(source == "manual"))
+    )
+    if not gate.allowed:
+        return DispatchOutcome(item, "skipped", gate.detail)
 
     action = "followup_goal" if item.kind == "goal" else "followup_prompt"
     claimed = _claim_item(item.id)
@@ -815,7 +834,14 @@ def _dispatch_session_watched(
     enter_presses: int = 1,
     key_delay: float = 0.12,
 ) -> DispatchOutcome:
+    from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
     from .session_delivery import continue_session
+
+    gate = evaluate_execution_gate(
+        ExecutionContext(target=live, action="followup", manual=(source == "manual"))
+    )
+    if not gate.allowed:
+        return DispatchOutcome(item, "skipped", gate.detail)
 
     action = "followup_goal" if item.kind == "goal" else "followup_prompt"
     claimed = _claim_item(item.id)

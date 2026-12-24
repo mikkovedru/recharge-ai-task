@@ -254,11 +254,23 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                 last_active_at=fingerprint,
                 error_signature=f"{config.provider}:quota",
             )
-            eligible, _reason = retry_store.is_eligible(target.key, failure_id=failure_id, now=now)
+            eligible, retry_reason = retry_store.is_eligible(target.key, failure_id=failure_id, now=now)
             if (target.key in delivered and delivered[target.key] == fingerprint) \
-                    or not eligible \
                     or parse_task_status(fresh.task_status) != TaskStatus.ERROR \
                     or limit_state(fresh) != "quota":
+                pending_since.pop(target.key, None)
+                continue
+            from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
+            gate = evaluate_execution_gate(
+                ExecutionContext(
+                    target=fresh,
+                    action="prompt",
+                    expected_cwd=target.cwd,
+                    active_retry_backoff=not eligible,
+                    retry_detail=retry_reason,
+                )
+            )
+            if not gate.allowed:
                 pending_since.pop(target.key, None)
                 continue
             since = pending_since.setdefault(target.key, now)
@@ -629,18 +641,28 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                         continue
                 state.in_flight = (target.key, target.title, target.project_name)
                 checkpoint()
-                from .session_catalog import quota_profile_matches
-                profile_matches = (
-                    quota_profile_matches(target, current_profile=config.profile)
-                    if active_codex_profile
-                    else quota_profile_matches(target)
+                from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
+                gate = evaluate_execution_gate(
+                    ExecutionContext(
+                        target=target,
+                        action="goal" if target.send_goal and not target.send_prompt else "prompt",
+                        quota_known=True,
+                        current_profile=config.profile if active_codex_profile else "",
+                    )
                 )
-                if not profile_matches:
+                if not gate.allowed:
                     from .activity import record
                     from .delivery_status import append_status
-                    detail = "This saved chat belongs to another provider profile; its quota was not checked. Restore that profile or choose a currently discovered chat."
-                    record(target, "automatic", "signals", "failed", append_status(detail, target))
-                    result = DeliveryResult(target, detail=detail, outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
+                    primary = gate.primary_reason
+                    if primary in (BlockReason.PROFILE_MISMATCH, BlockReason.CHANGED_PROJECT_PATH):
+                        record(target, "automatic", "signals", "failed", append_status(gate.detail, target))
+                        result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
+                    elif primary is BlockReason.UNRESOLVED_UNCERTAIN:
+                        record(target, "automatic", "signals", "uncertain", append_status(gate.detail, target))
+                        result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.UNCERTAIN)
+                    else:
+                        record(target, "automatic", "signals", "skipped", append_status(gate.detail, target))
+                        result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
                 elif target.new_chat is not None:
                     from .queued_chats import execute
                     result = execute(remaining_target(delivery_target), message, still_enabled=lambda: not stop.is_set(),

@@ -1,5 +1,11 @@
 """Unified task scheduling and lifecycle model across recovery, follow-ups, and new chats."""
 
+from .execution_gate import (
+    BlockReason,
+    ExecutionContext,
+    GateDecision,
+    evaluate_execution_gate,
+)
 from .lifecycle import (
     ScheduledTask,
     TaskLifecycleState,
@@ -13,11 +19,15 @@ from .lifecycle import (
 )
 
 __all__ = [
+    "BlockReason",
+    "ExecutionContext",
+    "GateDecision",
     "ScheduledTask",
     "TaskLifecycleState",
     "TaskOperationKind",
     "VALID_LIFECYCLE_TRANSITIONS",
     "collect_scheduled_tasks",
+    "evaluate_execution_gate",
     "followup_status_to_lifecycle",
     "outcome_to_lifecycle_state",
     "queued_chat_phase_to_lifecycle",
