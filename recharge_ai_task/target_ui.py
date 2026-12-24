@@ -243,7 +243,16 @@ class TargetPicker(Gtk.Window):
         self.settings_button = Gtk.Button(label="Settings…")
         self.settings_button.connect("clicked", self.settings)
         self.quota_button.set_halign(Gtk.Align.START)
-        self.monitoring_column.pack_start(self.quota_button, False, False, 0)
+        self.timeline_button = Gtk.Button(label="Timeline")
+        self.timeline_button.set_image(Gtk.Image.new_from_icon_name("document-open-recent-symbolic", Gtk.IconSize.BUTTON))
+        self.timeline_button.set_always_show_image(True)
+        self.timeline_button.set_tooltip_text("Show upcoming operations timeline (Ctrl+Shift+T)")
+        self.timeline_button.connect("clicked", self.open_timeline)
+        self.timeline_button.set_halign(Gtk.Align.START)
+        quota_actions_row = Gtk.Box(spacing=6)
+        quota_actions_row.pack_start(self.quota_button, False, False, 0)
+        quota_actions_row.pack_start(self.timeline_button, False, False, 0)
+        self.monitoring_column.pack_start(quota_actions_row, False, False, 0)
         dashboard_row = Gtk.Box(spacing=12)
         dashboard_row.pack_start(overview, True, True, 0)
         self.logo = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(
@@ -545,6 +554,8 @@ class TargetPicker(Gtk.Window):
         self.providers_button.add_accelerator("clicked", group, Gdk.KEY_r,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK, Gtk.AccelFlags.VISIBLE)
         self.pause_all_button.add_accelerator("clicked", group, Gdk.KEY_p,
+            Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
+        self.timeline_button.add_accelerator("clicked", group, Gdk.KEY_t,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
         for button,key,modifiers,tip in (
             (self.refresh_button,Gdk.KEY_r,Gdk.ModifierType.CONTROL_MASK,"Check chats and statuses (Ctrl+R)"),
@@ -1856,6 +1867,27 @@ class TargetPicker(Gtk.Window):
             targets=list(self.targets.values()),
             quotas=self.quotas,
             on_saved=saved,
+        )
+
+    def _quota_resets_map(self) -> dict[str, float]:
+        from .quota import quota_windows
+
+        now = time.time()
+        resets: dict[str, float] = {}
+        for provider, quota in self.quotas.items():
+            future = [float(w.resets_at) for w in quota_windows(quota) if getattr(w, "resets_at", None) and w.resets_at > now]
+            if future:
+                resets[provider] = min(future)
+        return resets
+
+    def open_timeline(self, *_):
+        from .timeline_ui import show_upcoming_timeline_dialog
+
+        return show_upcoming_timeline_dialog(
+            self,
+            config_loader=lambda: self.config,
+            quota_resets_provider=self._quota_resets_map,
+            storage_worker=self.storage_worker,
         )
 
     def copy_row(self, *_):

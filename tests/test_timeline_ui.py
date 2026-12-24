@@ -1,0 +1,154 @@
+"""Unit and Xvfb GTK GUI tests for the upcoming operations timeline."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from recharge_ai_task.scheduler.lifecycle import (
+    ScheduledTask,
+    TaskLifecycleState,
+    TaskOperationKind,
+)
+from recharge_ai_task.timeline_ui import (
+    TimelineRow,
+    build_timeline_rows,
+    format_timeline_when,
+    lifecycle_state_display,
+    operation_display_label,
+    timeline_summary_text,
+)
+
+
+def _task(
+    task_id: str,
+    *,
+    provider: str = "codex",
+    op: TaskOperationKind = TaskOperationKind.SEND_MESSAGE,
+    state: TaskLifecycleState = TaskLifecycleState.READY,
+    title: str = "Demo chat",
+    scheduled_at: float | None = None,
+    conditions: tuple[str, ...] = ("Ready",),
+    source: str = "recovery",
+) -> ScheduledTask:
+    return ScheduledTask(
+        task_id=task_id,
+        operation=op,
+        state=state,
+        provider=provider,
+        profile="/tmp",
+        session_key=f"{provider}:{task_id}",
+        title=title,
+        scheduled_at=scheduled_at,
+        conditions=conditions,
+        source=source,
+    )
+
+
+def test_format_when_operation_and_state_displays():
+    now = 1_700_000_000.0
+    assert format_timeline_when(None, TaskLifecycleState.READY, now=now) == ("Now (ready)", now)
+    assert format_timeline_when(None, TaskLifecycleState.WAITING_FOR_CONDITIONS, now=now)[0] == "Waiting for condition"
+    assert format_timeline_when(now - 5, TaskLifecycleState.READY, now=now)[0] == "Now (ready)"
+    assert format_timeline_when(now - 5, TaskLifecycleState.WAITING_FOR_CONDITIONS, now=now)[0] == "Due now"
+    text_5m, ts_5m = format_timeline_when(now + 300, TaskLifecycleState.WAITING_FOR_CONDITIONS, now=now)
+    assert text_5m.startswith("In 5m (") and ts_5m == now + 300
+    assert format_timeline_when(now + 7200, TaskLifecycleState.WAITING_FOR_CONDITIONS, now=now)[0].startswith("In 2h (")
+    assert format_timeline_when(now + 172800, TaskLifecycleState.WAITING_FOR_CONDITIONS, now=now)[0].startswith("In 2d (")
+
+    assert operation_display_label(TaskOperationKind.SEND_MESSAGE) == "Send message"
+    assert operation_display_label(TaskOperationKind.RESUME_GOAL) == "Resume goal"
+    assert operation_display_label(TaskOperationKind.CREATE_CHAT) == "Create chat"
+    assert operation_display_label(TaskOperationKind.PUSH_NATIVE_QUEUE) == "Push native queue"
+
+    assert lifecycle_state_display(TaskLifecycleState.READY) == ("Ready", "success")
+    assert lifecycle_state_display(TaskLifecycleState.WAITING_FOR_CONDITIONS) == ("Waiting", "warning")
+    assert lifecycle_state_display(TaskLifecycleState.UNCERTAIN) == ("Uncertain", "error")
+    assert lifecycle_state_display(TaskLifecycleState.DISPATCHED) == ("Dispatched", "info")
+    assert lifecycle_state_display(TaskLifecycleState.QUEUED) == ("Queued", "muted")
+
+
+def test_build_timeline_rows_sorting_filtering_and_summary():
+    now = 1_700_000_000.0
+    tasks = [
+        _task("t-wait", provider="claude", state=TaskLifecycleState.WAITING_FOR_CONDITIONS, scheduled_at=None, conditions=("Provider paused",)),
+        _task("t-later", provider="codex", op=TaskOperationKind.PUSH_NATIVE_QUEUE, state=TaskLifecycleState.WAITING_FOR_CONDITIONS, scheduled_at=now + 600, conditions=("Waiting for quota reset", "Retry backoff")),
+        _task("t-now", provider="codex", state=TaskLifecycleState.READY, scheduled_at=now, title="Ready chat"),
+    ]
+    rows = build_timeline_rows(tasks, now=now)
+    assert [r.task_id for r in rows] == ["t-now", "t-later", "t-wait"]
+    assert all(isinstance(r, TimelineRow) for r in rows)
+    assert "Waiting for quota reset · Retry backoff" == rows[1].conditions_text
+    assert "Provider paused" in rows[2].tooltip_text
+    assert timeline_summary_text(rows) == "3 upcoming operations: 1 ready, 2 waiting"
+    assert timeline_summary_text([]) == "No upcoming operations scheduled"
+
+    claude_only = build_timeline_rows(tasks, provider_filter="claude", now=now)
+    assert [r.task_id for r in claude_only] == ["t-wait"]
+    assert timeline_summary_text(claude_only) == "1 upcoming operation: 1 waiting"
+
+
+@pytest.mark.skipif(os.environ.get("RECHARGE_AI_TASK_GUI_TESTS") != "1", reason="Requires GTK/X11")
+def test_gtk_timeline_button_dialog_filter_refresh_and_escape():
+    from test_monitoring_status_ui import run_gui
+
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+from recharge_ai_task.timeline_ui import UpcomingTimelineDialog
+
+tmp = config_dir()
+claude_path = tmp / "11111111-1111-4111-8111-111111111111.jsonl"
+claude_path.write_text("{}")
+claude_chat = Target(
+    "session", "11111111-1111-4111-8111-111111111111", "Claude Chat",
+    instance=str(tmp), endpoint=str(claude_path), cwd=str(tmp),
+    provider="claude", send_prompt=True, send_goal=False,
+    task_status="Saved", goal_status="Unavailable",
+)
+new_chat = Target(
+    "new_chat", "22222222-2222-4222-8222-222222222222", "Queued New Chat",
+    instance=str(tmp), cwd=str(tmp), provider="codex",
+    task_status="Queued", goal_status="No goal", send_prompt=True, send_goal=False,
+    new_chat={"prompt": "Start work"},
+)
+target_ui.discover_targets = lambda: Inventory([a, claude_chat, new_chat], providers=("codex", "claude"), installed_providers=("codex", "claude"))
+
+w = make()
+try:
+    assert "Ctrl+Shift+T" in (w.timeline_button.get_tooltip_text() or "")
+    w.update_recipient(a)
+    w.update_recipient(claude_chat)
+    w.update_recipient(new_chat)
+    fq.add_followup(a, kind="message", text="After turn task")
+
+    w.timeline_button.clicked()
+    w.flush_storage_worker(timeout=2.0)
+    pump(w)
+    dlg = w.timeline_dialog
+    assert isinstance(dlg, UpcomingTimelineDialog) and not dlg.closed
+    view = dlg.timeline_view
+    # Reuse existing window instance.
+    assert w.open_timeline() is dlg
+
+    assert len(view.rows) >= 3
+    ops = {r.operation_label for r in view.rows}
+    assert "Send message" in ops or "Push native queue" in ops
+    assert "Create chat" in ops
+
+    view.provider_filter.set_active_id("claude"); pump(w)
+    assert view.rows and all(r.provider == "claude" for r in view.rows)
+
+    view.provider_filter.set_active_id("all")
+    view.refresh_button.clicked(); pump(w)
+    assert any(r.provider == "codex" for r in view.rows)
+
+    # Escape closes dialog.
+    esc = Gdk.EventKey()
+    esc.type = Gdk.EventType.KEY_PRESS
+    esc.keyval = Gdk.KEY_Escape
+    esc.state = 0
+    assert dlg._on_key_press(dlg, esc) is True
+    assert dlg.closed is True
+finally:
+    w.destroy()
+''')
