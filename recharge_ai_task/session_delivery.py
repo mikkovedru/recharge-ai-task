@@ -27,6 +27,7 @@ from .domain.errors import (
     SessionBusy,
 )
 from .domain.timeouts import DEFAULT_TIMEOUTS, HEADLESS_SESSION_TIMEOUTS
+from .provider_registry import assert_safe_provider_command, get_provider_adapter
 from .session_catalog import validate_session
 
 _log = logging.getLogger("recharge-ai-task.session_delivery")
@@ -487,7 +488,9 @@ def _antigravity_delivery_confirmed(before, after):
 
 
 def _acp_permission_response(req_id, params):
-    """Decline interactive permission prompts without hanging or escalating privileges."""
+    """Decline interactive permission prompts per the adapter permission contract."""
+    if not get_provider_adapter("antigravity").permission_contract.reject_interactive_permission_prompts:
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}}
     options = (params or {}).get("options") if isinstance(params, dict) else None
     if isinstance(options, list):
         for opt in options:
@@ -551,6 +554,7 @@ def _continue_antigravity_acp(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOU
         cli_log = filename[:-4] + "-cli.log"
         try:
             args, env = antigravity_acp_command(fresh, log_file=cli_log)
+            assert_safe_provider_command("antigravity", args)
             output = os.fdopen(descriptor, "w", encoding="utf-8")
         except Exception:
             try:
@@ -947,6 +951,7 @@ def _continue_opencode_run(fresh, message, *, timeout, claim):
         os.close(claim)
         raise
     args = [executable, "run", "--session", fresh.id, "--format", "json", *prompt_args]
+    assert_safe_provider_command("opencode", args)
     env = _opencode_env(fresh)
     directory = config_dir() / "session-runs"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -1029,6 +1034,7 @@ def _continue_opencode(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOUTS.comp
         if active_session(fresh):
             raise SessionBusy("This OpenCode chat is already open or running; use its existing terminal")
         args, env = session_command(fresh, message=message)
+        assert_safe_provider_command(fresh.provider, args)
         directory = config_dir() / "session-runs"
         directory.mkdir(mode=0o700, exist_ok=True)
         claim = _claim_session(fresh, directory)
@@ -1085,6 +1091,7 @@ def _continue_gemini(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOUTS.comple
         if active_session(fresh):
             raise SessionBusy("This Gemini chat is already open or running; use its existing terminal")
         args, env = session_command(fresh, message=message)
+        assert_safe_provider_command(fresh.provider, args)
         directory = config_dir() / "session-runs"
         directory.mkdir(mode=0o700, exist_ok=True)
         claim = _claim_session(fresh, directory)
@@ -1213,6 +1220,7 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
                 raise SessionBusy("Another headless continuation is already running for this Antigravity chat")
             raise SessionBusy("This provider already has a live session in this project; use its existing terminal")
         args, env = session_command(fresh, message=message)
+        assert_safe_provider_command(fresh.provider, args)
         directory = config_dir() / "session-runs"
         directory.mkdir(mode=0o700, exist_ok=True)
         claim = _claim_session(fresh, directory)

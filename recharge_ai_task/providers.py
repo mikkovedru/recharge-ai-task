@@ -5,6 +5,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 from .config import AppConfig, PROVIDERS, TERMINAL_PROVIDERS
+from .provider_registry import PROVIDER_REGISTRY, get_provider_adapter, provider_capabilities
 from .targets import Inventory, discover_targets, codex_home, discover_windows
 
 
@@ -17,21 +18,15 @@ def _gemini_data_present():
 
 def installed_providers(config=None):
     config = config or AppConfig.load()
-    from .quota import discover_codex
-    from .claude import discover_claude, claude_home
-    from .muse import discover_muse
+    from .claude import claude_home
     from .session_catalog import muse_home
-    from .opencode import discover_opencode
-    from .google_ai import discover_google_cli
     from .antigravity import antigravity_app_home, antigravity_cli_home
     roots = {"codex": codex_home(), "claude": claude_home(), "muse": muse_home(), "opencode": Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "opencode"}
-    discover = {"codex": discover_codex, "claude": discover_claude, "muse": discover_muse, "opencode": discover_opencode}
-    discover.update(gemini=lambda path: discover_google_cli("gemini", path),
-                    antigravity=lambda path: discover_google_cli("antigravity", path))
     result = {}
     for provider in PROVIDERS:
+        adapter = get_provider_adapter(provider)
         try:
-            executable = discover[provider](getattr(config, provider + "_path"))
+            executable = adapter.discover_executable(getattr(config, provider + "_path") or "")
         except Exception:
             executable = None
         if provider == "gemini":
@@ -40,7 +35,7 @@ def installed_providers(config=None):
             present = bool(executable or antigravity_cli_home().is_dir() or antigravity_app_home().is_dir())
         else:
             present = bool(executable or roots[provider].is_dir())
-        if not present and provider not in ("muse", "opencode", "gemini", *TERMINAL_PROVIDERS):
+        if not present and adapter.capabilities.desktop_delivery and provider not in TERMINAL_PROVIDERS:
             try:
                 present = bool(discover_windows(provider))
             except Exception:
@@ -56,7 +51,7 @@ def discover_all_targets(*, check_versions=False):
     for provider, executable in available.items():
         if executable:
             installed.append(provider)
-        elif provider not in ("muse", "opencode", "gemini", *TERMINAL_PROVIDERS):
+        elif provider_capabilities(provider).desktop_delivery and provider not in TERMINAL_PROVIDERS:
             try:
                 if discover_windows(provider):
                     installed.append(provider)
@@ -88,7 +83,7 @@ def installation_details(available=None, installed=None):
         for provider, executable in available.items():
             if executable:
                 installed.add(provider)
-            elif provider not in ('muse', 'opencode', 'gemini', *TERMINAL_PROVIDERS):
+            elif provider in PROVIDER_REGISTRY and provider_capabilities(provider).desktop_delivery and provider not in TERMINAL_PROVIDERS:
                 try:
                     if discover_windows(provider):
                         installed.add(provider)

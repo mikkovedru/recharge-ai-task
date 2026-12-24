@@ -77,6 +77,7 @@ class DispatchOutcome:
 
 def provider_queue_capability(target) -> QueueCapability:
     """Report verified follow-up queue support for a target."""
+    from .provider_registry import get_provider_adapter
     if target is None:
         return QueueCapability(False, False, False, False, "", "Select a chat in Targets & actions to queue follow-ups.")
     if target.provider in TERMINAL_PROVIDERS:
@@ -84,40 +85,45 @@ def provider_queue_capability(target) -> QueueCapability:
             False, False, False, False, "",
             "Terminal-only providers do not expose dashboard chat status for follow-up queues.",
         )
+    try:
+        adapter = get_provider_adapter(target.provider)
+    except UnsupportedCapability:
+        return QueueCapability(False, False, False, False, "", "This target does not support follow-up queues.")
+    caps = adapter.capabilities
     if target.kind == "window":
         return QueueCapability(
             False, False, False, False, "",
             "Window targets cannot verify when a chat finishes; choose the chat ID row instead.",
         )
-    if target.kind == "new_chat" and target.provider not in ("codex", "antigravity"):
+    if target.kind == "new_chat" and not adapter.supports_followup_queue("new_chat"):
         return QueueCapability(
             False, False, False, False, "",
             "Queued follow-ups require a created chat ID; start the chat first and select its discovered session.",
         )
     if target.provider == "codex":
         return QueueCapability(
-            True, True, False, True,
+            True, caps.native_queue, False, caps.native_goals,
             "Codex native queue pushes follow-up messages while a turn is running (or right after Recharge starts one). Goals and after-goal items are dispatched by Recharge when the chat becomes idle.",
         )
     if target.provider == "antigravity":
         return QueueCapability(
-            True, False, False, True,
+            True, caps.native_queue, False, caps.native_goals,
             "Antigravity has no headless follow-up queue RPC. Recharge watches live session and /goal state while monitoring is on and sends the next item when ready.",
         )
     if target.provider in ("claude", "muse"):
         label = "Claude Code" if target.provider == "claude" else "Muse Code"
         return QueueCapability(
-            True, False, False, False,
+            True, caps.native_queue, False, caps.native_goals,
             f"{label} has no native follow-up queue or Goals API. Recharge watches session activity while monitoring is on and sends the next message once idle.",
         )
     if target.provider == "opencode":
         return QueueCapability(
-            True, False, False, False,
+            True, caps.native_queue, False, caps.native_goals,
             "OpenCode has no native follow-up queue or Goals. Recharge watches the saved session while monitoring is on and sends the next message once the chat is idle.",
         )
     if target.provider == "gemini":
         return QueueCapability(
-            True, False, False, False,
+            True, caps.native_queue, False, caps.native_goals,
             "Gemini CLI has no native follow-up queue or Goals. Recharge watches the saved session while monitoring is on and sends the next message once the chat is idle.",
         )
     return QueueCapability(False, False, False, False, "", "This target does not support follow-up queues.")

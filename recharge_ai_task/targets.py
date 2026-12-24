@@ -55,10 +55,12 @@ class Target:
             ("send_prompt", "send_goal", "custom_prompt", "custom_prompt_once", "prompt_limit", "goal_limit")})
 
     def signal_actions(self, legacy_goal=False):
-        goal_supported = (
-            self.provider == "codex"
-            or (self.provider == "antigravity" and self.kind in ("session", "new_chat"))
-        )
+        from .domain.errors import UnsupportedCapability
+        from .provider_registry import get_provider_adapter
+        try:
+            goal_supported = get_provider_adapter(self.provider).supports_goal(self.kind)
+        except UnsupportedCapability:
+            goal_supported = False
         default_goal = legacy_goal and self.kind in ("thread", "session")
         return (True if self.send_prompt is None else self.send_prompt,
                 (default_goal if self.send_goal is None else self.send_goal)

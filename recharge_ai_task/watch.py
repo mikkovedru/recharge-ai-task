@@ -13,13 +13,14 @@ from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
 from .desktop_input import DEFAULT_WINDOW_TITLES
-from .domain.errors import DeliveryUncertain, RechargeError, classify_execution_error
+from .domain.errors import DeliveryUncertain, RechargeError, UnsupportedCapability, classify_execution_error
 from .domain.outcomes import (
     FINAL_DELIVERY_OUTCOMES,
     RETRYABLE_DELIVERY_OUTCOMES,
     DeliveryOutcome,
 )
 from .domain.statuses import TaskStatus, parse_task_status
+from .provider_registry import provider_capabilities
 from .targets import Target, codex_home
 from .activity import target_label
 from .target_delivery import DeliveryResult, deliver_targets, recover_target, send_signals
@@ -277,14 +278,16 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         _log_status(f"[{config.provider.title()}] {message}")
     if config.provider == "all":
         return _run_provider_watches(config, stop)
-    if config.provider in ("opencode", "gemini"):
-        return _run_noquota_watch(config, stop)
     if config.provider in TERMINAL_PROVIDERS:
         from .google_ai import limitation
         status(limitation(config.provider))
         return 1
-    if config.provider not in ("codex", "claude", "muse", "antigravity"):
-        raise ValueError("Unknown AI provider")
+    try:
+        caps = provider_capabilities(config.provider)
+    except UnsupportedCapability as exc:
+        raise ValueError("Unknown AI provider") from exc
+    if not caps.shared_quota:
+        return _run_noquota_watch(config, stop)
     codex = None
     from .followup_queue import pending_target_keys, process_followups, push_ready_native_followups
     followup_keys = pending_target_keys()
@@ -600,7 +603,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 elif target.send_goal is not None or target.send_prompt is not None:
                     result = send_signals([remaining_target(delivery_target)], message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
-                elif config.goal_mode and config.provider in ("codex", "antigravity"):
+                elif config.goal_mode and provider_capabilities(config.provider).native_goals:
                     result = recover_target(delivery_target, message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)
                 else:
@@ -632,7 +635,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             checkpoint()
             from .delivery_status import append_status
             status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
-            if (result.outcome == DeliveryOutcome.ACCEPTED and result.target.provider == "codex"
+            if (result.outcome == DeliveryOutcome.ACCEPTED
+                    and provider_capabilities(result.target.provider).native_queue
                     and "goal" not in result.completed_actions and parse_task_status(result.target.goal_status) != TaskStatus.ACTIVE):
                 for outcome in push_ready_native_followups(result.target, source="automatic", require_active=False):
                     status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
@@ -658,7 +662,7 @@ def _run_provider_watches(config, stop):
     workers: list[tuple[str, str, str | None, tuple[Target, ...]]] = []
     for provider in providers:
         provider_targets = tuple(t for t in config.desktop_targets if t.provider == provider)
-        if provider != "codex":
+        if not provider_capabilities(provider).multiple_profiles:
             workers.append((provider, provider, None, provider_targets))
             continue
         groups: dict[str, list[Target]] = {}

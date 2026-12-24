@@ -14,6 +14,7 @@ import uuid
 from .config import AppConfig, PROVIDERS, PROVIDER_LABELS
 from .domain.timeouts import HEADLESS_SESSION_TIMEOUTS
 from .model_options import opencode_cli_model, opencode_model_ref, validate_model_and_effort
+from .provider_registry import assert_safe_provider_command
 from .targets import Target, codex_home
 
 
@@ -244,6 +245,7 @@ def _create_antigravity(request, cwd, *, allocated=None, timeout=HEADLESS_SESSIO
     if effort:
         args += ["--effort", effort]
     args += ["--output-format", "stream-json", "--print=" + prompt]
+    assert_safe_provider_command("antigravity", args)
 
     home = antigravity_cli_home().resolve()
     env = {**os.environ, "ANTIGRAVITY_CLI_HOME": str(home)}
@@ -341,8 +343,10 @@ def _create_antigravity(request, cwd, *, allocated=None, timeout=HEADLESS_SESSIO
 def _opencode_api_call(executable, cwd, env, path, payload, *, timeout=90):
     """Call the V2 session API and return (returncode, data dict, detail text)."""
     import json as _json
+    cmd = [executable, "api", "post", path, "--data", _json.dumps(payload, ensure_ascii=False)]
+    assert_safe_provider_command("opencode", cmd)
     result = subprocess.run(
-        [executable, "api", "post", path, "--data", _json.dumps(payload, ensure_ascii=False)],
+        cmd,
         cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
         text=True, encoding="utf-8", errors="replace", timeout=timeout)
     data = {}
@@ -432,6 +436,7 @@ def _create_opencode(request, cwd, *, allocated=None, timeout=HEADLESS_SESSION_T
         if cli_model:
             run_args += ["--model", cli_model]
         run_args += ["--format", "json", *prompt_args]
+        assert_safe_provider_command("opencode", run_args)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
                 process = subprocess.Popen(
@@ -518,6 +523,7 @@ def _create_gemini(request, cwd, *, allocated=None, timeout=HEADLESS_SESSION_TIM
     if model:
         args += ["--model", model]
     args += ["--output-format", "stream-json", "-p", message]
+    assert_safe_provider_command("gemini", args)
     directory = config_dir() / "session-runs"
     directory.mkdir(mode=0o700, exist_ok=True)
     descriptor, filename = tempfile.mkstemp(
