@@ -176,6 +176,7 @@ class AppConfig:
     opencode_args: list[str] | None = None
     chat_provider_filter: str = "all"
     log_privacy_level: str = "standard"
+    retention_policy: dict | None = None
 
     @classmethod
     def _from_dict(cls, data: dict) -> AppConfig:
@@ -215,6 +216,7 @@ class AppConfig:
             opencode_args=data.get("opencode_args"),
             chat_provider_filter=data.get("chat_provider_filter") if data.get("chat_provider_filter") in ("all", *PROVIDERS) else "all",
             log_privacy_level=normalize_log_privacy_level(data.get("log_privacy_level")),
+            retention_policy=data.get("retention_policy") if isinstance(data.get("retention_policy"), dict) else None,
         )
 
     @classmethod
@@ -296,6 +298,10 @@ class AppConfig:
             finally:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
+
+    def effective_retention_policy(self):
+        from .storage.retention import RetentionPolicy
+        return RetentionPolicy.from_dict(self.retention_policy)
 
     def window_titles(self) -> tuple[str, ...]:
         if self.desktop_window_titles:

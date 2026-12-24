@@ -14,6 +14,13 @@ from .idempotency import (
     OperationKey,
     make_operation_key,
 )
+from .retention import (
+    RetentionPolicy,
+    RetentionReport,
+    StorageUsageSummary,
+    apply_retention,
+    inspect_storage,
+)
 
 __all__ = [
     "IdempotencyAlreadySatisfied",
@@ -21,7 +28,12 @@ __all__ = [
     "IdempotencyStore",
     "LEGACY_DB_TABLES",
     "OperationKey",
+    "RetentionPolicy",
+    "RetentionReport",
     "SCHEMA_VERSION",
+    "StorageUsageSummary",
+    "apply_retention",
+    "inspect_storage",
     "make_operation_key",
     "open_recharge_db",
     "recharge_db_path",

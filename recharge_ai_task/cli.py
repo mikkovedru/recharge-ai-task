@@ -297,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
   watch            Watch quota and signal saved desktop targets
   quota            Show current quota and reset times
   diagnostics      Export a sanitized JSON diagnostic bundle
+  storage          Inspect local storage usage and run retention cleanup
   configure        Configure command-line settings
 
 Use {PROG} COMMAND --help for command options.
@@ -314,7 +315,7 @@ Use recharge-ai-task --uninstall for Debian package removal (Linux)."""
     if (
         not _requests_help(argv)
         and sys.stdin.isatty()
-        and (not argv or argv[0] not in {"configure", "quota", "targets", "diagnostics", "help", "-h", "--help"})
+        and (not argv or argv[0] not in {"configure", "quota", "targets", "diagnostics", "storage", "help", "-h", "--help"})
         and not config_path().exists()
     ):
         run_configure()
@@ -357,6 +358,50 @@ Use recharge-ai-task --uninstall for Debian package removal (Linux)."""
             ensure_private_file(out_path)
         else:
             print(payload)
+        return 0
+
+    if head == "storage":
+        from .storage.retention import apply_retention, inspect_storage
+
+        parser = argparse.ArgumentParser(prog=f"{PROG} storage")
+        parser.add_argument("--prune", action="store_true", help="Apply configured retention policy")
+        parser.add_argument("--dry-run", action="store_true", help="Report prunable items without deleting")
+        parser.add_argument("--vacuum", action="store_true", help="Compact SQLite database after pruning")
+        parser.add_argument("--json", action="store_true", help="Output result as JSON")
+        ns = parser.parse_args(tail)
+        if ns.prune:
+            report = apply_retention(dry_run=ns.dry_run, vacuum=ns.vacuum)
+            if ns.json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                mode = "Dry run" if report.dry_run else "Pruned"
+                print(
+                    f"{mode}: activity={report.activity_deleted}, "
+                    f"followups={report.completed_followups_deleted}, "
+                    f"tasks={report.completed_tasks_deleted}, "
+                    f"idempotency={report.resolved_idempotency_deleted}, "
+                    f"quota_obs={report.quota_observations_deleted}, "
+                    f"logs={report.process_logs_deleted}, "
+                    f"preserved_uncertain={report.preserved_uncertain_count}, "
+                    f"preserved_failed={report.preserved_failed_count}"
+                )
+        else:
+            summary = inspect_storage()
+            if ns.json:
+                print(json.dumps(summary.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"Database: {summary.db_path} ({summary.db_bytes} bytes, wal={summary.wal_bytes} bytes)\n"
+                    f"Process logs: {summary.process_log_files} files ({summary.process_log_bytes} bytes)\n"
+                    f"Rows: activity={summary.activity}, attempts={summary.attempts}, "
+                    f"followups(active={summary.followups_active}, completed={summary.followups_completed}, "
+                    f"failed={summary.followups_failed}, uncertain={summary.followups_uncertain}), "
+                    f"tasks(active={summary.tasks_active}, completed={summary.tasks_completed}, "
+                    f"uncertain={summary.tasks_uncertain}), "
+                    f"idempotency_uncertain={summary.idempotency_uncertain}, "
+                    f"quota_observations={summary.quota_observations}, "
+                    f"watch_state={summary.watch_state}, pings={summary.pings}"
+                )
         return 0
 
     if head == "configure":

@@ -240,8 +240,15 @@ class ActivityLog:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def record(self, target, source, action, status, detail="", message="", *, privacy_level=None):
+    def record(self, target, source, action, status, detail="", message="", *, privacy_level=None, max_rows=None):
         level = _resolve_privacy_level(privacy_level)
+        if max_rows is None:
+            try:
+                resolved_max_rows = AppConfig.load().effective_retention_policy().activity_max_rows
+            except Exception:
+                resolved_max_rows = 10_000
+        else:
+            resolved_max_rows = max(1, int(max_rows))
         safe_title = redact_secrets(target.title or "")
         safe_project = redact_secrets(target.project_name or "")
         safe_detail = sanitize_detail(detail)
@@ -251,7 +258,7 @@ class ActivityLog:
                 "INSERT INTO activity(created,title,source,action,status,detail,message,project_name,provider) VALUES (?,?,?,?,?,?,?,?,?)",
                 (time.time(), safe_title, source, action, status, safe_detail, safe_message, safe_project, target.provider),
             )
-            db.execute("DELETE FROM activity WHERE id <= (SELECT MAX(id)-1000 FROM activity)")
+            db.execute("DELETE FROM activity WHERE id <= (SELECT MAX(id)-? FROM activity)", (resolved_max_rows,))
 
     def read(self, after=0, limit=200):
         with closing(self._connect()) as db:
