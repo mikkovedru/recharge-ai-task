@@ -13,6 +13,14 @@ from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
+from .power import (
+    ClockDriftMonitor,
+    NetworkMonitor,
+    PowerPolicy,
+    SuspendInhibitor,
+    evaluate_power_policy,
+    read_power_status,
+)
 from .scheduler.budgets import (
     BudgetPolicy,
     evaluate_budget,
@@ -95,6 +103,7 @@ class WatchConfig:
     scope_checkpoint: Callable[[WatchConfig, WatchState], None] | None = None
     concurrency_policy: ConcurrencyPolicy | None = None
     budget_policy: BudgetPolicy | None = None
+    power_policy: PowerPolicy | None = None
 
 
 def _codex_worker_profile(target: Target) -> str:
@@ -207,9 +216,18 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                 "selected_goals": goals, "count_error": error, "poll_seconds": interval,
                 "quota_snapshot": None, "quota_error": LIMITATION}
 
+    active_nq_power = config.power_policy if config.power_policy is not None else PowerPolicy()
+    nq_clock = ClockDriftMonitor(
+        threshold_seconds=active_nq_power.clock_jump_threshold_seconds,
+        wall_clock=lambda: time.time(),
+        monotonic_clock=lambda: time.monotonic(),
+    )
+    nq_network = NetworkMonitor()
+
     status(t("watch.started"))
     status(f"{config.provider.title()} has no shared quota; resuming only quota/rate-limit-stopped chats after the grace period.")
-    while not stop.is_set():
+    try:
+      while not stop.is_set():
         live = live_targets()
         live_keys = {target.key for target in live}
         for key in tuple(pending_since):
@@ -226,9 +244,12 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
         now = time.time()
         noquota_max_concurrent: int | None = None
         noquota_budget: BudgetPolicy = config.budget_policy if config.budget_policy is not None else BudgetPolicy()
+        loop_power: PowerPolicy = config.power_policy if config.power_policy is not None else PowerPolicy()
         ordered_live = sort_targets_by_priority(live, noquota_budget) if noquota_budget.target_priorities else live
         admitted_nq_total = 0
         admitted_nq_by_project: dict[str, int] = {}
+        nq_power_checked = False
+        nq_power_blocked = ""
         ready_recoveries: list[tuple[Target, Target, str, object, str]] = []
         for target in ordered_live:
             if stop.is_set():
@@ -285,6 +306,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             )
             delivery_target = target.with_snapshot(refreshed)
             target_budget = noquota_budget
+            target_power = loop_power
             if config.settings_provider is not None:
                 try:
                     saved = config.settings_provider()
@@ -294,6 +316,9 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                     if config.budget_policy is None and callable(getattr(saved, "effective_budget_policy", None)):
                         target_budget = saved.effective_budget_policy()
                         noquota_budget = target_budget
+                    if config.power_policy is None and callable(getattr(saved, "effective_power_policy", None)):
+                        target_power = saved.effective_power_policy()
+                        loop_power = target_power
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
                     if latest is None or stop.is_set():
                         continue
@@ -319,6 +344,17 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                     pending_weekly=admitted_nq_total,
                     pending_project_daily=admitted_nq_by_project.get(project_key, 0),
                 )
+            if not target_power.is_default:
+                if not nq_power_checked:
+                    power_status = read_power_status(
+                        network_probe=nq_network.check_online if target_power.require_network else None,
+                        check_network=target_power.require_network,
+                    )
+                    power_ok, power_detail = evaluate_power_policy(target_power, power_status)
+                    nq_power_blocked = "" if power_ok else power_detail
+                    nq_power_checked = True
+            else:
+                nq_power_blocked = ""
             from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
             gate = evaluate_execution_gate(
                 ExecutionContext(
@@ -328,6 +364,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                     active_retry_backoff=not eligible,
                     retry_detail=retry_reason,
                     budget_decision=budget_decision,
+                    power_blocked_detail=nq_power_blocked,
                 )
             )
             if not gate.allowed:
@@ -393,12 +430,16 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                     delivered.pop(orig.key, None)
                 pending_since.pop(orig.key, None)
 
-            batch_results = coordinator.execute_batch(
-                [item[1] for item in ready_recoveries],
-                _run_noquota_item,
-                stop=stop,
-                on_result=_record_noquota_result,
-            )
+            with SuspendInhibitor(
+                enabled=loop_power.inhibit_suspend_during_delivery,
+                reason=f"Delivering {config.provider} recovery",
+            ):
+                batch_results = coordinator.execute_batch(
+                    [item[1] for item in ready_recoveries],
+                    _run_noquota_item,
+                    stop=stop,
+                    on_result=_record_noquota_result,
+                )
             executed_keys = {dt.key for dt, _res in batch_results}
             cancelled_any = False
             for orig, dt, _msg, _fresh, _fid in ready_recoveries:
@@ -413,6 +454,16 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
         if config.checkpoint:
             config.checkpoint(state)
         stop.wait(interval)
+        active_nq_power = loop_power
+        nq_clock.threshold_seconds = active_nq_power.clock_jump_threshold_seconds
+        jump = nq_clock.check(expected_interval=interval)
+        if jump is not None:
+            status(f"Clock change detected ({jump.kind}); recalculating schedule.")
+        if active_nq_power.require_network and nq_network.check_reconnected():
+            status("Network reconnected; refreshing session status.")
+    finally:
+        if config.checkpoint:
+            config.checkpoint(state)
     return 0
 
 
@@ -509,14 +560,29 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 "selected_goals": selected_goals, "count_error": error, "poll_seconds": interval,
                 "quota_snapshot": quota_to_snapshot(last_quota) if last_quota is not None else None, "quota_error": quota_error}
 
+    active_power: PowerPolicy = config.power_policy if config.power_policy is not None else PowerPolicy()
+    clock_monitor = ClockDriftMonitor(
+        threshold_seconds=active_power.clock_jump_threshold_seconds,
+        wall_clock=lambda: time.time(),
+        monotonic_clock=lambda: time.monotonic(),
+    )
+    network_monitor = NetworkMonitor()
+
     def wait(seconds, phase):
         state.progress = observation(phase, time.time() + seconds)
         checkpoint()
         stop.wait(seconds)
+        clock_monitor.threshold_seconds = active_power.clock_jump_threshold_seconds
+        jump = clock_monitor.check(expected_interval=seconds)
+        if jump is not None:
+            status(f"Clock change detected ({jump.kind}); recalculating schedule and rechecking quota.")
+        if active_power.require_network and network_monitor.check_reconnected():
+            status("Network reconnected; refreshing quota status.")
 
     status(t("watch.started"))
 
-    while not stop.is_set():
+    try:
+      while not stop.is_set():
         state.progress = observation("checking_quota")
         try:
             if config.provider == "claude":
@@ -681,7 +747,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             wait(interval, "monitoring")
             continue
 
-        remaining = state.wake_at - time.time()
+        remaining = clock_monitor.remaining_seconds(state.wake_at)
         if remaining > 0:
             wait(min(interval, remaining), "grace_period")
             continue
@@ -689,6 +755,9 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         state.progress = observation("delivering")
         live_max_concurrent: int | None = None
         active_budget: BudgetPolicy = config.budget_policy if config.budget_policy is not None else BudgetPolicy()
+        loop_power: PowerPolicy = config.power_policy if config.power_policy is not None else active_power
+        power_checked = False
+        power_blocked_detail = ""
         remaining_pct = quota_remaining_percent(last_quota)
         if state.seen_resets:
             latest_reset = max(state.seen_resets, key=lambda pair: (pair[1], pair[0]))
@@ -725,6 +794,9 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     if config.budget_policy is None and callable(getattr(saved, "effective_budget_policy", None)):
                         target_budget = saved.effective_budget_policy()
                         active_budget = target_budget
+                    if config.power_policy is None and callable(getattr(saved, "effective_power_policy", None)):
+                        loop_power = saved.effective_power_policy()
+                        active_power = loop_power
                     monitored_keys = {t.key for t in saved.monitored_targets(config.provider)}
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
                 except (OSError, ValueError, RuntimeError) as exc:
@@ -769,6 +841,17 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     pending_weekly=admitted_total,
                     pending_project_daily=admitted_by_project.get(project_key, 0),
                 )
+            if not loop_power.is_default:
+                if not power_checked:
+                    power_status = read_power_status(
+                        network_probe=network_monitor.check_online if loop_power.require_network else None,
+                        check_network=loop_power.require_network,
+                    )
+                    power_ok, power_detail = evaluate_power_policy(loop_power, power_status)
+                    power_blocked_detail = "" if power_ok else power_detail
+                    power_checked = True
+            else:
+                power_blocked_detail = ""
             from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
             gate = evaluate_execution_gate(
                 ExecutionContext(
@@ -777,6 +860,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     quota_known=True,
                     current_profile=config.profile if active_codex_profile else "",
                     budget_decision=budget_decision,
+                    power_blocked_detail=power_blocked_detail,
                 )
             )
             if not gate.allowed:
@@ -900,12 +984,16 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     state.in_flight = next(iter(active_in_flight.values()), None)
                     checkpoint()
 
-            batch_results = coordinator.execute_batch(
-                ready_targets,
-                _execute_ready,
-                stop=stop,
-                on_result=_record_ready_result,
-            )
+            with SuspendInhibitor(
+                enabled=loop_power.inhibit_suspend_during_delivery,
+                reason=f"Delivering {config.provider} recovery",
+            ):
+                batch_results = coordinator.execute_batch(
+                    ready_targets,
+                    _execute_ready,
+                    stop=stop,
+                    on_result=_record_ready_result,
+                )
             from .delivery_status import append_status
             for _target, result in batch_results:
                 status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
@@ -920,6 +1008,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         if not state.pending:
             state.expected_reset_at = min((w.resets_at for w in windows if w.resets_at > checked_at), default=None)
         wait(interval, "retry_pending" if state.pending else "monitoring")
+    finally:
+        checkpoint()
 
     return 0
 

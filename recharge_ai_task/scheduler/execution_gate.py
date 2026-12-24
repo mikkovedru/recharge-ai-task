@@ -32,6 +32,7 @@ class BlockReason(str, Enum):
     BUDGET_EXCEEDED = "budget_exceeded"
     QUIET_HOURS = "quiet_hours"
     QUOTA_RESERVE = "quota_reserve"
+    POWER_POLICY = "power_policy"
 
     def __str__(self) -> str:
         return self.value
@@ -68,6 +69,7 @@ class ExecutionContext:
     retry_detail: str = ""
     require_live_status: bool = False
     budget_decision: BudgetDecision | None = None
+    power_blocked_detail: str = ""
 
 
 _APPROVAL_STATUSES = frozenset({
@@ -192,6 +194,10 @@ def evaluate_execution_gate(ctx: ExecutionContext) -> GateDecision:
             ctx.budget_decision.detail
             or f"Delivery budget withheld ({ctx.budget_decision.reason})."
         )
+
+    if not ctx.manual and ctx.power_blocked_detail:
+        reasons.append(BlockReason.POWER_POLICY)
+        notes.append(ctx.power_blocked_detail)
 
     return GateDecision(
         allowed=not reasons,

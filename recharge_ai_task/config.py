@@ -190,6 +190,7 @@ class AppConfig:
     retention_policy: dict | None = None
     max_concurrent_deliveries: int = 2
     budget_policy: dict | None = None
+    power_policy: dict | None = None
 
     @classmethod
     def _from_dict(cls, data: dict) -> AppConfig:
@@ -232,6 +233,7 @@ class AppConfig:
             retention_policy=data.get("retention_policy") if isinstance(data.get("retention_policy"), dict) else None,
             max_concurrent_deliveries=normalize_max_concurrent_deliveries(data.get("max_concurrent_deliveries", 2)),
             budget_policy=data.get("budget_policy") if isinstance(data.get("budget_policy"), dict) else None,
+            power_policy=data.get("power_policy") if isinstance(data.get("power_policy"), dict) else None,
         )
 
     @classmethod
@@ -334,6 +336,10 @@ class AppConfig:
     def effective_budget_policy(self):
         from .scheduler.budgets import BudgetPolicy
         return BudgetPolicy.from_dict(self.budget_policy)
+
+    def effective_power_policy(self):
+        from .power import PowerPolicy
+        return PowerPolicy.from_dict(self.power_policy)
 
     def window_titles(self) -> tuple[str, ...]:
         if self.desktop_window_titles:
