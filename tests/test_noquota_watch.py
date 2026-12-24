@@ -73,6 +73,8 @@ def test_checkpoint_prevents_replaying_same_turn_after_restart(monitored, monkey
 
 
 def test_retryable_failure_can_retry(monitored, monkeypatch):
+    clock = [200.0]
+    monkeypatch.setattr(watch.time, 'time', lambda: clock[0])
     captured = []
     def send(targets, message, **kwargs):
         captured.append(targets[0])
@@ -80,6 +82,10 @@ def test_retryable_failure_can_retry(monitored, monkeypatch):
     monkeypatch.setattr(watch, 'send_signals', send)
     state = watch.WatchState()
     run_once(monitored, state=state)
+    # Immediate retry at the same timestamp is held back by durable backoff.
+    run_once(monitored, state=state)
+    assert len(captured) == 1
+    clock[0] += 6.0
     run_once(monitored, state=state)
     assert len(captured) == 2
 

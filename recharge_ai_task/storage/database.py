@@ -23,12 +23,13 @@ from ..fs_security import (
 
 _log = logging.getLogger("recharge-ai-task.storage")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _UNIFIED_STORE_TAG = "recharge_unified"
 _UNIFIED_SCHEMA_TAG = "recharge_unified_schema"
 _MIGRATION_BASE_SCHEMA = "0001_unified_schema"
 _MIGRATION_LEGACY_IMPORT = "0002_legacy_import"
 _MIGRATION_IDEMPOTENCY = "0003_idempotency_keys"
+_MIGRATION_RETRY_RECORDS = "0004_retry_records"
 
 _SCOPED_WATCH_STATE_RE = re.compile(
     r"^watch-state-([a-z0-9_]+)-([a-z0-9_]+)-([0-9a-f]{16})\.json$",
@@ -226,6 +227,21 @@ _SCHEMA_DDL: tuple[str, ...] = (
     )""",
     "CREATE INDEX IF NOT EXISTS idx_idempotency_scope_state ON idempotency_keys(scope_key, state)",
     "CREATE INDEX IF NOT EXISTS idx_idempotency_session_state ON idempotency_keys(session_key, state)",
+    """CREATE TABLE IF NOT EXISTS retry_records (
+        target_key TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        profile TEXT NOT NULL DEFAULT '',
+        failure_id TEXT NOT NULL,
+        failure_category TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at REAL NOT NULL DEFAULT 0.0,
+        provider_retry_hint REAL,
+        last_outcome TEXT NOT NULL DEFAULT '',
+        eligible INTEGER NOT NULL DEFAULT 1,
+        detail TEXT NOT NULL DEFAULT '',
+        updated_at REAL NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_retry_records_provider ON retry_records(provider, eligible, next_attempt_at)",
 )
 
 _REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
@@ -255,6 +271,7 @@ _REQUIRED_TABLES = frozenset({
     "watch_state",
     "quota_observations",
     "idempotency_keys",
+    "retry_records",
 })
 
 
@@ -314,6 +331,10 @@ def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
         (_MIGRATION_IDEMPOTENCY, time.time()),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
+        (_MIGRATION_RETRY_RECORDS, time.time()),
     )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

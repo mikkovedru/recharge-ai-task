@@ -21,8 +21,16 @@ from .retention import (
     apply_retention,
     inspect_storage,
 )
+from .retry_records import (
+    FailureCategory,
+    RetryRecord,
+    RetryStore,
+    classify_failure,
+    make_failure_id,
+)
 
 __all__ = [
+    "FailureCategory",
     "IdempotencyAlreadySatisfied",
     "IdempotencyRecord",
     "IdempotencyStore",
@@ -30,10 +38,14 @@ __all__ = [
     "OperationKey",
     "RetentionPolicy",
     "RetentionReport",
+    "RetryRecord",
+    "RetryStore",
     "SCHEMA_VERSION",
     "StorageUsageSummary",
     "apply_retention",
+    "classify_failure",
     "inspect_storage",
+    "make_failure_id",
     "make_operation_key",
     "open_recharge_db",
     "recharge_db_path",

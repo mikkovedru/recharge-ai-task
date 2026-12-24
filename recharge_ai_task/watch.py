@@ -117,6 +117,8 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
 
     from .followup_queue import pending_target_keys, process_followups
     from .session_catalog import quota_profile_matches, validate_session
+    from .storage.retry_records import RetryStore, make_failure_id
+    retry_store = RetryStore()
     if config.provider == "gemini":
         from .google_ai import gemini_session_limit_state, limitation
         LIMITATION = limitation("gemini")
@@ -235,7 +237,15 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             if not quota_profile_matches(fresh):
                 continue
             fingerprint = fresh.last_active_at
-            if (target.key in delivered and delivered[target.key] == fingerprint) or parse_task_status(fresh.task_status) != TaskStatus.ERROR \
+            failure_id = make_failure_id(
+                target.key,
+                last_active_at=fingerprint,
+                error_signature=f"{config.provider}:quota",
+            )
+            eligible, _reason = retry_store.is_eligible(target.key, failure_id=failure_id, now=now)
+            if (target.key in delivered and delivered[target.key] == fingerprint) \
+                    or not eligible \
+                    or parse_task_status(fresh.task_status) != TaskStatus.ERROR \
                     or limit_state(fresh) != "quota":
                 pending_since.pop(target.key, None)
                 continue
@@ -266,7 +276,16 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             result = send_signals([delivery_target], message,
                                   enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
             status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
-            if result.outcome in RETRYABLE_DELIVERY_OUTCOMES:
+            record = retry_store.record_attempt(
+                target.key,
+                provider=config.provider,
+                profile=fresh.instance or "",
+                failure_id=failure_id,
+                outcome=result.outcome,
+                detail=result.detail,
+                now=time.time(),
+            )
+            if record.eligible and result.outcome in RETRYABLE_DELIVERY_OUTCOMES:
                 delivered.pop(target.key, None)
             pending_since.pop(target.key, None)
         state.progress = observation(live, "monitoring", time.time() + interval)
