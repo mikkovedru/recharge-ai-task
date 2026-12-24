@@ -595,7 +595,9 @@ class TrayApp:
         )
         if needs_sync:
             try:
-                self._sync_saved_watch(AppConfig.load())
+                loaded_cfg = AppConfig.load()
+                self.config = loaded_cfg
+                self._sync_saved_watch(loaded_cfg)
                 tracker.mark_seen(revs)
                 self._last_config_stat = cfg_stat
             except Exception as exc:
@@ -604,7 +606,7 @@ class TrayApp:
         alive = thread is not None and thread.is_alive()
         from .tray_control import status_revision_metadata
         rev_meta = status_revision_metadata(snapshot=revs)
-        live_cfg = AppConfig.load()
+        live_cfg = self.config if self.config is not None else AppConfig.load()
         return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "antigravity_support": True, "opencode_support": True, "opencode_terminal_support": True, "gemini_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True, "followup_queue": True,
                 **rev_meta,
                 "global_paused": bool(live_cfg.global_paused),
