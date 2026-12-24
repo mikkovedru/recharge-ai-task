@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -18,9 +19,16 @@ from urllib.parse import quote
 
 import psutil
 
-from .codex_ipc import DeliveryUncertain
 from .config import AppConfig, config_dir
+from .domain.errors import (
+    DefinitiveRejection,
+    DeliveryUncertain,
+    ProviderUnavailable,
+    SessionBusy,
+)
 from .session_catalog import validate_session
+
+_log = logging.getLogger("recharge-ai-task.session_delivery")
 
 _lock = threading.RLock()
 _jobs = {}
@@ -528,7 +536,7 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
 
     with _lock:
         if active_session(fresh):
-            raise RuntimeError("Another headless continuation is already running for this Antigravity chat")
+            raise SessionBusy("Another headless continuation is already running for this Antigravity chat")
         directory = config_dir() / "session-runs"
         directory.mkdir(mode=0o700, exist_ok=True)
         claim = _claim_session(fresh, directory)
@@ -728,8 +736,8 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
                     "params": {"sessionId": fresh.id, "modeId": desired_mode},
                 })
                 wait_rpc(5, min(deadline, time.monotonic() + 5), "session/set_mode")
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError) as exc:
+                _log.debug("Ignoring optional Antigravity ACP mode switch failure: %s", exc)
     except Exception:
         _terminate_process(process)
         raise
@@ -744,9 +752,9 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
             "method": "session/prompt",
             "params": {"sessionId": fresh.id, "prompt": [{"type": "text", "text": message}]},
         })
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         _terminate_process(process)
-        raise RuntimeError(f"Could not submit prompt to Antigravity ACP: {exc}. See {filename}") from exc
+        raise ProviderUnavailable(f"Could not submit prompt to Antigravity ACP: {exc}. See {filename}") from exc
 
     while True:
         with cond:
@@ -757,7 +765,7 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
                         f"Antigravity ACP recorded user input before returning an error ({err_msg}). Check {filename} before retrying."
                     )
                 _terminate_process(process)
-                raise RuntimeError(f"Antigravity ACP rejected the continuation: {err_msg}. See {filename}")
+                raise DefinitiveRejection(f"Antigravity ACP rejected the continuation: {err_msg}. See {filename}")
             if state["accepted"]:
                 return f"Antigravity accepted the message in Desktop chat {fresh.id} via ACP"
             done = state["reader_done"]
@@ -808,8 +816,8 @@ def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1,
                     active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=3).strip()
                     if active == win.id:
                         _press_window_submit(win, "modEnter", 1, key_delay)
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError) as exc:
+                _log.debug("Ignoring optional Antigravity ACP mode switch failure: %s", exc)
         time.sleep(min(0.15, max(0.01, deadline - time.monotonic())))
 
     raise DeliveryUncertain(
@@ -827,7 +835,8 @@ def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12,
     try:
         desktop_sessions = _read_antigravity_sessions(antigravity_app_home(), desktop=True)
         matched = match_window_session(win.title, desktop_sessions)
-    except Exception:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        _log.debug("Could not match Antigravity desktop window to a saved session: %s", exc)
         matched = None
     if matched is not None and matched.endpoint and Path(matched.endpoint).is_file():
         return _send_and_verify_antigravity_window(
@@ -1011,13 +1020,13 @@ def _continue_opencode(fresh, message, *, timeout=300, manual=False):
     """
     from .opencode import user_message_count
     if not fresh.cwd or not Path(fresh.cwd).is_dir():
-        raise RuntimeError("This chat's project directory is unavailable")
+        raise DefinitiveRejection("This chat's project directory is unavailable")
     if not manual and fresh.task_status == "Running":
         from .target_delivery import DeliverySkipped
         raise DeliverySkipped("skip automatic message: task is already running", target=fresh)
     with _lock:
         if active_session(fresh):
-            raise RuntimeError("This OpenCode chat is already open or running; use its existing terminal")
+            raise SessionBusy("This OpenCode chat is already open or running; use its existing terminal")
         args, env = session_command(fresh, message=message)
         directory = config_dir() / "session-runs"
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -1033,7 +1042,7 @@ def _continue_opencode(fresh, message, *, timeout=300, manual=False):
                 raise DeliveryUncertain(
                     f"OpenCode may have admitted the message in chat {fresh.id} but the "
                     "confirmation timed out; check the chat before retrying.")
-            raise RuntimeError("OpenCode API confirmation timed out before the message was recorded.")
+            raise ProviderUnavailable("OpenCode API confirmation timed out before the message was recorded.")
         message_id = _opencode_api_result(result.stdout)
         if result.returncode == 0 and message_id:
             if before < 0 or _opencode_wait_recorded(fresh, before):
@@ -1050,7 +1059,7 @@ def _continue_opencode(fresh, message, *, timeout=300, manual=False):
         if _opencode_api_unsupported(detail):
             fallback_claim, claim = claim, None
             return _continue_opencode_run(fresh, message, timeout=timeout, claim=fallback_claim)
-        raise RuntimeError(
+        raise DefinitiveRejection(
             f"OpenCode API rejected the message{': ' + detail if detail else ''}")
     finally:
         if claim is not None:
@@ -1067,13 +1076,13 @@ def _continue_gemini(fresh, message, *, timeout=300, manual=False):
     """
     from .google_ai import gemini_user_count
     if not fresh.cwd or not Path(fresh.cwd).is_dir():
-        raise RuntimeError("This chat's project directory is unavailable")
+        raise DefinitiveRejection("This chat's project directory is unavailable")
     if not manual and fresh.task_status == "Running":
         from .target_delivery import DeliverySkipped
         raise DeliverySkipped("skip automatic message: task is already running", target=fresh)
     with _lock:
         if active_session(fresh):
-            raise RuntimeError("This Gemini chat is already open or running; use its existing terminal")
+            raise SessionBusy("This Gemini chat is already open or running; use its existing terminal")
         args, env = session_command(fresh, message=message)
         directory = config_dir() / "session-runs"
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -1137,23 +1146,23 @@ def _continue_gemini(fresh, message, *, timeout=300, manual=False):
             return f"Gemini accepted the message in saved chat {fresh.id}"
         rc = process.poll()
         if error and not user_seen:
-            raise RuntimeError(f"Gemini rejected the continuation: {error}. See {filename}")
+            raise DefinitiveRejection(f"Gemini rejected the continuation: {error}. See {filename}")
         if rc is not None:
             if recorded() and result_ok:
                 return f"Gemini accepted the message in saved chat {fresh.id}"
             if recorded():
-                raise RuntimeError(
+                raise DefinitiveRejection(
                     f"Gemini recorded the message in chat {fresh.id}, but the run failed"
                     f"{': ' + error if error else ''}. The message is visible in the chat; "
                     f"see {filename}")
-            raise RuntimeError(f"Gemini exited before prompt acceptance{': ' + error if error else ''}. See {filename}")
+            raise ProviderUnavailable(f"Gemini exited before prompt acceptance{': ' + error if error else ''}. See {filename}")
         if time.monotonic() >= deadline:
             _terminate_process(process)
             if recorded():
                 raise DeliveryUncertain(
                     f"Gemini recorded the message in chat {fresh.id} but acceptance was not "
                     f"confirmed in time; check the chat before retrying. See {filename}")
-            raise RuntimeError(f"Gemini timed out before recording the message. See {filename}")
+            raise ProviderUnavailable(f"Gemini timed out before recording the message. See {filename}")
         time.sleep(0.1)
 
 
@@ -1185,17 +1194,17 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
                 target=fresh,
             )
         if fresh.cwd and not Path(fresh.cwd).is_dir():
-            raise RuntimeError("This chat's project directory is unavailable")
+            raise DefinitiveRejection("This chat's project directory is unavailable")
         work_dir = fresh.cwd if fresh.cwd else str(Path.home())
     else:
         if not Path(fresh.cwd).is_dir():
-            raise RuntimeError("This chat's project directory is unavailable")
+            raise DefinitiveRejection("This chat's project directory is unavailable")
         work_dir = fresh.cwd
     with _lock:
         if active_session(fresh):
             if fresh.provider == "antigravity":
-                raise RuntimeError("Another headless continuation is already running for this Antigravity chat")
-            raise RuntimeError("This provider already has a live session in this project; use its existing terminal")
+                raise SessionBusy("Another headless continuation is already running for this Antigravity chat")
+            raise SessionBusy("This provider already has a live session in this project; use its existing terminal")
         args, env = session_command(fresh, message=message)
         directory = config_dir() / "session-runs"
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -1227,7 +1236,8 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
         return _wait_acceptance(fresh, message, process, filename, before, timeout)
     except (DeliveryUncertain, RuntimeError):
         raise
-    except Exception as exc:
+    except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError) as exc:
+        _log.warning("Could not read continuation acceptance log %s: %s", filename, exc)
         raise DeliveryUncertain(f"Continuation launched but acceptance could not be read. Check {filename} before retrying.") from exc
 
 

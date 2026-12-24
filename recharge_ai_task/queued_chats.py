@@ -3,11 +3,13 @@ from contextlib import closing
 from dataclasses import asdict, replace
 import json
 import sqlite3
+import subprocess
 import time
 import uuid
 
 from .config import AppConfig, config_dir, TERMINAL_PROVIDERS
-from .codex_ipc import DeliveryUncertain
+from .domain.errors import DeliveryUncertain, RechargeError, classify_execution_error
+from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import TaskStatus, status_label
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
 from .targets import Target
@@ -333,15 +335,23 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
             phase = "started"  # Completed work needs no outstanding initial signal.
         _update(target.key, phase=phase, actual=actual, completed=completed, detail=result.detail, owner=identity.pid, owner_created_at=identity.created_at)
         return replace(result, target=hydrate(target))
-    except Exception as exc:
-        uncertain = phase == "creating" or isinstance(exc, DeliveryUncertain) or getattr(exc, "attempted", False)
+    except DeliveryUncertain as exc:
+        if getattr(exc, "target", None):
+            actual = exc.target
+        _update(target.key, phase="uncertain", actual=actual, completed=completed, detail=str(exc), owner=identity.pid, owner_created_at=identity.created_at)
+        from .delivery_status import append_status
+        record(target, "automatic", "startup", "uncertain", append_status(str(exc), target))
+        return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+    except (RechargeError, OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        uncertain = phase == "creating" or getattr(exc, "attempted", False)
+        outcome = DeliveryOutcome.UNCERTAIN if uncertain else classify_execution_error(exc)
         phase = "uncertain" if uncertain else phase
         if getattr(exc, "target", None):
             actual = exc.target
         _update(target.key, phase=phase, actual=actual, completed=completed, detail=str(exc), owner=identity.pid, owner_created_at=identity.created_at)
         from .delivery_status import append_status
         record(target, "automatic", "startup", "uncertain" if uncertain else "failed", append_status(str(exc), target))
-        return DeliveryResult(target, False, str(exc), retryable=not uncertain, uncertain=uncertain)
+        return DeliveryResult(target, detail=str(exc), outcome=outcome)
     finally:
         with closing(_db()) as db, db:
             db.execute(

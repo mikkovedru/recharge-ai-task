@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -10,7 +11,17 @@ from pathlib import Path
 from dataclasses import dataclass, replace
 from contextlib import contextmanager
 
-from .codex_ipc import DesktopIPC, DeliveryUncertain
+from .codex_ipc import DesktopIPC
+from .domain.errors import (
+    DefinitiveRejection,
+    DeliveryUncertain,
+    ProfileMismatch,
+    ProviderUnavailable,
+    RechargeError,
+    SessionBusy,
+    UnsupportedCapability,
+    classify_execution_error,
+)
 from .domain.outcomes import (
     ActionOutcome,
     DeliveryOutcome,
@@ -115,7 +126,7 @@ def _owner_for_delivery(desktop, target):
             return desktop.owner(target.id)
         except RuntimeError as exc:
             if str(exc) != "no-client-found" or time.monotonic() >= deadline:
-                raise RuntimeError("Chat did not become available in the desktop") from exc
+                raise ProviderUnavailable("Chat did not become available in the desktop") from exc
             time.sleep(.3)
 
 
@@ -125,7 +136,7 @@ def _desktop_connection(target):
     endpoint = target.endpoint
     if not endpoint:
         if not target.instance or sys.platform != "linux":
-            raise RuntimeError("Codex desktop connection unavailable. Open the desktop app for this profile, then refresh targets")
+            raise ProviderUnavailable("Codex desktop connection unavailable. Open the desktop app for this profile, then refresh targets")
         from .desktop_router import ensure_router
         endpoint = ensure_router(target)
     desktop = DesktopIPC(endpoint, timeout=5)
@@ -147,7 +158,7 @@ def _desktop_connection(target):
 
 def _send_thread(target, text, *, manual=False, initial_goal=False):
     if target.provider != "codex":
-        raise ValueError(f"{target.provider.title()} targets do not support Codex thread delivery")
+        raise UnsupportedCapability(f"{target.provider.title()} targets do not support Codex thread delivery")
     with _desktop_connection(target) as desktop:
         owner = _owner_for_delivery(desktop, target)
         from .delivery_status import load_status, log_decision, with_snapshot
@@ -173,10 +184,10 @@ def _send_thread(target, text, *, manual=False, initial_goal=False):
                 desktop.steer(target.id, text, owner)
             else:
                 desktop.send(target.id, text, owner)
-        except Exception as exc:
+        except (DeliveryUncertain, RechargeError, OSError, ValueError, RuntimeError) as exc:
             try:
                 exc.target = target
-            except Exception:
+            except (AttributeError, TypeError):
                 pass
             raise
         return target
@@ -222,7 +233,7 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
                 action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
             )
         if goal_state == TaskStatus.UNAVAILABLE:
-            raise RuntimeError("Current Antigravity goal status is unavailable; no signal sent")
+            raise ProviderUnavailable("Current Antigravity goal status is unavailable; no signal sent")
         if goal_state == TaskStatus.PAUSED and not manual:
             detail = "Skipped — goal is paused"
             return DeliveryResult(
@@ -287,12 +298,20 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
         )
     except DeliverySkipped as exc:
         return DeliveryResult(exc.target or target, True, "Skipped — live status: " + str(exc), skipped=True, terminal_state=exc.terminal_state)
-    except (DeliveryUncertain, LimitReached) as exc:
-        return DeliveryResult(target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
-    except Exception as exc:
+    except DeliveryUncertain as exc:
+        return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+    except LimitReached as exc:
+        return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
+    except RechargeError as exc:
         unconfirmed = (actions is not None and "goal" not in actions.completed
                        and actions.outcomes.get("goal") in {"accepted", "uncertain"})
-        return DeliveryResult(target, False, str(exc), retryable=not unconfirmed, uncertain=unconfirmed)
+        outcome = DeliveryOutcome.UNCERTAIN if unconfirmed else classify_execution_error(exc)
+        return DeliveryResult(target, detail=str(exc), outcome=outcome)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        unconfirmed = (actions is not None and "goal" not in actions.completed
+                       and actions.outcomes.get("goal") in {"accepted", "uncertain"})
+        outcome = DeliveryOutcome.UNCERTAIN if unconfirmed else DeliveryOutcome.TEMPORARILY_WITHHELD
+        return DeliveryResult(target, detail=str(exc), outcome=outcome)
 
 
 def recover_target(target, text, *, manual=False, send_prompt=True, require_goal=False, enter_presses=1, key_delay=.12, actions=None):
@@ -314,9 +333,9 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
         return operation() if actions is None else actions.perform(action, operation)
     try:
         if not target.instance or target.endpoint and Path(target.endpoint).resolve() != (Path(target.instance) / "ipc/ipc.sock").resolve():
-            raise ValueError("Desktop endpoint does not match the selected Codex profile")
+            raise ProfileMismatch("Desktop endpoint does not match the selected Codex profile")
         if send_prompt and not text.strip():
-            raise ValueError("Signal text cannot be empty")
+            raise DefinitiveRejection("Signal text cannot be empty", retryable=True)
         with NativeGoals(target.instance) as goals:
             goal = goals.get(target.id)
             with _desktop_connection(target) as desktop:
@@ -351,7 +370,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                     return DeliveryResult(target, True, f"Skipped — goal is {goal['status']}", skipped=True)
                 task = snapshot.get("task")
                 if not isinstance(task, dict) or not valid_status(task.get("type")):
-                    raise RuntimeError("Current task status is unavailable; no signal sent")
+                    raise ProviderUnavailable("Current task status is unavailable; no signal sent")
                 if not task_allowed(task["type"], manual=manual):
                     log_decision(target, snapshot, "skip Goal: task is running or waiting for input", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — task is already running or waiting for input", skipped=True)
@@ -453,12 +472,20 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                         ActionOutcome("prompt", DeliveryOutcome.ACCEPTED, "continuation accepted"),
                     )
                 return DeliveryResult(target, True, detail, action_outcomes=action_outcomes)
-    except (DeliveryUncertain, LimitReached) as exc:
-        return DeliveryResult(target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
-    except Exception as exc:
+    except DeliveryUncertain as exc:
+        return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+    except LimitReached as exc:
+        return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
+    except RechargeError as exc:
         unconfirmed = (actions is not None and "goal" not in actions.completed
                        and actions.outcomes.get("goal") in {"accepted", "uncertain"})
-        return DeliveryResult(target, False, str(exc), retryable=not unconfirmed, uncertain=unconfirmed)
+        outcome = DeliveryOutcome.UNCERTAIN if unconfirmed else classify_execution_error(exc)
+        return DeliveryResult(target, detail=str(exc), outcome=outcome)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        unconfirmed = (actions is not None and "goal" not in actions.completed
+                       and actions.outcomes.get("goal") in {"accepted", "uncertain"})
+        outcome = DeliveryOutcome.UNCERTAIN if unconfirmed else DeliveryOutcome.TEMPORARILY_WITHHELD
+        return DeliveryResult(target, detail=str(exc), outcome=outcome)
 
 
 def _codex_send_shortcut(profile=""):
@@ -548,7 +575,7 @@ def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None
         windows = discover_windows() if target.provider == "codex" else discover_windows(target.provider)
     current = {w.key: w for w in windows}.get(target.key)
     if target.pid is None or current is None or current.pid != target.pid:
-        raise RuntimeError("Selected window closed or its ID was reused; refresh targets")
+        raise ProviderUnavailable("Selected window closed or its ID was reused; refresh targets")
     shortcut = _window_submit_shortcut(target) if submit_shortcut is None else submit_shortcut
     if sys.platform == "win32":
         import ctypes
@@ -561,25 +588,25 @@ def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None
         user32.SetForegroundWindow(hwnd)
         time.sleep(.2)
         if user32.GetForegroundWindow() != hwnd:
-            raise RuntimeError("Selected AI window could not be activated")
+            raise ProviderUnavailable("Selected AI window could not be activated")
         _win_paste_text(text)
         def check_win_focus():
             if user32.GetForegroundWindow() != hwnd:
-                raise RuntimeError("Focus changed before sending")
+                raise SessionBusy("Focus changed before sending")
         _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_win_focus)
     else:
         subprocess.run(["xdotool", "windowactivate", "--sync", target.id], check=True, timeout=5)
         def check_focus():
             active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=3).strip()
             if active != target.id:
-                raise RuntimeError("Focus moved away from the selected AI window")
+                raise SessionBusy("Focus moved away from the selected AI window")
         check_focus()
         try:
             subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "5", "--", text], check=True, timeout=15)
             if key_delay > 0:
                 time.sleep(max(key_delay, 0.25))
             _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_focus)
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, SessionBusy, RuntimeError) as exc:
             raise DeliveryUncertain("Window input may have been entered; check its composer before retrying manually") from exc
 
 
@@ -608,8 +635,8 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
                     try:
                         from .session_catalog import validate_session
                         live_target = validate_session(target)
-                    except Exception:
-                        pass
+                    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                        _log.debug("Could not refresh Antigravity session %s after delivery: %s", target.id, exc)
                 result = DeliveryResult(live_target, True, detail)
             elif target.kind == "window":
                 if target.provider == "antigravity":
@@ -620,15 +647,17 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
                     _send_window(target, text, enter_presses, key_delay)
                     result = DeliveryResult(live_target, True, "Signal accepted")
             else:
-                raise ValueError(f"Unsupported target kind: {target.kind}")
+                raise UnsupportedCapability(f"Unsupported target kind: {target.kind}")
             if target.kind == "thread":
                 result = DeliveryResult(live_target, True, "Signal accepted")
         except DeliverySkipped as exc:
             result = DeliveryResult(exc.target or target, True, "Skipped — live status: " + str(exc), skipped=True, terminal_state=exc.terminal_state)
         except DeliveryUncertain as exc:
-            result = DeliveryResult(getattr(exc, "target", None) or target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
-        except Exception as exc:
-            result = DeliveryResult(getattr(exc, "target", None) or target, False, str(exc))
+            result = DeliveryResult(getattr(exc, "target", None) or target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+        except RechargeError as exc:
+            result = DeliveryResult(getattr(exc, "target", None) or target, detail=str(exc), outcome=classify_execution_error(exc))
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+            result = DeliveryResult(getattr(exc, "target", None) or target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
         from .delivery_status import status_summary
         _log.info("target=%s %s success=%s detail=%s [%s]", result.target.id, target_label(result.target), result.success, result.detail, status_summary(result.target))
         results.append(result)
@@ -644,10 +673,10 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
     results, seen = [], set()
     try:
         config, ledger = AppConfig.load(), UsageLedger()
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         for target in targets:
             record(target, source, "signals", "failed", append_status(f"Cannot read delivery allowances: {exc}", target))
-        return [DeliveryResult(t, False, f"Cannot read delivery allowances: {exc}", retryable=False) for t in targets]
+        return [DeliveryResult(t, detail=f"Cannot read delivery allowances: {exc}", outcome=DeliveryOutcome.PERMANENTLY_REJECTED) for t in targets]
     for target in targets:
         if target.key in seen:
             continue
@@ -685,9 +714,12 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                 try:
                     result = recover_target(target, message, manual=manual or initial_goal, send_prompt=prompt,
                         require_goal=True, enter_presses=enter_presses, key_delay=key_delay, actions=budget)
-                except Exception as exc:
-                    result = DeliveryResult(target, False, str(exc), uncertain=isinstance(exc, DeliveryUncertain),
-                        retryable=not isinstance(exc, DeliveryUncertain))
+                except DeliveryUncertain as exc:
+                    result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+                except RechargeError as exc:
+                    result = DeliveryResult(target, detail=str(exc), outcome=classify_execution_error(exc))
+                except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+                    result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
                 if not result.action_outcomes and "prompt" not in budget.attempted:
                     result = replace(result, action_outcomes=(ActionOutcome("goal", result.outcome, result.detail),))
                 # Save Goal uncertainty before the independent message attempt.
@@ -706,8 +738,14 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                 try:
                     sent = budget.perform("prompt", lambda: deliver_targets([current_target], budget.message,
                         enter_presses=enter_presses, key_delay=key_delay, manual=manual, initial_goal=initial_goal)[0])
-                except Exception as exc:
-                    sent = DeliveryResult(current_target, False, str(exc), retryable=isinstance(exc, EmptyMessageDraft), uncertain=isinstance(exc, DeliveryUncertain))
+                except DeliveryUncertain as exc:
+                    sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+                except EmptyMessageDraft as exc:
+                    sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
+                except RechargeError as exc:
+                    sent = DeliveryResult(current_target, detail=str(exc), outcome=classify_execution_error(exc))
+                except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+                    sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
                 goal_outcomes = result.action_outcomes or (ActionOutcome("goal", result.outcome, result.detail),)
                 prompt_outcomes = sent.action_outcomes or (ActionOutcome("prompt", sent.outcome, sent.detail),)
                 result = DeliveryResult(
@@ -727,8 +765,14 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                     detail=result.detail + "; message limit reached",
                     action_outcomes=existing_outcomes + (ActionOutcome("prompt", DeliveryOutcome.ALREADY_SATISFIED, "message limit reached"),),
                 )
-        except Exception as exc:
-            result = DeliveryResult(target, False, str(exc), retryable=isinstance(exc, EmptyMessageDraft), uncertain=isinstance(exc, DeliveryUncertain))
+        except DeliveryUncertain as exc:
+            result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+        except EmptyMessageDraft as exc:
+            result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
+        except RechargeError as exc:
+            result = DeliveryResult(target, detail=str(exc), outcome=classify_execution_error(exc))
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+            result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
         reported_target = result.target
         if budget is not None:
             budget.target = reported_target

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import sqlite3
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field, replace
@@ -11,6 +13,7 @@ from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
 from .desktop_input import DEFAULT_WINDOW_TITLES
+from .domain.errors import DeliveryUncertain, RechargeError, classify_execution_error
 from .domain.outcomes import (
     FINAL_DELIVERY_OUTCOMES,
     RETRYABLE_DELIVERY_OUTCOMES,
@@ -143,7 +146,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
         if config.settings_provider is not None:
             try:
                 return tuple(config.settings_provider().monitored_targets(config.provider))
-            except Exception as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 _log.warning("Could not load live targets for %s: %s", config.provider, exc)
                 return ()
         return targets
@@ -164,7 +167,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                             recipients += 1
                             messages += bool(action == "prompt")
                             goals += bool(action == "goal")
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             recipients = messages = goals = 0
             error = f"Cannot read delivery allowances: {exc}"
         return {"phase": phase, "updated_at": time.time(), "checked_at": time.time(),
@@ -214,7 +217,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                             result = execute(target, config.continue_prompt,
                                              still_enabled=lambda: not stop.is_set(), startup_only=True)
                             status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
-                        except Exception as exc:
+                        except (RechargeError, OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
                             status(f"{target_label(target)} [{target.id}]: {exc}")
                     continue
                 queued = snapshot(target.key)
@@ -224,7 +227,8 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                 continue
             try:
                 fresh = validate_session(target)
-            except Exception:
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                _log.debug("Could not validate %s session %s: %s", config.provider, target.id, exc)
                 pending_since.pop(target.key, None)
                 continue
             if not quota_profile_matches(fresh):
@@ -248,7 +252,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                         continue
                     delivery_target = delivery_target.with_preferences(latest)
                     message = saved.continue_prompt
-                except Exception as exc:
+                except (OSError, ValueError, RuntimeError) as exc:
                     _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
                     continue
             delivered[target.key] = fingerprint
@@ -341,7 +345,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
         try:
             recipients, messages, goals = counts(pending)
             selected_recipients, selected_messages, selected_goals = counts(signal_targets)
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             recipients = messages = goals = selected_recipients = selected_messages = selected_goals = 0
             error = f"Cannot read delivery allowances: {exc}"
         return {"phase": phase, "updated_at": time.time(), "checked_at": checked_at,
@@ -509,7 +513,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     if active_codex_profile:
                         loaded = tuple(t for t in loaded if _codex_worker_profile(t) == active_codex_profile)
                     live_targets = loaded
-                except Exception as exc:
+                except (OSError, ValueError, RuntimeError) as exc:
                     _log.warning("Could not load live targets for %s follow-ups: %s", config.provider, exc)
                     live_targets = ()
             if live_targets:
@@ -549,7 +553,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                         saved = config.settings_provider()
                         monitored_keys = {t.key for t in saved.monitored_targets(config.provider)}
                         latest = next((t for t in saved.targets() if t.key == target.key), None)
-                    except Exception as exc:
+                    except (OSError, ValueError, RuntimeError) as exc:
                         _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
                         state.in_flight = None
                         checkpoint()
@@ -602,7 +606,20 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 else:
                     result = deliver_targets([delivery_target], message,
                         enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
-            except Exception as exc:
+            except DeliveryUncertain as exc:
+                from .activity import record
+                from .delivery_status import append_status
+                record(target, "automatic", "signals", "uncertain", append_status(str(exc), target))
+                result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+            except RechargeError as exc:
+                from .activity import record
+                from .delivery_status import append_status
+                outcome = classify_execution_error(exc)
+                record(target, "automatic", "signals",
+                       "uncertain" if outcome == DeliveryOutcome.UNCERTAIN else "failed",
+                       append_status(str(exc), target))
+                result = DeliveryResult(target, detail=str(exc), outcome=outcome)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
                 from .activity import record
                 from .delivery_status import append_status
                 record(target, "automatic", "signals", "failed", append_status(str(exc), target))

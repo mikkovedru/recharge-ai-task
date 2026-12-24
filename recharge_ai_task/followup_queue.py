@@ -10,9 +10,14 @@ import time
 import uuid
 
 from .activity import record as record_activity
-from .codex_ipc import DeliveryUncertain
 from .config import TERMINAL_PROVIDERS, config_dir
 from .delivery_status import append_status
+from .domain.errors import (
+    DefinitiveRejection,
+    DeliveryUncertain,
+    RechargeError,
+    UnsupportedCapability,
+)
 from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import GOAL_STOPPED_STATUSES, TaskStatus, parse_task_status
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
@@ -576,7 +581,8 @@ def _codex_native_queue_ids(target) -> set[str] | None:
     try:
         with NativeGoals(target.instance, experimental=True) as goals:
             response = goals.server.call("thread/queue/list", {"threadId": target.id})
-    except Exception:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        _log.debug("Could not read Codex native queue for %s: %s", target.id, exc)
         return None
     if not isinstance(response, dict):
         return None
@@ -633,7 +639,7 @@ def push_codex_native_queue(
     if require_active:
         try:
             snap = _codex_live_state(live)
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             return DispatchOutcome(item, "skipped", f"Codex live state unavailable: {exc}")
         task_type = (snap.get("task") or {}).get("type")
         goal_state = snap.get("goal") if snap.get("goal_current", True) else None
@@ -670,15 +676,18 @@ def push_codex_native_queue(
         updated = _finish_item(claimed.id, status="uncertain", detail=detail)
         record_activity(live, source, "native_queue", "uncertain", append_status(detail, live), claimed.text)
         return DispatchOutcome(updated, "uncertain", detail)
-    except Exception as exc:
+    except (UnsupportedCapability, RechargeError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         if fallback_on_unsupported and (
-            _is_method_unsupported(exc) or "shared daemon unavailable" in str(exc).lower()
+            isinstance(exc, UnsupportedCapability)
+            or _is_method_unsupported(exc)
+            or "shared daemon unavailable" in str(exc).lower()
         ):
             detail = "Codex native queue unavailable; watching chat status instead"
             updated = _finish_item(claimed.id, status="queued", detail=detail, delivery_mode="watched")
             record_activity(live, source, "native_queue", "skipped", append_status(detail, live), claimed.text)
             return DispatchOutcome(updated, "fallback", detail)
         detail = str(exc)
+        _log.debug("Codex native queue push failed for %s: %s", live.id, detail)
         updated = _finish_item(claimed.id, status="failed", detail=detail)
         record_activity(live, source, "native_queue", "failed", append_status(detail, live), claimed.text)
         return DispatchOutcome(updated, "failed", detail)
@@ -741,6 +750,8 @@ def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automati
         if result.outcome != DeliveryOutcome.ACCEPTED:
             if result.outcome == DeliveryOutcome.UNCERTAIN:
                 raise DeliveryUncertain(result.detail)
+            if result.outcome == DeliveryOutcome.PERMANENTLY_REJECTED:
+                raise DefinitiveRejection(result.detail)
             raise RuntimeError(result.detail)
         detail = f"Queued goal activated; {result.detail}"
         updated = _finish_item(claimed.id, status="sent", detail=detail, dispatched=True)
@@ -751,8 +762,9 @@ def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automati
         updated = _finish_item(claimed.id, status="uncertain", detail=detail, dispatched=True)
         record_activity(live, source, action, "uncertain", append_status(detail, live), claimed.text)
         return DispatchOutcome(updated, "uncertain", detail)
-    except Exception as exc:
+    except (RechargeError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         detail = str(exc)
+        _log.debug("Codex follow-up dispatch failed for %s: %s", live.id, detail)
         updated = _finish_item(claimed.id, status="failed", detail=detail)
         record_activity(live, source, action, "failed", append_status(detail, live), claimed.text)
         return DispatchOutcome(updated, "failed", detail)
@@ -793,8 +805,9 @@ def _dispatch_session_watched(
         updated = _finish_item(claimed.id, status="uncertain", detail=detail, dispatched=True)
         record_activity(live, source, action, "uncertain", append_status(detail, live), prompt_text)
         return DispatchOutcome(updated, "uncertain", detail)
-    except Exception as exc:
+    except (RechargeError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         detail = str(exc)
+        _log.debug("Session follow-up dispatch failed for %s: %s", live.id, detail)
         updated = _finish_item(claimed.id, status="failed", detail=detail)
         record_activity(live, source, action, "failed", append_status(detail, live), prompt_text)
         return DispatchOutcome(updated, "failed", detail)
@@ -804,7 +817,7 @@ def _process_codex_target(target, live, head: FollowUpItem, *, cooldown_seconds:
     from .goal_control import NativeGoals
     try:
         snap = _codex_live_state(live)
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         _log.debug("Skipping Codex follow-up check for %s: %s", live.id, exc)
         return []
     task = snap.get("task") or {}
@@ -833,7 +846,8 @@ def _process_codex_target(target, live, head: FollowUpItem, *, cooldown_seconds:
     try:
         with NativeGoals(live.instance) as goals:
             persisted_goal = goals.get(live.id)
-    except Exception:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        _log.debug("Could not read persisted Codex goal for %s: %s", live.id, exc)
         # If the daemon is unreachable and the item requires goal verification, wait safely.
         if head.trigger == "after_goal" or head.kind == "goal":
             return []
@@ -873,13 +887,13 @@ def _process_session_target(
         return []
     try:
         fresh = validate_session(live)
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         _log.debug("Skipping follow-up check for %s: %s", live.id, exc)
         return []
     try:
         if active_session(fresh):
             return []
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         _log.debug("Cannot verify live process for %s: %s", live.id, exc)
         return []
 
@@ -958,8 +972,8 @@ def process_followups(
                     try:
                         snap = _codex_live_state(live)
                         _reconcile_codex_native_items(live, (snap.get("task") or {}).get("type", ""))
-                    except Exception:
-                        pass
+                    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                        _log.debug("Could not reconcile Codex native queue for %s: %s", live.id, exc)
             continue
         # Stop processing a chat's queue if an earlier item is unconfirmed or failed,
         # preserving strict user-specified FIFO order until the user resolves it.

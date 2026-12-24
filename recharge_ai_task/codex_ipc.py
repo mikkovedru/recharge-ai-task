@@ -14,6 +14,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .domain.errors import DeliveryUncertain
+
 
 # Snapshot revision numbers can change when unrelated fields are added. Check
 # the small status subset we consume instead of blocking on a revision bump.
@@ -83,10 +85,6 @@ def _snapshot_status_fields(state, version):
         "goal": goal["status"] if goal is not None else None,
         "goal_available": "threadGoal" in state or "completedThreadGoal" in state,
         "goal_current": isinstance(state.get("threadGoal"), dict)}
-
-
-class DeliveryUncertain(RuntimeError):
-    """A request may have been accepted; do not automatically repeat it."""
 
 
 def desktop_connection_error(error):
