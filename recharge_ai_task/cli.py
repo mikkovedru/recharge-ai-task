@@ -296,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
   run              Run Codex, Claude, Muse, Gemini, Antigravity or OpenCode with auto-continue
   watch            Watch quota and signal saved desktop targets
   quota            Show current quota and reset times
+  diagnostics      Export a sanitized JSON diagnostic bundle
   configure        Configure command-line settings
 
 Use {PROG} COMMAND --help for command options.
@@ -313,7 +314,7 @@ Use recharge-ai-task --uninstall for Debian package removal (Linux)."""
     if (
         not _requests_help(argv)
         and sys.stdin.isatty()
-        and (not argv or argv[0] not in {"configure", "quota", "targets", "help", "-h", "--help"})
+        and (not argv or argv[0] not in {"configure", "quota", "targets", "diagnostics", "help", "-h", "--help"})
         and not config_path().exists()
     ):
         run_configure()
@@ -340,6 +341,23 @@ Use recharge-ai-task --uninstall for Debian package removal (Linux)."""
                 ns.antigravity or user.antigravity_path if provider == "antigravity" else
                 ns.codex or user.codex_path)
         return _cmd_quota(path, provider)
+
+    if head == "diagnostics":
+        from .activity import export_sanitized_diagnostics
+        from .fs_security import ensure_private_file
+
+        parser = argparse.ArgumentParser(prog=f"{PROG} diagnostics")
+        parser.add_argument("--output", metavar="PATH", help="Write JSON bundle to a private file")
+        parser.add_argument("--limit", type=int, default=200, metavar="N", help="Maximum activity entries")
+        ns = parser.parse_args(tail)
+        payload = json.dumps(export_sanitized_diagnostics(limit=ns.limit), ensure_ascii=False, indent=2)
+        if ns.output:
+            out_path = Path(ns.output)
+            out_path.write_text(payload + "\n", encoding="utf-8")
+            ensure_private_file(out_path)
+        else:
+            print(payload)
+        return 0
 
     if head == "configure":
         return _cmd_configure(tail)

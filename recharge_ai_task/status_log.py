@@ -63,8 +63,13 @@ class StatusLog(Gtk.ScrolledWindow):
         return datetime.now().astimezone().strftime("%Y-%m-%d_log_Recharge-AI-task.txt")
 
     def save_to(self, path):
-        text = self.text()
-        Path(path).write_text(text + ("\n" if text else ""), encoding="utf-8")
+        from .activity import redact_secrets
+        from .fs_security import ensure_private_file
+
+        target = Path(path)
+        text = redact_secrets(self.text())
+        target.write_text(text + ("\n" if text else ""), encoding="utf-8")
+        ensure_private_file(target)
 
     def clear(self):
         self.buffer.set_text("")

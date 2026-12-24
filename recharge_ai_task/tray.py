@@ -42,9 +42,13 @@ _log = logging.getLogger("recharge-ai-task.tray")
 
 
 def _setup_logging() -> None:
+    from .activity import RedactingLogFilter, rotate_log_file
+
     log_path = ensure_private_dir(config_dir()) / "tray.log"
+    rotate_log_file(log_path)
     ensure_private_file(log_path)
     handler = logging.FileHandler(log_path, encoding="utf-8")
+    handler.addFilter(RedactingLogFilter())
     ensure_private_file(log_path)
     logging.basicConfig(
         level=logging.INFO,

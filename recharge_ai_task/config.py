@@ -21,6 +21,7 @@ from .fs_security import ensure_private_dir, ensure_private_file
 Mode = Literal["cli", "desktop"]
 PROVIDER_LABELS = {"codex": "OpenAI Codex", "claude": "Anthropic Claude", "muse": "Meta Muse Code", "gemini": "Google Gemini CLI", "antigravity": "Google Antigravity", "opencode": "OpenCode"}
 DEFAULT_CONTINUE_PROMPT = "Continue, and ping subagents if needed."
+LOG_PRIVACY_LEVELS = ("minimal", "standard", "full")
 PROVIDERS = tuple(PROVIDER_LABELS)
 PROVIDER_SHORT_NAMES = {"codex": "Codex", "claude": "Claude", "muse": "Muse", "gemini": "Gemini", "antigravity": "Antigravity", "opencode": "OpenCode"}
 TERMINAL_PROVIDERS = ()
@@ -127,6 +128,19 @@ def config_lock(root: Path | None = None) -> Iterator[None]:
             thread_lock.release()
 
 
+def normalize_log_privacy_level(value: object, *, strict: bool = False) -> str:
+    """Normalize a log privacy level to ``minimal``, ``standard``, or ``full``."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in LOG_PRIVACY_LEVELS:
+            return candidate
+    if strict:
+        raise ValueError(
+            f"Invalid log_privacy_level: {value!r} (expected one of {', '.join(LOG_PRIVACY_LEVELS)})"
+        )
+    return "standard"
+
+
 @dataclass
 class AppConfig:
     mode: Mode = "cli"
@@ -161,6 +175,7 @@ class AppConfig:
     opencode_path: str | None = None
     opencode_args: list[str] | None = None
     chat_provider_filter: str = "all"
+    log_privacy_level: str = "standard"
 
     @classmethod
     def load(cls) -> AppConfig:
@@ -204,6 +219,7 @@ class AppConfig:
             opencode_path=data.get("opencode_path"),
             opencode_args=data.get("opencode_args"),
             chat_provider_filter=data.get("chat_provider_filter") if data.get("chat_provider_filter") in ("all", *PROVIDERS) else "all",
+            log_privacy_level=normalize_log_privacy_level(data.get("log_privacy_level")),
         )
 
     @classmethod
@@ -213,6 +229,8 @@ class AppConfig:
         unknown = sorted(set(fields) - valid_fields)
         if unknown:
             raise TypeError(f"Unknown AppConfig field(s): {', '.join(unknown)}")
+        if "log_privacy_level" in fields:
+            fields["log_privacy_level"] = normalize_log_privacy_level(fields["log_privacy_level"], strict=True)
         path = config_path()
         with config_lock(path.parent):
             config = cls.load()
@@ -220,6 +238,7 @@ class AppConfig:
                 setattr(config, name, value)
             if mutator is not None:
                 mutator(config)
+            config.log_privacy_level = normalize_log_privacy_level(config.log_privacy_level, strict=True)
             config.save()
             return config
 
