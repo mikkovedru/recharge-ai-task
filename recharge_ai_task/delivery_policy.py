@@ -462,7 +462,7 @@ class ActionBudget:
 
         try:
             if action == "prompt" and self.target.custom_prompt_once:
-                if self.ledger._unified or idempotency_key_accepted(self.ledger.reserve_prompt):
+                if idempotency_key_accepted(self.ledger.reserve_prompt):
                     attempt, self.message = self.ledger.reserve_prompt(
                         self.target, self.limit(action), self.message, self.default_message, idempotency_key=idem_key
                     )
@@ -471,7 +471,7 @@ class ActionBudget:
                         self.target, self.limit(action), self.message, self.default_message
                     )
             else:
-                if self.ledger._unified or idempotency_key_accepted(self.ledger.reserve):
+                if idempotency_key_accepted(self.ledger.reserve):
                     attempt = self.ledger.reserve(
                         self.target.key, action, self.limit(action), idempotency_key=idem_key
                     )
