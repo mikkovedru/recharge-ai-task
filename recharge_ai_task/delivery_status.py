@@ -21,6 +21,8 @@ def with_snapshot(target, snapshot):
     if not isinstance(snapshot, dict) or not snapshot:
         return target
     task_text, goal_text = snapshot_statuses(snapshot)
+    if hasattr(target, "with_snapshot") and hasattr(target, "snapshot"):
+        return target.with_snapshot(replace(target.snapshot, task_status=task_text, goal_status=goal_text))
     return replace(target, task_status=task_text, goal_status=goal_text)
 
 

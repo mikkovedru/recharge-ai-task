@@ -214,7 +214,14 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
         return operation() if actions is None else actions.perform(action, operation)
 
     try:
-        fresh = validate_session(target)
+        refreshed = validate_session(target)
+        fresh = target.with_snapshot(
+            replace(
+                refreshed.snapshot,
+                identity=replace(refreshed.identity, tracking_key=target.tracking_key),
+                new_chat=target.new_chat,
+            ),
+        )
         if actions is not None:
             actions.target = fresh
         if send_prompt and not text.strip():
@@ -635,7 +642,14 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
                 if target.provider == "antigravity":
                     try:
                         from .session_catalog import validate_session
-                        live_target = validate_session(target)
+                        refreshed = validate_session(target)
+                        live_target = target.with_snapshot(
+                            replace(
+                                refreshed.snapshot,
+                                identity=replace(refreshed.identity, tracking_key=target.tracking_key),
+                                new_chat=target.new_chat,
+                            ),
+                        )
                     except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
                         _log.debug("Could not refresh Antigravity session %s after delivery: %s", target.id, exc)
                 result = DeliveryResult(live_target, True, detail)

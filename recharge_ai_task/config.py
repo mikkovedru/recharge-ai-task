@@ -254,7 +254,7 @@ class AppConfig:
         result = []
         for target in targets:
             prompt, goal = target.signal_actions(self.goal_mode)
-            result.append(replace(target, send_prompt=prompt, send_goal=goal))
+            result.append(target.with_policy(replace(target.policy, send_prompt=prompt, send_goal=goal)))
         return result
 
     def targets(self, provider=None):

@@ -243,15 +243,19 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             if now - since < config.grace_seconds:
                 continue
             message = config.continue_prompt
-            delivery_target = replace(fresh.with_preferences(target), tracking_key=target.tracking_key,
-                                      new_chat=target.new_chat)
+            refreshed = replace(
+                fresh.snapshot,
+                identity=replace(fresh.identity, tracking_key=target.tracking_key),
+                new_chat=target.new_chat,
+            )
+            delivery_target = target.with_snapshot(refreshed)
             if config.settings_provider is not None:
                 try:
                     saved = config.settings_provider()
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
                     if latest is None or stop.is_set():
                         continue
-                    delivery_target = delivery_target.with_preferences(latest)
+                    delivery_target = delivery_target.with_policy(latest.policy)
                     message = saved.continue_prompt
                 except (OSError, ValueError, RuntimeError) as exc:
                     _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
@@ -314,8 +318,11 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
     def remaining_target(target):
         done = state.completed_actions.get(target.key, [])
         prompt, goal = target.signal_actions(config.goal_mode)
-        return replace(target, send_prompt=prompt and "prompt" not in done,
-                       send_goal=goal and "goal" not in done)
+        return target.with_policy(replace(
+            target.policy,
+            send_prompt=prompt and "prompt" not in done,
+            send_goal=goal and "goal" not in done,
+        ))
 
     def checkpoint():
         if config.scope_checkpoint is not None:
@@ -572,8 +579,11 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                         checkpoint()
                         status(f"{target_label(target)} [{target.id}]: {append_status(detail, target)}")
                         continue
-                    delivery_target = replace(target, custom_prompt=latest.custom_prompt,
-                        custom_prompt_once=latest.custom_prompt_once)
+                    delivery_target = target.with_policy(replace(
+                        target.policy,
+                        custom_prompt=latest.custom_prompt,
+                        custom_prompt_once=latest.custom_prompt_once,
+                    ))
                     message = saved.continue_prompt
                     from .delivery_policy import invalid_messages
                     if invalid_messages([remaining_target(delivery_target)], message, saved):

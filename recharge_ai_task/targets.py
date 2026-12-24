@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote
 from . import __version__
+from .domain.models import RecoveryPolicy, SessionIdentity, SessionSnapshot
 from .domain.statuses import TaskStatus, parse_task_status, status_label
 from .recovery_rules import valid_status
 from .codex_ipc import desktop_connection_error
@@ -50,30 +51,112 @@ class Target:
     new_chat: dict | None = None
     tracking_key: str = ""
 
+    @property
+    def identity(self) -> SessionIdentity:
+        return SessionIdentity(
+            provider=self.provider,
+            kind=self.kind,
+            id=self.id,
+            instance=self.instance,
+            tracking_key=self.tracking_key,
+        )
+
+    @property
+    def snapshot(self) -> SessionSnapshot:
+        return SessionSnapshot(
+            identity=self.identity,
+            title=self.title,
+            pid=self.pid,
+            endpoint=self.endpoint,
+            deeplink=self.deeplink,
+            cwd=self.cwd,
+            status=self.status,
+            owner_id=self.owner_id,
+            desktop_available=self.desktop_available,
+            routing_error=self.routing_error,
+            task_status=self.task_status,
+            goal_status=self.goal_status,
+            project_name=self.project_name,
+            workspace_name=self.workspace_name,
+            last_active_at=self.last_active_at,
+            new_chat=self.new_chat,
+        )
+
+    @property
+    def policy(self) -> RecoveryPolicy:
+        return RecoveryPolicy(
+            send_prompt=self.send_prompt,
+            send_goal=self.send_goal,
+            custom_prompt=self.custom_prompt,
+            custom_prompt_once=self.custom_prompt_once,
+            prompt_limit=self.prompt_limit,
+            goal_limit=self.goal_limit,
+        )
+
+    @classmethod
+    def from_parts(cls, snapshot: SessionSnapshot, policy: RecoveryPolicy | None = None) -> Target:
+        effective = RecoveryPolicy() if policy is None else policy
+        identity = snapshot.identity
+        return cls(
+            kind=identity.kind,
+            id=identity.id,
+            title=snapshot.title,
+            instance=identity.instance,
+            pid=snapshot.pid,
+            endpoint=snapshot.endpoint,
+            deeplink=snapshot.deeplink,
+            cwd=snapshot.cwd,
+            status=snapshot.status,
+            owner_id=snapshot.owner_id,
+            desktop_available=snapshot.desktop_available,
+            routing_error=snapshot.routing_error,
+            task_status=snapshot.task_status,
+            goal_status=snapshot.goal_status,
+            send_prompt=effective.send_prompt,
+            send_goal=effective.send_goal,
+            project_name=snapshot.project_name,
+            workspace_name=snapshot.workspace_name,
+            last_active_at=snapshot.last_active_at,
+            custom_prompt=effective.custom_prompt,
+            custom_prompt_once=effective.custom_prompt_once,
+            prompt_limit=effective.prompt_limit,
+            goal_limit=effective.goal_limit,
+            provider=identity.provider,
+            new_chat=snapshot.new_chat,
+            tracking_key=identity.tracking_key,
+        )
+
+    def with_policy(self, policy: RecoveryPolicy | None) -> Target:
+        return self if policy is None else replace(self, **policy.to_dict())
+
+    def with_snapshot(self, snapshot: SessionSnapshot, *, allow_rekey: bool = False) -> Target:
+        if not allow_rekey and snapshot.identity.key != self.identity.key:
+            raise ValueError(
+                f"Snapshot identity mismatch: {snapshot.identity.key!r} != {self.identity.key!r}"
+            )
+        return Target.from_parts(snapshot, self.policy)
+
     def with_preferences(self, saved):
-        return self if saved is None else replace(self, **{field: getattr(saved, field) for field in
-            ("send_prompt", "send_goal", "custom_prompt", "custom_prompt_once", "prompt_limit", "goal_limit")})
+        if saved is None:
+            return self
+        if isinstance(saved, RecoveryPolicy):
+            policy = saved
+        elif hasattr(saved, "policy") and isinstance(saved.policy, RecoveryPolicy):
+            policy = saved.policy
+        else:
+            policy = RecoveryPolicy.from_dict({
+                name: getattr(saved, name)
+                for name in RecoveryPolicy.__dataclass_fields__
+                if hasattr(saved, name)
+            })
+        return self.with_policy(policy)
 
     def signal_actions(self, legacy_goal=False):
-        from .domain.errors import UnsupportedCapability
-        from .provider_registry import get_provider_adapter
-        try:
-            goal_supported = get_provider_adapter(self.provider).supports_goal(self.kind)
-        except UnsupportedCapability:
-            goal_supported = False
-        default_goal = legacy_goal and self.kind in ("thread", "session")
-        return (True if self.send_prompt is None else self.send_prompt,
-                (default_goal if self.send_goal is None else self.send_goal)
-                if goal_supported else False)
+        return self.policy.signal_actions(self.identity, legacy_goal=legacy_goal)
 
     @property
     def key(self):
-        if self.tracking_key:
-            return self.tracking_key
-        identity = [self.kind, self.instance, self.id]
-        if self.provider != "codex":
-            identity.insert(0, self.provider)
-        return json.dumps(identity, separators=(",", ":"))
+        return self.identity.key
 
     def to_dict(self):
         return asdict(self)

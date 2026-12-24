@@ -10,6 +10,11 @@ from .errors import (
     UnsupportedCapability,
     classify_execution_error,
 )
+from .models import (
+    RecoveryPolicy,
+    SessionIdentity,
+    SessionSnapshot,
+)
 from .outcomes import (
     ActionOutcome,
     DeliveryOutcome,
@@ -57,8 +62,11 @@ __all__ = [
     "QUOTA_PROBE_TIMEOUTS",
     "RETRYABLE_DELIVERY_OUTCOMES",
     "RechargeError",
+    "RecoveryPolicy",
     "STATUS_LABELS",
     "SessionBusy",
+    "SessionIdentity",
+    "SessionSnapshot",
     "TaskStatus",
     "TimeoutPolicy",
     "UnsupportedCapability",
