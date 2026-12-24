@@ -121,7 +121,10 @@ class _StaticProviderAdapter:
     permission_contract: PermissionControlContract = DEFAULT_PERMISSION_CONTRACT
 
     def discover_executable(self, configured_path: str = "") -> str | None:
-        return self._discover(configured_path or None)
+        try:
+            return self._discover(configured_path or None)
+        except FileNotFoundError:
+            return None
 
     def supports_goal(self, target_kind: str) -> bool:
         return self.capabilities.native_goals and target_kind in self._goal_kinds
