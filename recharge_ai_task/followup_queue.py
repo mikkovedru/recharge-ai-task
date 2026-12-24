@@ -1,6 +1,7 @@
 """Durable per-chat follow-up messages and goals with hybrid native/watched dispatch."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 import logging
@@ -21,6 +22,15 @@ from .domain.errors import (
 from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import GOAL_STOPPED_STATUSES, TaskStatus, parse_task_status
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
+from .scheduler.dependencies import (
+    DependencyCheckResult,
+    DependencyKind,
+    StepCondition,
+    deserialize_conditions,
+    detect_dependency_cycle,
+    evaluate_conditions,
+    serialize_conditions,
+)
 from .storage.database import has_store_or_legacy_file, open_recharge_db, recharge_db_path
 from .storage.revisions import bump_revision
 
@@ -69,6 +79,7 @@ class FollowUpItem:
     owner_pid: int | None = None
     owner_created_at: float | None = None
     idempotency_key: str = ""
+    conditions: tuple[StepCondition, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -163,6 +174,7 @@ def _row_to_item(row: sqlite3.Row) -> FollowUpItem:
         owner_pid=int(row["owner_pid"]) if row["owner_pid"] is not None else None,
         owner_created_at=float(row["owner_created_at"]) if row["owner_created_at"] is not None else None,
         idempotency_key=row["idempotency_key"] or "" if "idempotency_key" in row.keys() else "",
+        conditions=deserialize_conditions(row["conditions_json"]) if "conditions_json" in row.keys() and row["conditions_json"] else (),
     )
 
 
@@ -281,6 +293,49 @@ def has_pending_followups(target_key: str) -> bool:
         return row is not None
 
 
+def _normalize_conditions(conditions: Sequence[StepCondition] | None) -> tuple[StepCondition, ...]:
+    if not conditions:
+        return ()
+    return tuple(
+        c if isinstance(c, StepCondition) else StepCondition.from_dict(c)
+        for c in conditions
+    )
+
+
+def _validate_no_cycles(db: sqlite3.Connection, item_id: str, conditions: tuple[StepCondition, ...]) -> None:
+    depends_on = [
+        str(c.depends_on_id)
+        for c in conditions
+        if c.kind is DependencyKind.FOLLOWUP_COMPLETED and c.depends_on_id is not None
+    ]
+    if not depends_on:
+        return
+    edges: dict[str, list[str]] = {}
+    for row in db.execute("SELECT id, conditions_json FROM followups"):
+        raw = row["conditions_json"] if "conditions_json" in row.keys() else ""
+        if not raw:
+            continue
+        deps = [
+            str(c.depends_on_id)
+            for c in deserialize_conditions(raw)
+            if c.kind is DependencyKind.FOLLOWUP_COMPLETED and c.depends_on_id is not None
+        ]
+        if deps:
+            edges[str(row["id"])] = deps
+    if detect_dependency_cycle(item_id, depends_on, edges):
+        raise ValueError(f"Circular follow-up dependency detected for item {item_id}.")
+
+
+def _check_item_conditions(item: FollowUpItem, target) -> DependencyCheckResult:
+    if not item.conditions:
+        return DependencyCheckResult(satisfied=True)
+    return evaluate_conditions(
+        item.conditions,
+        followup_lookup=lambda dep_id: get_followup(str(dep_id)),
+        target=target,
+    )
+
+
 def add_followup(
     target,
     *,
@@ -288,14 +343,18 @@ def add_followup(
     text: str = "",
     trigger: str = "after_turn",
     delivery_mode: str = "auto",
+    conditions: Sequence[StepCondition] | None = None,
 ) -> FollowUpItem:
     kind, text, trigger, mode = _normalize_fields(
         target, kind=kind, text=text, trigger=trigger, delivery_mode=delivery_mode
     )
+    normalized_conditions = _normalize_conditions(conditions)
+    conditions_json = serialize_conditions(normalized_conditions)
     now = time.time()
     item_id = str(uuid.uuid4())
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        _validate_no_cycles(db, item_id, normalized_conditions)
         max_pos = db.execute(
             "SELECT COALESCE(MAX(position), -1) FROM followups WHERE target_key=?",
             (target.key,),
@@ -304,9 +363,10 @@ def add_followup(
         db.execute(
             """INSERT INTO followups
                (id, target_key, provider, kind, trigger, text, delivery_mode, position, status,
-                native_id, detail, created_at, updated_at, dispatched_at, owner_pid, owner_created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,'','',?,?,NULL,NULL,NULL)""",
-            (item_id, target.key, target.provider, kind, trigger, text, mode, pos, "queued", now, now),
+                native_id, detail, created_at, updated_at, dispatched_at, owner_pid, owner_created_at,
+                conditions_json)
+               VALUES (?,?,?,?,?,?,?,?,?,'','',?,?,NULL,NULL,NULL,?)""",
+            (item_id, target.key, target.provider, kind, trigger, text, mode, pos, "queued", now, now, conditions_json),
         )
         bump_revision("queue", conn=db)
         row = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
@@ -321,6 +381,7 @@ def update_followup(
     text: str | None = None,
     trigger: str | None = None,
     delivery_mode: str | None = None,
+    conditions: Sequence[StepCondition] | None = None,
 ) -> FollowUpItem:
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -338,10 +399,13 @@ def update_followup(
             trigger=current.trigger if trigger is None else trigger,
             delivery_mode=current.delivery_mode if delivery_mode is None else delivery_mode,
         )
+        new_conditions = current.conditions if conditions is None else _normalize_conditions(conditions)
+        _validate_no_cycles(db, item_id, new_conditions)
+        conditions_json = serialize_conditions(new_conditions)
         now = time.time()
         db.execute(
-            "UPDATE followups SET kind=?, text=?, trigger=?, delivery_mode=?, updated_at=? WHERE id=?",
-            (new_kind, new_text, new_trigger, new_mode, now, item_id),
+            "UPDATE followups SET kind=?, text=?, trigger=?, delivery_mode=?, conditions_json=?, updated_at=? WHERE id=?",
+            (new_kind, new_text, new_trigger, new_mode, conditions_json, now, item_id),
         )
         bump_revision("queue", conn=db)
         updated = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
@@ -688,6 +752,15 @@ def push_codex_native_queue(
     if item.kind != "message" or item.trigger != "after_turn":
         return DispatchOutcome(item, "skipped", "Codex native queue supports after-turn messages only.")
 
+    if item.conditions:
+        dep_check = _check_item_conditions(item, live)
+        if not dep_check.satisfied:
+            if dep_check.terminal_failure:
+                updated = _finish_item(item.id, status="failed", detail=dep_check.detail)
+                record_activity(live, source, "native_queue", "failed", append_status(dep_check.detail, live), item.text)
+                return DispatchOutcome(updated, "failed", dep_check.detail)
+            return DispatchOutcome(item, "skipped", dep_check.detail)
+
     if require_active:
         try:
             snap = _codex_live_state(live)
@@ -789,6 +862,14 @@ def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automati
         return DispatchOutcome(item, "skipped", gate.detail)
 
     action = "followup_goal" if item.kind == "goal" else "followup_prompt"
+    if item.conditions:
+        dep_check = _check_item_conditions(item, live)
+        if not dep_check.satisfied:
+            if dep_check.terminal_failure:
+                updated = _finish_item(item.id, status="failed", detail=dep_check.detail)
+                record_activity(live, source, action, "failed", append_status(dep_check.detail, live), item.text)
+                return DispatchOutcome(updated, "failed", dep_check.detail)
+            return DispatchOutcome(item, "skipped", dep_check.detail)
     claimed = _claim_item(item.id)
     if claimed is None:
         return DispatchOutcome(item, "skipped", "Queued item is already being handled.")
@@ -859,6 +940,14 @@ def _dispatch_session_watched(
         return DispatchOutcome(item, "skipped", gate.detail)
 
     action = "followup_goal" if item.kind == "goal" else "followup_prompt"
+    if item.conditions:
+        dep_check = _check_item_conditions(item, live)
+        if not dep_check.satisfied:
+            if dep_check.terminal_failure:
+                updated = _finish_item(item.id, status="failed", detail=dep_check.detail)
+                record_activity(live, source, action, "failed", append_status(dep_check.detail, live), item.text)
+                return DispatchOutcome(updated, "failed", dep_check.detail)
+            return DispatchOutcome(item, "skipped", dep_check.detail)
     claimed = _claim_item(item.id)
     if claimed is None:
         return DispatchOutcome(item, "skipped", "Queued item is already being handled.")

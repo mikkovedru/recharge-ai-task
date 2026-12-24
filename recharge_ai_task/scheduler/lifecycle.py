@@ -312,7 +312,12 @@ def collect_scheduled_tasks(
                 )
             )
 
-    for item in followup_queue.list_followups(pending_only=True):
+    pending_followups = followup_queue.list_followups(pending_only=True)
+    dep_lookup: dict[str, object] = {}
+    if any(item.conditions for item in pending_followups):
+        dep_lookup = {entry.id: entry for entry in followup_queue.list_followups()}
+
+    for item in pending_followups:
         target = target_map.get(item.target_key)
         if item.kind == "goal":
             operation = TaskOperationKind.RESUME_GOAL
@@ -324,7 +329,24 @@ def collect_scheduled_tasks(
         reset_at = resets.get(item.provider)
         scheduled_at = None
         if state is TaskLifecycleState.QUEUED:
-            if reset_at is not None and reset_at > now_ts:
+            dep_notes: list[str] = []
+            if item.conditions:
+                from .dependencies import DependencyKind, condition_label
+                for cond in item.conditions:
+                    if cond.kind is DependencyKind.FOLLOWUP_COMPLETED:
+                        dep = dep_lookup.get(str(cond.depends_on_id))
+                        if dep is not None and getattr(dep, "status", "") == "sent":
+                            continue
+                    dep_notes.append(condition_label(cond))
+            if dep_notes:
+                state = TaskLifecycleState.WAITING_FOR_CONDITIONS
+                base_conditions: list[str] = []
+                if reset_at is not None and reset_at > now_ts:
+                    base_conditions.append("Waiting for quota reset")
+                    scheduled_at = float(reset_at) + cfg.grace_seconds
+                base_conditions.extend(dep_notes)
+                conditions = tuple(base_conditions)
+            elif reset_at is not None and reset_at > now_ts:
                 conditions = ("Waiting for quota reset", "Waiting for idle session")
                 scheduled_at = float(reset_at) + cfg.grace_seconds
             else:

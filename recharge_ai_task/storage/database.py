@@ -23,7 +23,7 @@ from ..fs_security import (
 
 _log = logging.getLogger("recharge-ai-task.storage")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _UNIFIED_STORE_TAG = "recharge_unified"
 _UNIFIED_SCHEMA_TAG = "recharge_unified_schema"
 _MIGRATION_BASE_SCHEMA = "0001_unified_schema"
@@ -32,6 +32,7 @@ _MIGRATION_IDEMPOTENCY = "0003_idempotency_keys"
 _MIGRATION_RETRY_RECORDS = "0004_retry_records"
 _MIGRATION_STORE_REVISIONS = "0005_store_revisions"
 _MIGRATION_BUDGET_EVENTS = "0006_budget_events"
+_MIGRATION_FOLLOWUP_DEPENDENCIES = "0007_followup_dependencies"
 
 _SCOPED_WATCH_STATE_RE = re.compile(
     r"^watch-state-([a-z0-9_]+)-([a-z0-9_]+)-([0-9a-f]{16})\.json$",
@@ -136,7 +137,8 @@ _SCHEMA_DDL: tuple[str, ...] = (
         dispatched_at REAL,
         owner_pid INTEGER,
         owner_created_at REAL,
-        idempotency_key TEXT
+        idempotency_key TEXT,
+        conditions_json TEXT NOT NULL DEFAULT ''
     )""",
     "CREATE INDEX IF NOT EXISTS idx_followups_target_pos ON followups(target_key, position, created_at)",
     """CREATE TABLE IF NOT EXISTS tasks (
@@ -272,6 +274,7 @@ _REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("custom_once", "owner_created_at", "REAL"),
     ("followups", "owner_created_at", "REAL"),
     ("followups", "idempotency_key", "TEXT"),
+    ("followups", "conditions_json", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "owner_created_at", "REAL"),
     ("tasks", "queued_at", "REAL"),
     ("tasks", "idempotency_key", "TEXT"),
@@ -364,6 +367,10 @@ def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
         (_MIGRATION_BUDGET_EVENTS, time.time()),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
+        (_MIGRATION_FOLLOWUP_DEPENDENCIES, time.time()),
     )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
