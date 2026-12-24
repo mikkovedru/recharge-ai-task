@@ -12,6 +12,7 @@ from urllib.parse import quote
 import uuid
 
 from .config import AppConfig, PROVIDERS, PROVIDER_LABELS
+from .domain.timeouts import HEADLESS_SESSION_TIMEOUTS
 from .model_options import opencode_cli_model, opencode_model_ref, validate_model_and_effort
 from .targets import Target, codex_home
 
@@ -214,7 +215,7 @@ def _create_codex(request, cwd, *, send_initial=True, allocated=None):
                            "Open this chat to inspect it before sending again.", target=target, attempted=True) from exc
 
 
-def _create_antigravity(request, cwd, *, allocated=None, timeout=45):
+def _create_antigravity(request, cwd, *, allocated=None, timeout=HEADLESS_SESSION_TIMEOUTS.admission):
     """Create a fresh Antigravity CLI chat natively via stream-json and verify acceptance."""
     import json
     import tempfile
@@ -355,7 +356,7 @@ def _opencode_api_call(executable, cwd, env, path, payload, *, timeout=90):
     return result.returncode, data, detail
 
 
-def _create_opencode(request, cwd, *, allocated=None, timeout=300):
+def _create_opencode(request, cwd, *, allocated=None, timeout=HEADLESS_SESSION_TIMEOUTS.completion):
     """Create a fresh OpenCode chat, preferring the V2 session API.
 
     The API admits the exact message text and confirms admission promptly;
@@ -490,7 +491,7 @@ def _create_opencode(request, cwd, *, allocated=None, timeout=300):
     return NewChatResult("Created OpenCode chat; message accepted.", target)
 
 
-def _create_gemini(request, cwd, *, allocated=None, timeout=300):
+def _create_gemini(request, cwd, *, allocated=None, timeout=HEADLESS_SESSION_TIMEOUTS.completion):
     """Create a fresh Gemini chat headlessly via `gemini -p` stream-json.
 
     The session ID arrives in the init event; it is retained through the

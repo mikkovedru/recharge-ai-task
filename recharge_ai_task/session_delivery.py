@@ -26,6 +26,7 @@ from .domain.errors import (
     ProviderUnavailable,
     SessionBusy,
 )
+from .domain.timeouts import DEFAULT_TIMEOUTS, HEADLESS_SESSION_TIMEOUTS
 from .session_catalog import validate_session
 
 _log = logging.getLogger("recharge-ai-task.session_delivery")
@@ -509,11 +510,11 @@ def _terminate_process(process):
         return
     try:
         process.terminate()
-        process.wait(timeout=3)
+        process.wait(timeout=HEADLESS_SESSION_TIMEOUTS.shutdown)
     except (OSError, subprocess.TimeoutExpired):
         try:
             process.kill()
-            process.wait(timeout=2)
+            process.wait(timeout=DEFAULT_TIMEOUTS.shutdown)
         except (OSError, subprocess.TimeoutExpired):
             pass
 
@@ -528,7 +529,7 @@ _ACP_ACCEPT_UPDATES = frozenset({
 })
 
 
-def _continue_antigravity_acp(fresh, message, *, timeout=45):
+def _continue_antigravity_acp(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOUTS.admission):
     """Continue a saved Antigravity Desktop chat headlessly via `agy acp`."""
     if fresh.cwd and not Path(fresh.cwd).is_dir():
         raise RuntimeError("This chat's project directory is unavailable")
@@ -670,7 +671,7 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
                                 pass
         finally:
             try:
-                process.wait(timeout=10)
+                process.wait(timeout=HEADLESS_SESSION_TIMEOUTS.initialization)
             except subprocess.TimeoutExpired:
                 _terminate_process(process)
             try:
@@ -782,7 +783,7 @@ def _continue_antigravity_acp(fresh, message, *, timeout=45):
             cond.wait(min(0.1, remaining))
 
 
-def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1, key_delay=0.12, verify_timeout=5.0):
+def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1, key_delay=0.12, verify_timeout=HEADLESS_SESSION_TIMEOUTS.verification):
     from .antigravity import antigravity_send_shortcut
     from .target_delivery import _press_window_submit, _send_window
 
@@ -813,7 +814,7 @@ def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1,
                     if ctypes.windll.user32.GetForegroundWindow() == hwnd:
                         _press_window_submit(win, "modEnter", 1, key_delay)
                 else:
-                    active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=3).strip()
+                    active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=HEADLESS_SESSION_TIMEOUTS.connection).strip()
                     if active == win.id:
                         _press_window_submit(win, "modEnter", 1, key_delay)
             except (OSError, ValueError, RuntimeError) as exc:
@@ -826,7 +827,7 @@ def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1,
     )
 
 
-def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12, verify_timeout=5.0):
+def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12, verify_timeout=HEADLESS_SESSION_TIMEOUTS.verification):
     from .antigravity import antigravity_app_home, match_window_session
     from .session_catalog import _read_antigravity_sessions
     from .target_delivery import _send_window
@@ -847,7 +848,7 @@ def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12,
     return "Signal accepted"
 
 
-def _deliver_antigravity_desktop(fresh, message, *, manual=False, enter_presses=1, key_delay=0.12, timeout=45):
+def _deliver_antigravity_desktop(fresh, message, *, manual=False, enter_presses=1, key_delay=0.12, timeout=HEADLESS_SESSION_TIMEOUTS.admission):
     from .antigravity import match_window_session
     from .target_delivery import DeliverySkipped
     from .targets import discover_windows
@@ -916,7 +917,7 @@ def _opencode_api_unsupported(text):
             or "no such operation" in lowered or "operation not found" in lowered)
 
 
-def _opencode_wait_recorded(fresh, before, *, seconds=10):
+def _opencode_wait_recorded(fresh, before, *, seconds=HEADLESS_SESSION_TIMEOUTS.initialization):
     """Poll until OpenCode persists one more user turn than the snapshot."""
     deadline = time.monotonic() + seconds
     while True:
@@ -1010,7 +1011,7 @@ def _opencode_prompt_args(message):
     return ["--", *message.split()]
 
 
-def _continue_opencode(fresh, message, *, timeout=300, manual=False):
+def _continue_opencode(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOUTS.completion, manual=False):
     """Continue a saved OpenCode chat through the V2 session API.
 
     `POST /api/session/{id}/prompt` admits the exact text (no quoting) and
@@ -1066,7 +1067,7 @@ def _continue_opencode(fresh, message, *, timeout=300, manual=False):
             os.close(claim)
 
 
-def _continue_gemini(fresh, message, *, timeout=300, manual=False):
+def _continue_gemini(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOUTS.completion, manual=False):
     """Continue a saved Gemini chat headlessly with `gemini --resume <id> -p`.
 
     Acceptance is the streamed user-message event plus the persisted user
@@ -1173,7 +1174,13 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
     matching successful result. An uncertain launch is never retried automatically.
     """
     if timeout is None:
-        timeout = 300 if target.provider in ("opencode", "gemini") else 45 if target.provider in ("antigravity", "claude", "muse") else 10
+        timeout = (
+            HEADLESS_SESSION_TIMEOUTS.completion
+            if target.provider in ("opencode", "gemini")
+            else HEADLESS_SESSION_TIMEOUTS.admission
+            if target.provider in ("antigravity", "claude", "muse")
+            else HEADLESS_SESSION_TIMEOUTS.initialization
+        )
     fresh = validate_session(target)
     if fresh.provider == "opencode":
         return _continue_opencode(fresh, message, timeout=timeout, manual=manual)

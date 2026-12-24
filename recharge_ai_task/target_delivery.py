@@ -33,6 +33,7 @@ from .domain.statuses import (
     TaskStatus,
     parse_task_status,
 )
+from .domain.timeouts import CODEX_IPC_TIMEOUTS
 from .targets import Target, discover_windows
 from .activity import target_label
 from .recovery_rules import goal_allowed, task_allowed, valid_status, activation_verified
@@ -108,7 +109,7 @@ def open_target(target):
     if sys.platform == "win32":
         os.startfile(target.deeplink)
     else:
-        subprocess.run(["xdg-open", target.deeplink], check=True, timeout=10,
+        subprocess.run(["xdg-open", target.deeplink], check=True, timeout=CODEX_IPC_TIMEOUTS.admission,
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
@@ -120,7 +121,7 @@ def _owner_for_delivery(desktop, target):
             raise
     # Open only this explicitly selected chat; its native owner handles loading.
     open_target(target)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + CODEX_IPC_TIMEOUTS.admission
     while True:
         try:
             return desktop.owner(target.id)
@@ -139,7 +140,7 @@ def _desktop_connection(target):
             raise ProviderUnavailable("Codex desktop connection unavailable. Open the desktop app for this profile, then refresh targets")
         from .desktop_router import ensure_router
         endpoint = ensure_router(target)
-    desktop = DesktopIPC(endpoint, timeout=5)
+    desktop = DesktopIPC(endpoint, timeout=CODEX_IPC_TIMEOUTS.connection)
     try:
         connection = desktop.__enter__()
     except RuntimeError as exc:
@@ -148,7 +149,7 @@ def _desktop_connection(target):
             raise
         from .desktop_router import ensure_router
         endpoint = ensure_router(target)
-        desktop = DesktopIPC(endpoint, timeout=5)
+        desktop = DesktopIPC(endpoint, timeout=CODEX_IPC_TIMEOUTS.connection)
         connection = desktop.__enter__()
     try:
         yield connection
@@ -550,17 +551,17 @@ def _press_window_submit(target, shortcut, enter_presses, key_delay, *, check_fo
             # `xdotool key ctrl+Return` releases Control_L before Return in forward
             # order within ~12ms, which Electron/Chromium composers can drop.
             # Hold Control_L explicitly across Return press/release (LIFO order).
-            subprocess.run(["xdotool", "keydown", "--clearmodifiers", "Control_L"], check=True, timeout=3)
+            subprocess.run(["xdotool", "keydown", "--clearmodifiers", "Control_L"], check=True, timeout=CODEX_IPC_TIMEOUTS.shutdown)
             try:
                 if key_delay > 0:
                     time.sleep(min(0.06, key_delay))
-                subprocess.run(["xdotool", "key", "--delay", "40", "Return"], check=True, timeout=3)
+                subprocess.run(["xdotool", "key", "--delay", "40", "Return"], check=True, timeout=CODEX_IPC_TIMEOUTS.shutdown)
                 if key_delay > 0:
                     time.sleep(min(0.06, key_delay))
             finally:
-                subprocess.run(["xdotool", "keyup", "Control_L"], check=False, timeout=3)
+                subprocess.run(["xdotool", "keyup", "Control_L"], check=False, timeout=CODEX_IPC_TIMEOUTS.shutdown)
         else:
-            subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=3)
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=CODEX_IPC_TIMEOUTS.shutdown)
         time.sleep(key_delay)
 
 
@@ -595,14 +596,14 @@ def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None
                 raise SessionBusy("Focus changed before sending")
         _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_win_focus)
     else:
-        subprocess.run(["xdotool", "windowactivate", "--sync", target.id], check=True, timeout=5)
+        subprocess.run(["xdotool", "windowactivate", "--sync", target.id], check=True, timeout=CODEX_IPC_TIMEOUTS.connection)
         def check_focus():
-            active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=3).strip()
+            active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=CODEX_IPC_TIMEOUTS.shutdown).strip()
             if active != target.id:
                 raise SessionBusy("Focus moved away from the selected AI window")
         check_focus()
         try:
-            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "5", "--", text], check=True, timeout=15)
+            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "5", "--", text], check=True, timeout=CODEX_IPC_TIMEOUTS.completion)
             if key_delay > 0:
                 time.sleep(max(key_delay, 0.25))
             _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_focus)

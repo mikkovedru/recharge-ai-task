@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from .domain.errors import DeliveryUncertain
+from .domain.timeouts import CODEX_IPC_TIMEOUTS
 
 
 # Snapshot revision numbers can change when unrelated fields are added. Check
@@ -103,7 +104,7 @@ def desktop_connection_error(error):
 
 
 class DesktopIPC:
-    def __init__(self, endpoint: str, timeout: float = 8):
+    def __init__(self, endpoint: str, timeout: float = CODEX_IPC_TIMEOUTS.initialization):
         self.endpoint = endpoint
         self.timeout = timeout
         self.client_id = "initializing-client"

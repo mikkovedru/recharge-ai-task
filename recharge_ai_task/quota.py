@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .domain.timeouts import QUOTA_PROBE_TIMEOUTS
 from .i18n import t
 
 
@@ -290,7 +291,7 @@ def discover_codex(explicit: str | None = None) -> str:
     )
 
 
-def _rpc(proc: subprocess.Popen[str], pending: dict[int, Any], method: str, params: dict | None = None, *, responses, timeout=15) -> Any:
+def _rpc(proc: subprocess.Popen[str], pending: dict[int, Any], method: str, params: dict | None = None, *, responses, timeout=QUOTA_PROBE_TIMEOUTS.initialization) -> Any:
     req_id = len(pending) + 1
     payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
     pending[req_id] = None
@@ -323,7 +324,7 @@ def _rpc(proc: subprocess.Popen[str], pending: dict[int, Any], method: str, para
 
 def fetch_quota(
     codex_path: str | None = None,
-    timeout: float = 15,
+    timeout: float = QUOTA_PROBE_TIMEOUTS.initialization,
     codex_home: str | Path | None = None,
 ) -> Quota:
     codex = discover_codex(codex_path)
@@ -372,7 +373,7 @@ def fetch_quota(
     finally:
         proc.kill()
         proc.wait(timeout=max(1, timeout))
-        reader.join(timeout=1)
+        reader.join(timeout=QUOTA_PROBE_TIMEOUTS.shutdown)
         proc.stdin.close()
         proc.stdout.close()
 

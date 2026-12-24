@@ -11,6 +11,7 @@ import struct
 import threading
 
 from .config import config_dir
+from .domain.timeouts import CODEX_IPC_TIMEOUTS
 
 MAX_MESSAGE = 65536
 
@@ -59,7 +60,7 @@ def control_path():
     return config_dir() / "tray-control.sock"
 
 
-def request(command="status", *, timeout=3, **payload):
+def request(command="status", *, timeout=CODEX_IPC_TIMEOUTS.shutdown, **payload):
     path = control_path()
     info = path.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
