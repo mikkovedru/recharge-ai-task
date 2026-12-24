@@ -8,6 +8,7 @@ import uuid
 
 from .config import AppConfig, config_dir, TERMINAL_PROVIDERS
 from .codex_ipc import DeliveryUncertain
+from .domain.statuses import TaskStatus, status_label
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
 from .targets import Target
 
@@ -123,7 +124,9 @@ def queue_chat(request):
         new_chat=asdict(request), send_prompt=bool(request.message), send_goal=bool(request.goal),
         custom_prompt=request.message or None, custom_prompt_once=identity if request.message else "",
         project_name=request.project_name,
-        task_status="Queued", goal_status="Queued" if request.goal else "No goal", last_active_at=now,
+        task_status=status_label(TaskStatus.QUEUED),
+        goal_status=status_label(TaskStatus.QUEUED if request.goal else TaskStatus.NO_GOAL),
+        last_active_at=now,
         status="Queued — waiting for monitoring and available quota")
     with closing(_db()) as db, db:
         db.execute("INSERT INTO tasks(key,phase,queued_at) VALUES (?,'queued',?)", (target.key, now))
@@ -145,7 +148,7 @@ def queue_chat(request):
 
 def _hydrate_from_snapshot(target, row):
     if row is None:
-        return replace(target, task_status="Needs attention", status="New-chat checkpoint is missing; creation blocked")
+        return replace(target, task_status=status_label(TaskStatus.NEEDS_ATTENTION), status="New-chat checkpoint is missing; creation blocked")
     if row["actual"]:
         actual = Target.from_dict(row["actual"]).with_preferences(target)
         actual = replace(actual, tracking_key=target.key, new_chat=target.new_chat)
@@ -159,9 +162,10 @@ def _hydrate_from_snapshot(target, row):
               "launched": "Terminal launched — prompt acceptance unconfirmed"}.get(phase, phase)
     if target.provider in TERMINAL_PROVIDERS and phase == "queued":
         status = "Queued — verified quota unavailable for this provider"
-    return replace(actual, task_status="Queued" if phase == "queued" else "Needs attention" if phase in {"uncertain", "launched"} else "Starting",
+    task_state = TaskStatus.QUEUED if phase == "queued" else TaskStatus.NEEDS_ATTENTION if phase in {"uncertain", "launched"} else TaskStatus.STARTING
+    return replace(actual, task_status=status_label(task_state),
                    status=status + (": " + row["detail"] if row["detail"] else ""),
-                   goal_status="Queued" if target.send_goal and phase == "queued" else actual.goal_status)
+                   goal_status=status_label(TaskStatus.QUEUED) if target.send_goal and phase == "queued" else actual.goal_status)
 
 
 def hydrate(target):

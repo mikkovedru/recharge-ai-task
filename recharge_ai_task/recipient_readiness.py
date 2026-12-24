@@ -3,8 +3,32 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .delivery_policy import Usage, effective_limit
-from .status_display import GOAL_STATES, TASK_STATES, continuation_allowed
-from .recovery_rules import GOAL_PROTECTED
+from .domain.statuses import (
+    GOAL_PROTECTED_STATUSES,
+    TaskStatus,
+    parse_task_status,
+    parse_task_statuses,
+)
+from .status_display import continuation_allowed
+
+_CODEX_READABLE_TASK_STATUSES = frozenset({
+    TaskStatus.ACTIVE,
+    TaskStatus.RUNNING,
+    TaskStatus.WAITING_FOR_APPROVAL,
+    TaskStatus.WAITING_FOR_INPUT,
+    TaskStatus.IDLE,
+    TaskStatus.ERROR,
+})
+_CODEX_READABLE_GOAL_STATUSES = frozenset({
+    TaskStatus.ACTIVE,
+    TaskStatus.PAUSED,
+    TaskStatus.STOPPED_BY_QUOTA,
+    TaskStatus.BUDGET_LIMITED,
+    TaskStatus.BLOCKED,
+    TaskStatus.COMPLETED,
+    TaskStatus.NO_GOAL,
+    TaskStatus.ERROR,
+})
 
 
 @dataclass(frozen=True)
@@ -33,7 +57,10 @@ def target_health(target, readiness, *, queued_followups=0, followup_issue=""):
     """One eligible action (or active follow-up queue) keeps the target healthy; each action retains its issue."""
     if followup_issue in {"failed", "uncertain"}:
         return False
-    running_goal = target.goal_status == "Active" and target.task_status in {"Running", "Idle", "Waiting for input"}
+    running_goal = (
+        parse_task_status(target.goal_status) == TaskStatus.ACTIVE
+        and parse_task_status(target.task_status) in {TaskStatus.RUNNING, TaskStatus.IDLE, TaskStatus.WAITING_FOR_INPUT}
+    )
     if any(not action.warning and (action.ready or
            running_goal and action.action == "goal" and action.issue in {"goal_status", "task_status"})
            for action in readiness.actions):
@@ -50,16 +77,15 @@ def _message_readiness(target, *, manual):
     if target.kind == "thread" and target.provider == "codex":
         ready = "Ready to verify live state and send message"
         task, goal = target.task_status, target.goal_status
-        task_parts = task.split(" / ") if isinstance(task, str) else []
-        unreadable = {"Not loaded", "Unavailable", "Desktop unavailable", "Saved"}
-        if not task_parts or any(part not in {*TASK_STATES, "systemError"} or part in unreadable
-                                 for part in task_parts):
+        task_parts = parse_task_statuses(task) if isinstance(task, str) and task.strip() else ()
+        if not task_parts or any(part not in _CODEX_READABLE_TASK_STATUSES for part in task_parts):
             return ActionReadiness("prompt", "uncertain",
                 "Message status is not loaded or recognized; load and verify live task and Goal state before deciding", "task_status")
-        if goal not in {*GOAL_STATES, "Usage limited", "systemError"} or goal == "Unavailable":
+        parsed_goal = parse_task_status(goal)
+        if parsed_goal not in _CODEX_READABLE_GOAL_STATUSES:
             return ActionReadiness("prompt", "uncertain",
                 "Goal status is unavailable or unrecognized; load and verify live task and Goal state before deciding", "goal_status")
-        if not manual and goal in {*GOAL_PROTECTED, "Complete", "Blocked", "Budget limited", "Paused"}:
+        if not manual and parsed_goal in (GOAL_PROTECTED_STATUSES | {TaskStatus.PAUSED}):
             return ActionReadiness("prompt", "passive",
                 f"Goal {goal.lower()} — automatic Message skipped; Send now may send after live verification", "goal_status")
         if not manual and not continuation_allowed(task):
@@ -67,10 +93,12 @@ def _message_readiness(target, *, manual):
                 f"Task {task.lower()} — automatic Message skipped; Send now may steer after live verification", "task_status")
     elif target.kind == "session" and target.provider == "antigravity":
         task, goal = target.task_status, target.goal_status
-        if not manual and goal in {"Complete", "Paused"}:
+        parsed_task = parse_task_status(task)
+        parsed_goal = parse_task_status(goal)
+        if not manual and parsed_goal in {TaskStatus.COMPLETED, TaskStatus.PAUSED}:
             return ActionReadiness("prompt", "passive",
                 f"Goal {goal.lower()} — automatic Message skipped; Send now may send after live verification", "goal_status")
-        if not manual and task in {"Running", "Stopping"}:
+        if not manual and parsed_task in {TaskStatus.RUNNING, TaskStatus.STOPPING}:
             return ActionReadiness("prompt", "passive",
                 f"Task {task.lower()} — automatic Message skipped; Send now may send after live verification", "task_status")
     return ActionReadiness("prompt", "ready", ready)
@@ -162,17 +190,19 @@ def recipient_readiness(target, config, usage, message, *, manual=False, ledger_
         return remaining("uncertain", "Target unavailable at last refresh; open Codex and refresh", "routing")
     if goal:
         goal_status, task_status = target.goal_status, target.task_status
-        if not goal_status or goal_status == "Unavailable":
+        parsed_goal = parse_task_status(goal_status)
+        parsed_task = parse_task_status(task_status)
+        if not goal_status or parsed_goal == TaskStatus.UNAVAILABLE:
             return remaining("uncertain", "Goal status unavailable; delivery needs live verification", "goal_status")
         if not continuation_allowed(goal_status, goal=True, manual=manual):
-            reason = ("Paused — automatic recovery respects intentional pauses; Send now may resume" if goal_status == "Paused" else
+            reason = ("Paused — automatic recovery respects intentional pauses; Send now may resume" if parsed_goal == TaskStatus.PAUSED else
                       f"{goal_status} — no Goal activation")
             values["goal"] = ActionReadiness("goal", "passive", reason, "goal_status")
-        elif not task_status or task_status == "Unavailable":
+        elif not task_status or parsed_task == TaskStatus.UNAVAILABLE:
             return remaining("uncertain", "Task status unavailable; delivery needs live verification", "task_status")
         elif not continuation_allowed(task_status, manual=manual):
             values["goal"] = ActionReadiness("goal", "passive", f"Task {task_status.lower()} — automatic Goal skipped", "task_status")
-        elif goal_status == "Active":
+        elif parsed_goal == TaskStatus.ACTIVE:
             values["goal"] = ActionReadiness("goal", "passive", "Already active — no Goal activation needed", "goal_status")
         else:
             values["goal"] = ActionReadiness("goal", "ready", "Ready to verify/resume Goal")

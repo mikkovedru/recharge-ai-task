@@ -2,6 +2,26 @@
 
 from math import ceil
 
+from .domain.statuses import (
+    ACTIVE_TASK_STATUSES,
+    TaskStatus,
+    parse_task_status,
+    status_label,
+)
+
+_MESSAGE_KNOWN_TASK_STATUSES = frozenset({
+    TaskStatus.ACTIVE,
+    TaskStatus.RUNNING,
+    TaskStatus.WAITING_FOR_APPROVAL,
+    TaskStatus.WAITING_FOR_INPUT,
+    TaskStatus.IDLE,
+    TaskStatus.ERROR,
+    TaskStatus.NOT_LOADED,
+    TaskStatus.DESKTOP_UNAVAILABLE,
+    TaskStatus.SAVED,
+    TaskStatus.UNAVAILABLE,
+})
+
 COLORS = {"success": "#137333", "warning": "#8a6200", "error": "#b3261e"}
 BORDER_COLORS = {"success": "#198038", "warning": "#e0b400", "error": "#c62828"}
 DARK_COLORS = {"success": "#73d99b", "warning": "#ffd166", "error": "#ff8a80"}
@@ -195,15 +215,15 @@ def message_status_rows():
 
 def message_delivery_rule(value, *, manual=False):
     """Explain one activity column without bypassing live Goal verification."""
-    if value == "Desktop unavailable":
+    parsed = parse_task_status(value)
+    if parsed == TaskStatus.DESKTOP_UNAVAILABLE:
         return "Needs desktop", "error"
-    if value in {"Not loaded", "Chat not loaded", "Unavailable", "Status unavailable", "Other / new statuses"}:
+    if parsed in {TaskStatus.NOT_LOADED, TaskStatus.UNAVAILABLE} or value == "Other / new statuses":
         return "Load & verify", "warning"
-    parts = value.split(" / ")
-    if not manual and any(part in {"Active", "Running", "Waiting for approval", "Waiting for input",
-                                   "Turn in progress", "Approval needed", "Reply needed"} for part in parts):
+    parts = [parse_task_status(part) for part in value.split(" / ")]
+    if not manual and any(part in ACTIVE_TASK_STATUSES for part in parts):
         return "Skip active turn", "error"
-    if any(part not in {*TASK_STATES, *MESSAGE_LABELS.values()} for part in parts):
+    if any(part not in _MESSAGE_KNOWN_TASK_STATUSES for part in parts):
         return "Verify status", "warning"
     return "Verify & send", "success"
 
@@ -222,8 +242,8 @@ GOAL_STATES = {
 
 
 def status_level(value, *, goal=False):
-    if goal and value == "Usage limited":
-        value = "Stopped by quota"  # Previously saved display labels.
+    if goal and parse_task_status(value) == TaskStatus.STOPPED_BY_QUOTA:
+        value = status_label(TaskStatus.STOPPED_BY_QUOTA)  # Previously saved display labels.
     states = GOAL_STATES if goal else TASK_STATES
     # A task may simultaneously need approval and input.
     parts = value.split(" / ")
@@ -237,8 +257,8 @@ def status_tooltip(value, *, goal=False):
         manual = message_delivery_rule(value, manual=True)[0]
         return (f"Message status\n{message_status_label(value)}\n{message_status_detail(value)}\n"
                 f"Automatic Message: {automatic}\nSend now Message: {manual}\n{MESSAGE_STATUS_NOTE}")
-    if goal and value == "Usage limited":
-        value = "Stopped by quota"
+    if goal and parse_task_status(value) == TaskStatus.STOPPED_BY_QUOTA:
+        value = status_label(TaskStatus.STOPPED_BY_QUOTA)
     states = GOAL_STATES if goal else TASK_STATES
     detail = states.get(value,("normal","Unrecognized status: allowed by default."))[1]
     automatic = "Continue" if continuation_allowed(value,goal=goal) else "Skip / unavailable"
@@ -250,14 +270,12 @@ def status_tooltip(value, *, goal=False):
 
 def continuation_allowed(value, *, goal=False, manual=False):
     from .recovery_rules import goal_allowed, task_allowed
-    if value in {"Unavailable", "Desktop unavailable"} or goal and value == "No goal":
+    parsed = parse_task_status(value)
+    if parsed in {TaskStatus.UNAVAILABLE, TaskStatus.DESKTOP_UNAVAILABLE} or (goal and parsed == TaskStatus.NO_GOAL):
         return False
     if goal:
-        raw = {"Active":"active", "Paused":"paused", "Blocked":"blocked", "Usage limited":"usageLimited", "Stopped by quota":"usageLimited",
-               "Budget limited":"budgetLimited", "Complete":"complete", "Error":"error"}.get(value,value)
-        return goal_allowed(raw,manual=manual)
-    raw = "active" if value in {"Active","Running"} or value.startswith("Waiting for") else value
-    return task_allowed(raw,manual=manual)
+        return goal_allowed(value, manual=manual)
+    return task_allowed(value, manual=manual)
 
 
 def status_rows(*, goal=False):

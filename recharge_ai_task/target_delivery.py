@@ -11,6 +11,11 @@ from dataclasses import dataclass, replace
 from contextlib import contextmanager
 
 from .codex_ipc import DesktopIPC, DeliveryUncertain
+from .domain.statuses import (
+    GOAL_PROTECTED_STATUSES,
+    TaskStatus,
+    parse_task_status,
+)
 from .targets import Target, discover_windows
 from .activity import target_label
 from .recovery_rules import goal_allowed, task_allowed, valid_status, activation_verified
@@ -115,16 +120,20 @@ def _send_thread(target, text, *, manual=False, initial_goal=False):
                                       find_owner=desktop.owner, source=source)
         target = with_snapshot(target, snapshot)
         task = snapshot["task"]
-        protected = not manual and snapshot.get("goal") in {"complete", "blocked", "budgetLimited", "budget_limited"}
-        paused = not manual and not initial_goal and snapshot.get("goal") == "paused"
+        raw_goal = snapshot.get("goal")
+        goal_state = parse_task_status(raw_goal) if raw_goal is not None else None
+        protected = not manual and goal_state in GOAL_PROTECTED_STATUSES
+        paused = not manual and not initial_goal and goal_state == TaskStatus.PAUSED
         running = not manual and not initial_goal and not task_allowed(task["type"])
         if protected or paused or running:
-            reason = "skip automatic message: " + (f"Goal is {snapshot.get('goal')}" if protected or paused else "task is already running/waiting")
+            reason = "skip automatic message: " + (f"Goal is {raw_goal}" if protected or paused else "task is already running/waiting")
             log_decision(target, snapshot, reason, source=source, status="skipped")
-            raise DeliverySkipped(reason, terminal_state="complete" if snapshot.get("goal") == "complete" else "", target=target)
-        log_decision(target, snapshot, "steer the active turn" if task.get("type") == "active" else "send the message", source=source)
+            raise DeliverySkipped(reason, terminal_state="complete" if goal_state == TaskStatus.COMPLETED else "", target=target)
+        task_state = parse_task_status(task.get("type")) if isinstance(task, dict) else TaskStatus.UNAVAILABLE
+        is_active_task = task_state in {TaskStatus.ACTIVE, TaskStatus.RUNNING}
+        log_decision(target, snapshot, "steer the active turn" if is_active_task else "send the message", source=source)
         try:
-            if isinstance(task, dict) and task.get("type") == "active":
+            if is_active_task:
                 desktop.steer(target.id, text, owner)
             else:
                 desktop.send(target.id, text, owner)
@@ -162,17 +171,19 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
             actions.target = fresh
         if send_prompt and not text.strip():
             raise ValueError("Signal text cannot be empty")
-        if fresh.goal_status == "Complete":
+        goal_state = parse_task_status(fresh.goal_status)
+        task_state = parse_task_status(fresh.task_status)
+        if goal_state == TaskStatus.COMPLETED:
             return DeliveryResult(fresh, True, "Skipped — goal is complete", skipped=True, terminal_state="complete")
-        if fresh.goal_status == "No goal" and require_goal:
+        if goal_state == TaskStatus.NO_GOAL and require_goal:
             return DeliveryResult(fresh, True, "Skipped — chat has no goal", skipped=True)
-        if fresh.goal_status == "Unavailable":
+        if goal_state == TaskStatus.UNAVAILABLE:
             raise RuntimeError("Current Antigravity goal status is unavailable; no signal sent")
-        if fresh.goal_status == "Paused" and not manual:
+        if goal_state == TaskStatus.PAUSED and not manual:
             return DeliveryResult(fresh, True, "Skipped — goal is paused", skipped=True)
-        if fresh.task_status in {"Running", "Stopping"} and not manual:
+        if task_state in {TaskStatus.RUNNING, TaskStatus.STOPPING} and not manual:
             return DeliveryResult(fresh, True, "Skipped — task is already running", skipped=True)
-        if fresh.goal_status == "Active":
+        if goal_state == TaskStatus.ACTIVE:
             if not send_prompt:
                 return DeliveryResult(fresh, True, "Goal already active — no activation sent", skipped=True)
             detail = perform("prompt", lambda: _call_continue_session(
@@ -181,7 +192,7 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
             if actions is not None:
                 actions.confirm_goal()
             return DeliveryResult(fresh, True, f"Goal already active; {detail}")
-        if fresh.goal_status in {"Stopped by quota", "Error", "Paused"}:
+        if goal_state in {TaskStatus.STOPPED_BY_QUOTA, TaskStatus.ERROR, TaskStatus.PAUSED}:
             if send_prompt:
                 # Continuing an Antigravity chat with an unfinished /goal re-enters its
                 # active goal_accumulator loop in the same turn, avoiding duplicate turns.
@@ -243,13 +254,15 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                 if actions is not None:
                     actions.target = target
                 log_decision(target, snapshot, "evaluate native Goal recovery using verified live status", source=source)
+                snapshot_goal = parse_task_status(snapshot.get("goal")) if snapshot.get("goal") is not None else None
+                saved_goal = parse_task_status(goal.get("status")) if goal is not None else None
                 stale_completed = (
-                    snapshot.get("goal") == "complete"
+                    snapshot_goal == TaskStatus.COMPLETED
                     and snapshot.get("goal_current") is False
                     and goal is not None
-                    and goal.get("status") != "complete"
+                    and saved_goal != TaskStatus.COMPLETED
                 )
-                if snapshot.get("goal") == "complete" and not stale_completed:
+                if snapshot_goal == TaskStatus.COMPLETED and not stale_completed:
                     log_decision(target, snapshot, "skip Goal: work is complete", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — goal is complete", skipped=True, terminal_state="complete")
                 if snapshot.get("goal") is not None and not stale_completed and not goal_allowed(snapshot["goal"], manual=manual):
@@ -267,15 +280,15 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                 if not task_allowed(task["type"], manual=manual):
                     log_decision(target, snapshot, "skip Goal: task is running or waiting for input", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — task is already running or waiting for input", skipped=True)
-                if goal is None and snapshot.get("goal") == "complete":
+                if goal is None and snapshot_goal == TaskStatus.COMPLETED:
                     log_decision(target, snapshot, "skip Goal: work is complete", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — goal is complete", skipped=True)
                 resumed = False
-                if not manual and snapshot.get("goal") == "paused":
+                if not manual and snapshot_goal == TaskStatus.PAUSED:
                     log_decision(target, snapshot, "skip Goal: intentional pause", source=source, status="skipped")
                     return DeliveryResult(target, True, "Skipped — desktop goal is paused", skipped=True)
-                if goal is not None and (goal["status"] != "active"
-                        or manual and snapshot.get("goal") in {"paused", "usageLimited"}):
+                if goal is not None and (saved_goal != TaskStatus.ACTIVE
+                        or manual and snapshot_goal in {TaskStatus.PAUSED, TaskStatus.STOPPED_BY_QUOTA}):
                     resumed = goals.resume(target.id, goal, allow_paused=manual, allow_active=manual,
                         activate=lambda: perform("goal", lambda: desktop.resume_goal(target, goal)))
                     if not resumed:
@@ -301,7 +314,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                     target = with_snapshot(target, snapshot)
                     if actions is not None:
                         actions.target = target
-                    if snapshot.get("goal") == "complete":
+                    if parse_task_status(snapshot.get("goal")) == TaskStatus.COMPLETED:
                         if actions is not None:
                             actions.confirm_goal()
                         log_decision(target, snapshot, "Goal completed during recovery; do not send another automatic message", source=source, status="skipped")
@@ -313,9 +326,10 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                         raise DeliveryUncertain("Native Goal was activated, but its task state could not be verified; no prompt sent")
                 if goal is not None and actions is not None:
                     actions.confirm_goal()
+                is_active_task = parse_task_status(task["type"]) in {TaskStatus.ACTIVE, TaskStatus.RUNNING}
                 if send_prompt:
                     log_decision(target, snapshot, "send message after native Goal verification", source=source, action="decision")
-                    if goal is not None and task["type"] == "active":
+                    if goal is not None and is_active_task:
                         perform("prompt", lambda: desktop.steer(target.id, actions.message if actions is not None else text, owner))
                     else:
                         perform("prompt", lambda: desktop.send(target.id, actions.message if actions is not None else text, owner))
@@ -333,7 +347,7 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                         log_decision(target, snapshot, "skip Goal: already active, no activation sent", source=source, status="skipped")
                         return DeliveryResult(target, True, "Goal already active — no activation sent", skipped=True)
                     return DeliveryResult(target, True,
-                        "Native goal activation verified; current turn continues, no prompt sent" if task["type"] == "active" else
+                        "Native goal activation verified; current turn continues, no prompt sent" if is_active_task else
                         "Native goal activation verified in the desktop; no prompt sent")
                 return DeliveryResult(target, True,
                     "Native goal activation verified; continuation accepted" if resumed else

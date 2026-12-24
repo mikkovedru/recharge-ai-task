@@ -15,6 +15,7 @@ import time
 from urllib.parse import quote, unquote, urlparse
 import uuid
 
+from .domain.statuses import TaskStatus, status_label
 from .targets import Target, Inventory
 
 _CACHE_MAX_ENTRIES = 10000
@@ -143,12 +144,15 @@ def _file_uri_to_path(uri):
     return file_uri_to_path(uri)
 
 
+_ANTIGRAVITY_STATUS_MAP = {
+    "CASCADE_RUN_STATUS_RUNNING": TaskStatus.RUNNING,
+    "CASCADE_RUN_STATUS_IDLE": TaskStatus.IDLE,
+    "CASCADE_RUN_STATUS_CANCELLING": TaskStatus.STOPPING,
+}
+
+
 def _antigravity_status(value):
-    return {
-        "CASCADE_RUN_STATUS_RUNNING": "Running",
-        "CASCADE_RUN_STATUS_IDLE": "Idle",
-        "CASCADE_RUN_STATUS_CANCELLING": "Stopping",
-    }.get(value, "Saved")
+    return status_label(_ANTIGRAVITY_STATUS_MAP.get(value, TaskStatus.SAVED))
 
 
 def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
@@ -445,7 +449,7 @@ def read_session(path, provider, home, *, claude_index=None, muse_index=None):
         return None  # Do not guess project paths by decoding directory names.
     result = Target("session", session_id, title or prompt or session_id,
                     instance=str(home.resolve()), endpoint=str(path.resolve()), cwd=cwd,
-                    status=status, task_status="Saved", goal_status="Unavailable",
+                    status=status, task_status=status_label(TaskStatus.SAVED), goal_status=status_label(TaskStatus.UNAVAILABLE),
                     last_active_at=updated, provider=provider, project_name=Path(cwd).name)
     with _cache_lock:
         _cache[cache_key] = (signature, result)
@@ -644,18 +648,18 @@ def _read_opencode_sessions(home, *, session_id=None):
                  or sid)
         outcome = row.get("idle_outcome") if isinstance(row.get("idle_outcome"), str) else ""
         if idle_at is None and "time_idle" in columns and sid in started_sessions:
-            task_status = "Running"
+            task_status = status_label(TaskStatus.RUNNING)
         elif outcome == "failed":
-            task_status = "Error"
+            task_status = status_label(TaskStatus.ERROR)
         elif outcome == "succeeded" or idle_at is not None:
-            task_status = "Saved"
+            task_status = status_label(TaskStatus.SAVED)
         else:
-            task_status = "Saved"
+            task_status = status_label(TaskStatus.SAVED)
         targets.append(Target(
             "session", sid, title,
             instance=str(home.resolve()), endpoint=str(db_path.resolve()), cwd=cwd,
             status="Saved OpenCode session", task_status=task_status,
-            goal_status="Unavailable", last_active_at=updated,
+            goal_status=status_label(TaskStatus.UNAVAILABLE), last_active_at=updated,
             provider="opencode", project_name=proj_name,
         ))
     return targets
@@ -698,8 +702,8 @@ def _read_opencode_json_sessions(home, *, session_id=None):
         targets.append(Target(
             "session", sid, title,
             instance=str(resolved_home), endpoint=str(path.resolve()), cwd=cwd,
-            status="Saved OpenCode session", task_status="Saved",
-            goal_status="Unavailable",
+            status="Saved OpenCode session", task_status=status_label(TaskStatus.SAVED),
+            goal_status=status_label(TaskStatus.UNAVAILABLE),
             last_active_at=_opencode_ms(times.get("updated")) or _opencode_ms(times.get("created")),
             provider="opencode", project_name=Path(cwd).name,
         ))
@@ -835,18 +839,18 @@ def _read_gemini_sessions(home, *, session_id=None):
                 mtime = None
             updated = max(stamps) if stamps else mtime
             if isinstance(last_record, dict) and last_record.get("type") == "error":
-                task_status = "Error"
+                task_status = status_label(TaskStatus.ERROR)
             elif mtime is not None and time.time() - mtime < 15:
-                task_status = "Running"
+                task_status = status_label(TaskStatus.RUNNING)
             else:
-                task_status = "Saved"
+                task_status = status_label(TaskStatus.SAVED)
             title = (_title(metadata.get("summary")) if isinstance(metadata.get("summary"), str) else ""
                      or first_user or sid)
             consider(Target(
                 "session", sid, title,
                 instance=str(resolved_home), endpoint=str(path.resolve()), cwd=cwd,
                 status="Saved Gemini CLI session", task_status=task_status,
-                goal_status="Unavailable", last_active_at=updated,
+                goal_status=status_label(TaskStatus.UNAVAILABLE), last_active_at=updated,
                 provider="gemini", project_name=project_name,
             ))
     return sorted(found.values(), key=lambda t: t.last_active_at or 0, reverse=True)

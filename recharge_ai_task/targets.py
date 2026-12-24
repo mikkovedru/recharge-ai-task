@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote
 from . import __version__
+from .domain.statuses import TaskStatus, parse_task_status, status_label
 from .recovery_rules import valid_status
 from .codex_ipc import desktop_connection_error
 
@@ -32,8 +33,8 @@ class Target:
     owner_id: str = ""
     desktop_available: bool | None = None
     routing_error: str = ""
-    task_status: str = "Unavailable"
-    goal_status: str = "Unavailable"
+    task_status: str = status_label(TaskStatus.UNAVAILABLE)
+    goal_status: str = status_label(TaskStatus.UNAVAILABLE)
     # None marks legacy selections; the GUI persists explicit booleans.
     send_prompt: bool | None = None
     send_goal: bool | None = None
@@ -117,21 +118,26 @@ def _thread_target(record, home, ipc):
 
 def task_status(value):
     if not isinstance(value, dict):
-        return "Unavailable"
+        return status_label(TaskStatus.UNAVAILABLE)
     kind = value.get("type")
     if kind == "active":
         flags = value.get("activeFlags") or []
-        waiting = [label for flag, label in (("waitingOnApproval", "Waiting for approval"),
-            ("waitingOnUserInput", "Waiting for input")) if flag in flags]
-        return " / ".join(waiting) if waiting else "Running"
-    return {"idle": "Idle", "notLoaded": "Not loaded", "systemError": "Error", "error": "Error"}.get(kind, kind if valid_status(kind) else "Unavailable")
+        waiting = [status_label(status) for flag, status in (
+            ("waitingOnApproval", TaskStatus.WAITING_FOR_APPROVAL),
+            ("waitingOnUserInput", TaskStatus.WAITING_FOR_INPUT),
+        ) if flag in flags]
+        return " / ".join(waiting) if waiting else status_label(TaskStatus.RUNNING)
+    if not valid_status(kind):
+        return status_label(TaskStatus.UNAVAILABLE)
+    parsed = parse_task_status(kind)
+    return status_label(parsed) if parsed != TaskStatus.UNKNOWN else kind
 
 
 def goal_status(value):
-    return {"active": "Active", "paused": "Paused", "blocked": "Blocked",
-        "usageLimited": "Stopped by quota", "usage_limited": "Stopped by quota",
-        "budgetLimited": "Budget limited", "budget_limited": "Budget limited",
-        "complete": "Complete", "error": "Error", "systemError": "Error"}.get(value, value if valid_status(value) else "Unavailable")
+    if not valid_status(value):
+        return status_label(TaskStatus.UNAVAILABLE)
+    parsed = parse_task_status(value)
+    return status_label(parsed) if parsed != TaskStatus.UNKNOWN else value
 
 
 def _saved_goals(home):
@@ -583,7 +589,7 @@ def discover_targets(provider="codex"):
         targets = [replace(_thread_target(r, home, ipc), project_name=project_names.get(r["id"], ""),
                            workspace_name=workspaces.get(r.get("cwd", ""), "")) for r in records]
         if goals is not None:
-            targets = [replace(t, goal_status=goal_status(goals[t.id]) if t.id in goals else "No goal")
+            targets = [replace(t, goal_status=goal_status(goals[t.id]) if t.id in goals else status_label(TaskStatus.NO_GOAL))
                        for t in targets]
         if targets and sys.platform.startswith("linux"):
             try:
@@ -594,7 +600,7 @@ def discover_targets(provider="codex"):
                     for index, target in enumerate(targets):
                         try:
                             owner = desktop.owner(target.id)
-                            targets[index] = replace(target, status="Open in desktop", owner_id=owner, task_status="Unavailable")
+                            targets[index] = replace(target, status="Open in desktop", owner_id=owner, task_status=status_label(TaskStatus.UNAVAILABLE))
                         except RuntimeError as exc:
                             if str(exc) != "no-client-found":
                                 inventory.warnings.append(f"Desktop owner discovery: {exc}")
@@ -608,10 +614,12 @@ def discover_targets(provider="codex"):
                             if snapshot["goal"] is not None:
                                 # A cached completed goal must not hide a newer
                                 # goal that is persisted but not yet hydrated.
-                                if snapshot.get("goal_current") or current_goal in {"No goal", "Unavailable", "Complete"}:
+                                if snapshot.get("goal_current") or parse_task_status(current_goal) in {
+                                    TaskStatus.NO_GOAL, TaskStatus.UNAVAILABLE, TaskStatus.COMPLETED
+                                }:
                                     current_goal = goal_status(snapshot["goal"])
                             elif goals is None and snapshot.get("goal_available"):
-                                current_goal = "No goal"
+                                current_goal = status_label(TaskStatus.NO_GOAL)
                             targets[index] = replace(target,
                                 task_status=task_status(snapshot["task"]), goal_status=current_goal)
                         except Exception as exc:
@@ -622,7 +630,7 @@ def discover_targets(provider="codex"):
             except Exception as exc:
                 detail = str(exc)
                 targets = [replace(t, desktop_available=False, routing_error=detail,
-                    status="Desktop unavailable", task_status="Desktop unavailable") for t in targets]
+                    status="Desktop unavailable", task_status=status_label(TaskStatus.DESKTOP_UNAVAILABLE)) for t in targets]
                 inventory.warnings.append(f"Desktop routing: {detail}")
         # Native goal control from another connection updates shared persisted
         # state without notifying the desktop's cached goal immediately. Read
@@ -637,7 +645,7 @@ def discover_targets(provider="codex"):
         if not ipc:
             detail = desktop_connection_error(FileNotFoundError("No desktop routing socket for this profile"))
             targets = [replace(t, desktop_available=False, routing_error=detail,
-                status="Desktop unavailable", task_status="Desktop unavailable") for t in targets]
+                status="Desktop unavailable", task_status=status_label(TaskStatus.DESKTOP_UNAVAILABLE)) for t in targets]
         inventory.targets.extend(targets)
         if records and not ipc:
             inventory.warnings.append(f"Desktop routing unavailable for {home}; saved chats can be opened using their links.")

@@ -11,6 +11,7 @@ from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
 from .desktop_input import DEFAULT_WINDOW_TITLES
+from .domain.statuses import TaskStatus, parse_task_status
 from .targets import Target, codex_home
 from .activity import target_label
 from .target_delivery import DeliveryResult, deliver_targets, recover_target, send_signals
@@ -224,7 +225,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             if not quota_profile_matches(fresh):
                 continue
             fingerprint = fresh.last_active_at
-            if (target.key in delivered and delivered[target.key] == fingerprint) or fresh.task_status != "Error" \
+            if (target.key in delivered and delivered[target.key] == fingerprint) or parse_task_status(fresh.task_status) != TaskStatus.ERROR \
                     or limit_state(fresh) != "quota":
                 pending_since.pop(target.key, None)
                 continue
@@ -610,7 +611,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             from .delivery_status import append_status
             status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
             if (result.success and not result.skipped and result.target.provider == "codex"
-                    and "goal" not in result.completed_actions and result.target.goal_status != "Active"):
+                    and "goal" not in result.completed_actions and parse_task_status(result.target.goal_status) != TaskStatus.ACTIVE):
                 for outcome in push_ready_native_followups(result.target, source="automatic", require_active=False):
                     status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
             state.progress = observation("delivering")

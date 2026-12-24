@@ -13,7 +13,10 @@ from .activity import record as record_activity
 from .codex_ipc import DeliveryUncertain
 from .config import TERMINAL_PROVIDERS, config_dir
 from .delivery_status import append_status
+from .domain.statuses import GOAL_STOPPED_STATUSES, TaskStatus, parse_task_status
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
+
+_NATIVE_QUEUE_BLOCKED_GOAL_STATUSES = GOAL_STOPPED_STATUSES | frozenset({TaskStatus.ERROR})
 
 _log = logging.getLogger("recharge-ai-task.followup")
 _SCHEMA_VERSION = 2
@@ -599,7 +602,7 @@ def _reconcile_codex_native_items(target, task_type: str) -> bool:
     for item in items:
         if item.native_id and item.native_id in live_ids:
             still_queued = True
-        elif task_type in {"idle", "notLoaded"}:
+        elif parse_task_status(task_type) in {TaskStatus.IDLE, TaskStatus.NOT_LOADED}:
             _finish_item(item.id, status="sent", detail="Completed via Codex native queue")
         else:
             still_queued = True
@@ -633,12 +636,12 @@ def push_codex_native_queue(
             return DispatchOutcome(item, "skipped", f"Codex live state unavailable: {exc}")
         task_type = (snap.get("task") or {}).get("type")
         goal_state = snap.get("goal") if snap.get("goal_current", True) else None
-        if task_type != "active":
+        if parse_task_status(task_type) != TaskStatus.ACTIVE:
             return DispatchOutcome(
                 item, "skipped",
                 "Codex chat is idle; pushing to Codex's native queue while idle would start it immediately.",
             )
-        if goal_state in {"paused", "usageLimited", "usage_limited", "blocked", "budgetLimited", "budget_limited", "error", "systemError"}:
+        if goal_state is not None and parse_task_status(goal_state) in _NATIVE_QUEUE_BLOCKED_GOAL_STATUSES:
             return DispatchOutcome(item, "skipped", f"Codex goal is {goal_state}; waiting before native queue push.")
 
     claimed = _claim_item(item.id)
@@ -718,7 +721,7 @@ def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automati
             return DispatchOutcome(updated, "sent", detail)
         with NativeGoals(live.instance, experimental=True) as goals:
             existing = goals.get(live.id)
-            if existing is not None and existing.get("status") != "complete":
+            if existing is not None and parse_task_status(existing.get("status")) != TaskStatus.COMPLETED:
                 detail = f"Skipped — chat already has a {existing.get('status')} goal"
                 updated = _finish_item(claimed.id, status="queued", detail=detail)
                 record_activity(live, source, action, "skipped", append_status(detail, live), claimed.text)
@@ -730,7 +733,8 @@ def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automati
                 "origin": "user",
             })
             saved_goal = goals.get(live.id)
-            if saved_goal is None or saved_goal.get("objective") != claimed.text or saved_goal.get("status") != "paused":
+            if (saved_goal is None or saved_goal.get("objective") != claimed.text
+                    or parse_task_status(saved_goal.get("status")) != TaskStatus.PAUSED):
                 raise DeliveryUncertain("Codex did not confirm the queued goal before activation; inspect this chat")
         result = recover_target(live, "", manual=True, require_goal=True, send_prompt=False)
         if not result.success or result.skipped:
@@ -804,15 +808,16 @@ def _process_codex_target(target, live, head: FollowUpItem, *, cooldown_seconds:
         return []
     task = snap.get("task") or {}
     task_type = task.get("type")
-    if task_type not in {"active", "idle", "notLoaded"}:
+    parsed_task_type = parse_task_status(task_type)
+    if parsed_task_type not in {TaskStatus.ACTIVE, TaskStatus.IDLE, TaskStatus.NOT_LOADED}:
         return []
     native_busy = _reconcile_codex_native_items(live, task_type)
 
     # While Codex is actively running, push any eligible native head messages immediately.
-    if task_type == "active":
+    if parsed_task_type == TaskStatus.ACTIVE:
         if head.kind == "message" and head.trigger == "after_turn" and head.delivery_mode == "native":
             goal_state = snap.get("goal") if snap.get("goal_current", True) else None
-            if goal_state not in {"paused", "usageLimited", "usage_limited", "blocked", "budgetLimited", "budget_limited", "error", "systemError"}:
+            if goal_state is None or parse_task_status(goal_state) not in _NATIVE_QUEUE_BLOCKED_GOAL_STATUSES:
                 return push_ready_native_followups(live, source="automatic", require_active=False)
         return []
 
@@ -835,12 +840,13 @@ def _process_codex_target(target, live, head: FollowUpItem, *, cooldown_seconds:
     goal_status = persisted_goal.get("status") if isinstance(persisted_goal, dict) else (
         snap.get("goal") if snap.get("goal_current", True) else None
     )
-    if goal_status in {"usageLimited", "usage_limited", "error", "systemError"}:
+    parsed_goal = parse_task_status(goal_status) if goal_status is not None else None
+    if parsed_goal in {TaskStatus.STOPPED_BY_QUOTA, TaskStatus.ERROR}:
         return []
     if head.trigger == "after_goal" or head.kind == "goal":
-        if goal_status not in {None, "complete"}:
+        if parsed_goal is not None and parsed_goal != TaskStatus.COMPLETED:
             return []
-    elif goal_status == "active":
+    elif parsed_goal == TaskStatus.ACTIVE:
         # An active goal is still coordinating its loop; wait unless user chose after_turn with no active goal.
         return []
 
@@ -876,18 +882,20 @@ def _process_session_target(
         _log.debug("Cannot verify live process for %s: %s", live.id, exc)
         return []
 
+    parsed_task = parse_task_status(fresh.task_status)
+    parsed_goal = parse_task_status(fresh.goal_status)
     if fresh.provider == "antigravity":
-        if fresh.task_status not in {"Idle", "Saved"}:
+        if parsed_task not in {TaskStatus.IDLE, TaskStatus.SAVED}:
             return []
-        if fresh.goal_status in {"Stopped by quota", "Error", "Unavailable"}:
+        if parsed_goal in {TaskStatus.STOPPED_BY_QUOTA, TaskStatus.ERROR, TaskStatus.UNAVAILABLE}:
             return []
         if head.trigger == "after_goal" or head.kind == "goal":
-            if fresh.goal_status not in {"Complete", "No goal"}:
+            if parsed_goal not in {TaskStatus.COMPLETED, TaskStatus.NO_GOAL}:
                 return []
-        elif fresh.goal_status == "Active":
+        elif parsed_goal == TaskStatus.ACTIVE:
             return []
     elif fresh.provider in ("opencode", "gemini"):
-        if fresh.task_status not in {"Idle", "Saved"}:
+        if parsed_task not in {TaskStatus.IDLE, TaskStatus.SAVED}:
             return []
         # Settle on this session's own last activity, never a shared store's
         # mtime (opencode.db changes for every session).
