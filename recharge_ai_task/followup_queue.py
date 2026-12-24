@@ -441,6 +441,22 @@ def clear_finished(target_key: str) -> int:
         return cursor.rowcount
 
 
+def _item_lifecycle_state(item_or_status: FollowUpItem | str):
+    from .scheduler.lifecycle import followup_status_to_lifecycle
+
+    status = item_or_status.status if isinstance(item_or_status, FollowUpItem) else item_or_status
+    return followup_status_to_lifecycle(status)
+
+
+def _validate_followup_transition(current_status: str, next_status: str):
+    from .scheduler.lifecycle import followup_status_to_lifecycle, validate_transition
+
+    return validate_transition(
+        followup_status_to_lifecycle(current_status),
+        followup_status_to_lifecycle(next_status),
+    )
+
+
 def _claim_item(item_id: str) -> FollowUpItem | None:
     from .delivery_policy import current_process_identity
     from .domain.errors import DeliveryUncertain, SessionBusy
@@ -454,6 +470,7 @@ def _claim_item(item_id: str) -> FollowUpItem | None:
         row = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         if row is None or row["status"] != "queued" or row["owner_pid"] is not None:
             return None
+        _validate_followup_transition(row["status"], "dispatching")
         idem_key = row["idempotency_key"] or ""
         op_key = make_operation_key(
             provider=row["provider"],

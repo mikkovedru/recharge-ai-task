@@ -104,6 +104,18 @@ def _log_status(message: str) -> None:
     _log.info(message)
 
 
+def _advance_recovery_lifecycle(current, outcome_or_state):
+    """Validate a recovery task lifecycle transition without altering WatchState schema."""
+    from .scheduler.lifecycle import TaskLifecycleState, outcome_to_lifecycle_state, validate_transition
+
+    target = (
+        outcome_or_state
+        if isinstance(outcome_or_state, TaskLifecycleState)
+        else outcome_to_lifecycle_state(outcome_or_state)
+    )
+    return validate_transition(current, target)
+
+
 def _run_noquota_watch(config: WatchConfig, stop) -> int:
     """No-shared-quota monitor (OpenCode, Gemini): no quota exists to poll.
 
@@ -273,8 +285,12 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             delivered[target.key] = fingerprint
             if config.checkpoint:
                 config.checkpoint(state)
+            from .scheduler.lifecycle import TaskLifecycleState
+            lifecycle = _advance_recovery_lifecycle(TaskLifecycleState.READY, TaskLifecycleState.CLAIMED)
+            lifecycle = _advance_recovery_lifecycle(lifecycle, TaskLifecycleState.DISPATCHED)
             result = send_signals([delivery_target], message,
                                   enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
+            _advance_recovery_lifecycle(lifecycle, result.outcome)
             status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
             record = retry_store.record_attempt(
                 target.key,

@@ -211,6 +211,13 @@ def hydrate_many(targets):
     ]
 
 
+def lifecycle_state(phase: str):
+    """Map a persisted queued new-chat phase to its canonical ``TaskLifecycleState``."""
+    from .scheduler.lifecycle import queued_chat_phase_to_lifecycle
+
+    return queued_chat_phase_to_lifecycle(phase)
+
+
 def needs_start(target):
     if target.new_chat is None:
         return False
