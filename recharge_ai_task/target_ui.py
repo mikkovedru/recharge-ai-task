@@ -39,6 +39,8 @@ from .status_help import StatusInfoButton, status_markup
 from .status_display import draw_target_border
 from .activity import target_label
 from .branding import asset_path, set_window_icon
+from .storage.revisions import RevisionTracker
+from .ui_worker import StorageWorker, load_target_storage_snapshot
 from .target_ui_helpers import (
     build_monitoring_css,
     evaluate_custom_message_status,
@@ -113,7 +115,12 @@ class TargetPicker(Gtk.Window):
         self._quota_notice = ""
         self._followup_counts = {}
         self._followup_issues = {}
-        self._refresh_followup_cache()
+        self._once_states = {}
+        self._storage_revisions = RevisionTracker()
+        self._activity_revisions = RevisionTracker()
+        self._target_snapshot_generation = 0
+        self._applied_storage_generation = 0
+        self.storage_worker = StorageWorker()
         self.saved_signature = self._signature(self.config.targets(), self.config.continue_prompt) if config_path().exists() else None
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(14)
@@ -491,6 +498,7 @@ class TargetPicker(Gtk.Window):
         self.refresh_installation_details()
         self.poll_runtime()
         self.refresh_quota()
+        self.request_storage_refresh(force=True)
 
     def _install_shortcuts(self):
         group=Gtk.AccelGroup()
@@ -610,11 +618,86 @@ class TargetPicker(Gtk.Window):
         self._followup_issues = issues
         return changed
 
+    def flush_storage_worker(self, timeout: float = 2.0) -> bool:
+        """Wait for queued background storage snapshot jobs to finish."""
+        return self.storage_worker.flush(timeout=timeout)
+
+    def _apply_activity_rows(self, events):
+        from .activity import display_event
+        for event in events:
+            self.activity_cursor = max(self.activity_cursor, event["id"])
+            if event["created"] <= self.log_cleared_at:
+                continue
+            text, level = display_event(event)
+            self.status.write(text, level, timestamp=event["created"], attributed=True)
+
+    def request_storage_refresh(self, *, force: bool = False) -> int:
+        """Schedule a coalesced, RevisionTracker-gated storage snapshot off the GTK thread."""
+        if self.closed:
+            return self._target_snapshot_generation
+        self._target_snapshot_generation += 1
+        gen = self._target_snapshot_generation
+        target_keys = tuple(self.targets.keys())
+        once_pairs = tuple(
+            (t.key, t.custom_prompt_once)
+            for t in self.selected.values()
+            if t.custom_prompt is not None and t.custom_prompt_once
+        )
+        activity_after = self.activity_cursor
+
+        def job():
+            latest = self._storage_revisions.current()
+            if not force and not self._storage_revisions.has_changed("queue", "allowance", "activity", snapshot=latest):
+                return None
+            return load_target_storage_snapshot(
+                target_keys,
+                generation=gen,
+                once_pairs=once_pairs,
+                activity_after=activity_after,
+            )
+
+        def done(snapshot):
+            if self.closed or snapshot is None:
+                return
+            if snapshot.generation < self._applied_storage_generation:
+                return
+            self._applied_storage_generation = snapshot.generation
+            changed_domains = self._storage_revisions.changed_domains(snapshot.revisions)
+            self._storage_revisions.mark_seen(snapshot.revisions)
+            counts = {k: int(v.get("count", 0)) for k, v in snapshot.followup_counts.items() if v.get("count", 0) > 0}
+            issues = {k: str(v.get("issue", "")) for k, v in snapshot.followup_counts.items() if v.get("issue")}
+            followups_changed = (counts != self._followup_counts) or (issues != self._followup_issues)
+            self._followup_counts = counts
+            self._followup_issues = issues
+            self._once_states = dict(snapshot.one_use_states)
+            if snapshot.activity_rows:
+                self._apply_activity_rows(snapshot.activity_rows)
+                self._activity_revisions.mark_seen(snapshot.revisions)
+            if followups_changed and hasattr(self, "table"):
+                self.table.queue_draw()
+            if followups_changed or "queue" in changed_domains or "allowance" in changed_domains:
+                if hasattr(self, "recipient_panel"):
+                    self.recipient_panel.request_storage_refresh(force=force)
+                self._summary(only_changed=True, _refresh_storage=False)
+
+        def failed(exc):
+            if self.closed:
+                return
+            error = str(exc)
+            if error != self.activity_error:
+                self._message("Cannot read storage status: " + error, "warning")
+            self.activity_error = error
+
+        self.storage_worker.submit("target_storage", job, done, failed)
+        return gen
+
     def _followups_changed(self):
-        self._refresh_followup_cache()
+        self.request_storage_refresh(force=True)
+        if hasattr(self, "recipient_panel"):
+            self.recipient_panel.request_storage_refresh(force=True)
         if hasattr(self, "table"):
             self.table.queue_draw()
-        self._summary()
+        self._summary(only_changed=True)
         self._reload_saved_settings()
 
     def _chat_cell(self, column, renderer, model, iterator, index):
@@ -817,7 +900,7 @@ class TargetPicker(Gtk.Window):
     def dirty(self):
         return self._signature(self.selected.values(), self._prompt_text()) != self.saved_signature
 
-    def _summary(self, saved=None, *, only_changed=False):
+    def _summary(self, saved=None, *, only_changed=False, _refresh_storage=True):
         consumed_settings = None
         latest_by_key = None
         pref_items = list(self.preferences.items())
@@ -838,7 +921,10 @@ class TargetPicker(Gtk.Window):
                     self.targets[identity] = self.targets[identity].with_preferences(normalized)
         if consumed_settings is not None:
             self.saved_signature = self._signature(consumed_settings.chosen_targets(), consumed_settings.continue_prompt)
-        if self._refresh_followup_cache() and hasattr(self, "table"):
+        if only_changed:
+            if _refresh_storage:
+                self.request_storage_refresh(force=False)
+        elif self._refresh_followup_cache() and hasattr(self, "table"):
             self.table.queue_draw()
         summary_text, send_label = format_selection_summary(self.selected.values(), self._followup_counts)
         self.summary.set_text(summary_text)
@@ -853,13 +939,14 @@ class TargetPicker(Gtk.Window):
             self._message(message, "error" if self.autosave_error else "warning")
         self._save_notice = message
         if hasattr(self, "recipient_panel"):
-            self.recipient_panel.render(saved, only_changed=only_changed)
+            self.recipient_panel.render(saved, only_changed=only_changed, _refresh_storage=(only_changed and _refresh_storage))
         self._render_runtime(saved)
 
     def _destroy(self, *_):
         self.window_layout.close()
         self.table_layout.close()
         self.closed = True
+        self.storage_worker.shutdown(wait=False)
         for timer in self._timers:
             GLib.source_remove(timer)
         if self.quota_timer is not None:
@@ -884,7 +971,7 @@ class TargetPicker(Gtk.Window):
     def poll_runtime(self):
         if self.closed:
             return False
-        self.poll_activity()
+        self.request_storage_refresh(force=False)
         if self.runtime_busy:
             return True
         if self.autosave_error and not self.busy:
@@ -922,23 +1009,33 @@ class TargetPicker(Gtk.Window):
     def poll_activity(self):
         if self.closed or self.activity_busy:
             return
-        from .activity import ActivityLog, display_event
+        from .activity import ActivityLog
         self.activity_busy = True
-        def show(events, error):
+        cursor = self.activity_cursor
+
+        def job():
+            latest = self._activity_revisions.current()
+            if not self._activity_revisions.has_changed("activity", snapshot=latest):
+                return (latest, None)
+            return (latest, ActivityLog().read(cursor))
+
+        def show(payload):
             self.activity_busy = False
-            if error:
-                if error != self.activity_error:
-                    self._message("Cannot read delivery history: " + error, "warning")
-                self.activity_error = error
+            latest, events = payload
+            self._activity_revisions.mark_seen(latest)
+            if events is None:
                 return
             self.activity_error = ""
-            for event in events:
-                self.activity_cursor = max(self.activity_cursor, event["id"])
-                if event["created"] <= self.log_cleared_at:
-                    continue
-                text, level = display_event(event)
-                self.status.write(text, level, timestamp=event["created"], attributed=True)
-        self._background(lambda: ActivityLog().read(self.activity_cursor), show)
+            self._apply_activity_rows(events)
+
+        def failed(exc):
+            self.activity_busy = False
+            error = str(exc)
+            if error != self.activity_error:
+                self._message("Cannot read delivery history: " + error, "warning")
+            self.activity_error = error
+
+        self.storage_worker.submit("activity", job, show, failed)
 
     def _render_runtime(self, saved=None):
         if not hasattr(self, "watch_button"):
@@ -1727,7 +1824,7 @@ class TargetPicker(Gtk.Window):
                 self._message(f"{target_item.title} [{target_item.id}]: {outcome.detail}", level, provider=target_item.provider)
             self._message(f"Signals: {accepted} accepted, {skipped} skipped, {failed} failed.",
                           "error" if failed else "warning" if skipped else "success")
-            self._refresh_followup_cache()
+            self.request_storage_refresh(force=True)
             self.poll_activity()
             self.refresh_statuses()
         self._work(deliver_and_push, show)

@@ -44,6 +44,8 @@ from .followup_ui_helpers import (
     new_chat_model_summary as _new_chat_model_summary,
     stop_tracking_feedback_message,
 )
+from .storage.revisions import RevisionTracker
+from .ui_worker import StorageWorker, load_recipient_cache_bundle
 
 
 class ActionFlowBoxChild(Gtk.FlowBoxChild):
@@ -228,12 +230,22 @@ class RecipientPanel(Gtk.Box):
         self.ledger_error = ""
         self.ledger = None
         self.last_usage = {}
+        self._cached_followups_by_key = {}
+        self._cached_once_states = {}
+        self._storage_revisions = RevisionTracker()
+        self._queue_revisions = RevisionTracker()
+        self._recipient_snapshot_generation = 0
+        self._applied_storage_generation = 0
+        self._destroyed = False
+        picker_worker = getattr(picker, "storage_worker", None)
+        self._owns_storage_worker = picker_worker is None
+        self.storage_worker = picker_worker if picker_worker is not None else StorageWorker()
         self._rendered = None
         self.status_css = Gtk.CssProvider()
         self.status_palette = None
         self.get_style_context().add_provider_for_screen(self.get_screen(), self.status_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION+1)
         self.connect("style-updated", self._recolor_status)
-        self.connect("destroy", lambda *_: Gtk.StyleContext.remove_provider_for_screen(self.get_screen(), self.status_css))
+        self.connect("destroy", self._on_destroy)
         self._recolor_status()
         css = Gtk.CssProvider()
         css.load_from_data(b"""
@@ -659,6 +671,62 @@ class RecipientPanel(Gtk.Box):
         if hasattr(self, "recovery_tab_header") and hasattr(self, "view_config"):
             self._load_editor(self.view_config)
 
+    def _on_destroy(self, *_):
+        self._destroyed = True
+        if self._owns_storage_worker:
+            self.storage_worker.shutdown(wait=False)
+        Gtk.StyleContext.remove_provider_for_screen(self.get_screen(), self.status_css)
+
+    def flush_storage_worker(self, timeout: float = 2.0) -> bool:
+        """Wait for queued background storage snapshot jobs to finish."""
+        return self.storage_worker.flush(timeout=timeout)
+
+    def request_storage_refresh(self, *, force: bool = False) -> int:
+        """Load usage, follow-up, and one-use snapshots off the GTK thread."""
+        if self._destroyed:
+            return self._recipient_snapshot_generation
+        self._recipient_snapshot_generation += 1
+        gen = self._recipient_snapshot_generation
+        selected = self.picker.selected
+        target_key = self.selected_key or ""
+        once_pairs = tuple(
+            (t.key, t.custom_prompt_once)
+            for t in selected.values()
+            if t.custom_prompt is not None and t.custom_prompt_once
+        )
+
+        def job():
+            latest = self._storage_revisions.current()
+            if not force and self._cached_followups_by_key is not None and not self._storage_revisions.has_changed(
+                "queue", "allowance", snapshot=latest
+            ):
+                return None
+            return load_recipient_cache_bundle(
+                generation=gen,
+                target_key=target_key,
+                once_pairs=once_pairs,
+            )
+
+        def done(bundle):
+            if self._destroyed or bundle is None:
+                return
+            if bundle["generation"] < self._applied_storage_generation:
+                return
+            self._applied_storage_generation = bundle["generation"]
+            self._storage_revisions.mark_seen(bundle["revisions"])
+            self._queue_revisions.mark_seen(bundle["revisions"])
+            self.last_usage = bundle["usage"]
+            error = bundle["ledger_error"]
+            if error and error != self.ledger_error:
+                self.picker._message(error, "error")
+            self.ledger_error = error
+            self._cached_once_states = dict(bundle["once_states"])
+            self._cached_followups_by_key = dict(bundle["followups_by_key"])
+            self.render(only_changed=True, _refresh_storage=False)
+
+        self.storage_worker.submit("recipient_storage", job, done)
+        return gen
+
     def _usage(self):
         try:
             if self.ledger is None:
@@ -683,28 +751,46 @@ class RecipientPanel(Gtk.Box):
             pass
         return grouped
 
-    def render(self, config=None, *, only_changed=False):
+    def render(self, config=None, *, only_changed=False, _refresh_storage=True):
         config = config if config is not None else AppConfig.load()
         self.view_config = config
-        usage = self._usage()
         selected = self.picker.selected
-        once_states = {}
-        once_pairs = [
-            (t.key, t.custom_prompt_once)
-            for t in selected.values()
-            if t.custom_prompt is not None and t.custom_prompt_once
-        ]
-        if once_pairs and not self.ledger_error:
-            try:
-                if self.ledger is None:
-                    self.ledger = UsageLedger()
-                once_states = self.ledger.once_states(once_pairs)
-            except Exception:
+        if only_changed:
+            # Periodic renders stay strictly non-blocking on the GTK main thread.
+            if _refresh_storage:
+                self.request_storage_refresh(force=False)
+            usage = self.last_usage
+            once_states = self._cached_once_states
+            followups_by_key = self._cached_followups_by_key
+        else:
+            latest_revs = self._storage_revisions.current()
+            if self._rendered is None or self._storage_revisions.has_changed("queue", "allowance", snapshot=latest_revs):
+                usage = self._usage()
                 once_states = {}
+                once_pairs = [
+                    (t.key, t.custom_prompt_once)
+                    for t in selected.values()
+                    if t.custom_prompt is not None and t.custom_prompt_once
+                ]
+                if once_pairs and not self.ledger_error:
+                    try:
+                        if self.ledger is None:
+                            self.ledger = UsageLedger()
+                        once_states = self.ledger.once_states(once_pairs)
+                    except Exception:
+                        once_states = {}
+                followups_by_key = self._all_followups_by_key()
+                self._cached_once_states = dict(once_states)
+                self._cached_followups_by_key = dict(followups_by_key)
+                self._storage_revisions.mark_seen(latest_revs)
+                self._queue_revisions.mark_seen(latest_revs)
+            else:
+                usage = self.last_usage
+                once_states = self._cached_once_states
+                followups_by_key = self._cached_followups_by_key
         target = selected.get(self.selected_key) or self.picker.targets.get(self.preview_key)
         message_status = self.picker.custom_message_status(target, saved_config=config)
         prompt_text = self.picker._prompt_text()
-        followups_by_key = self._all_followups_by_key()
         followup_sig = tuple(
             (k, tuple((i.id, i.kind, i.trigger, i.text, i.delivery_mode, i.position, i.status, i.detail) for i in items))
             for k, items in sorted(followups_by_key.items())
@@ -940,7 +1026,7 @@ class RecipientPanel(Gtk.Box):
             for key in self.selected_keys:
                 self.list.select_row(self.rows[key])
             self._sync_list_chrome()
-            self._load_editor(config)
+            self._load_editor(config, _followups_by_key=followups_by_key)
             self._update_reset_help(config, usage)
             self._rendered = state
         finally:
@@ -1181,7 +1267,7 @@ class RecipientPanel(Gtk.Box):
         finally:
             self.updating = False
 
-    def _load_editor(self, config):
+    def _load_editor(self, config, *, _followups_by_key=None):
         target = self.picker.selected.get(self.selected_key)
         editor_key = target.key if target is not None else None
         if editor_key != self.editor_target_key:
@@ -1213,8 +1299,13 @@ class RecipientPanel(Gtk.Box):
         self.custom_row.set_sensitive(editable)
         self.message_resize.set_sensitive(editable)
         self.reset.set_sensitive(bool(self.selected_keys))
-        self._update_recovery_tab_style(target, preview=preview)
-        self._render_followup_editor(target, editable=editable, preview=preview)
+        self._update_recovery_tab_style(target, preview=preview, _followups_by_key=_followups_by_key)
+        editor_items = (
+            _followups_by_key.get(target.key, [])
+            if (_followups_by_key is not None and target is not None)
+            else ([] if _followups_by_key is not None else None)
+        )
+        self._render_followup_editor(target, editable=editable, preview=preview, items=editor_items)
         state, detail = self.picker.custom_message_status(target, saved_config=config)
         icon = {"saved": "emblem-ok-symbolic", "pending": "emblem-synchronizing-symbolic",
                 "error": "dialog-error-symbolic", "unknown": "dialog-warning-symbolic", "default": "dialog-information-symbolic", "paused": "media-playback-pause-symbolic"}[state]
@@ -1459,14 +1550,18 @@ class RecipientPanel(Gtk.Box):
         if label.get_label() != markup:
             label.set_markup(markup)
 
-    def _update_recovery_tab_style(self, target, *, preview=False):
+    def _update_recovery_tab_style(self, target, *, preview=False, _followups_by_key=None):
         if target is None or preview:
             self._style_editor_tab(self.recovery_tab_header, self.recovery_tab_label, "Current recovery", passive=True)
             return
         prompt, goal = target.signal_actions()
         row = self.rows.get(target.key)
         if not (prompt or goal):
-            has_queue = any(i.status in {"queued", "dispatching", "native_queued"} for i in list_followups(target.key))
+            if _followups_by_key is not None:
+                tab_items = _followups_by_key.get(target.key, ())
+            else:
+                tab_items = self._cached_followups_by_key.get(target.key, ())
+            has_queue = any(i.status in {"queued", "dispatching", "native_queued"} for i in tab_items)
             level = "normal" if has_queue else "error"
             self._style_editor_tab(self.recovery_tab_header, self.recovery_tab_label, "Current recovery", level=level, passive=has_queue)
             return
@@ -1580,12 +1675,26 @@ class RecipientPanel(Gtk.Box):
             clamp_followup_list_height(self.followup_list_height + step, self.followup_row_height))
         return True
 
-    def _render_followup_editor(self, target, *, editable, preview=False):
+    def _render_followup_editor(self, target, *, editable, preview=False, items=None):
         self.followup_item_rows = {}
         for child in list(self.followup_list.get_children()):
             self.followup_list.remove(child)
         cap = provider_queue_capability(target)
-        items = list_followups(target.key) if target is not None else []
+        if items is None:
+            if target is not None:
+                latest_q = self._queue_revisions.current()
+                if self._queue_revisions.has_changed("queue", snapshot=latest_q):
+                    try:
+                        fresh_items = list_followups(target.key)
+                    except Exception:
+                        fresh_items = []
+                    self._cached_followups_by_key[target.key] = fresh_items
+                    self._queue_revisions.mark_seen(latest_q)
+                    items = fresh_items
+                else:
+                    items = self._cached_followups_by_key.get(target.key, [])
+            else:
+                items = []
         tab_text, tab_level, tab_passive = followup_tab_summary(
             items, supported=cap.supported, target_present=target is not None, preview=preview
         )
