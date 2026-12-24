@@ -2,7 +2,7 @@
 
 - **Reviewed version:** `1.2`, `master` branch snapshot, commit `0373ef600e9ad1e884167a2766d0ad0c211ab83f`, dated `2026-12-20`.
 - **Document recorded:** `2026-12-23` (permanent record of the independent review covering application architecture, provider integrations, recovery algorithms, persistent storage, GTK interface, terminal wrappers, concurrency, error handling, security, documentation, packaging, and automated tests).
-- **Status tracking updated:** `2026-12-24` through commit `26d54eb` on `master` (recorded in `af95a25`, followed by 49 atomic implementation and fix commits).
+- **Status tracking updated:** `2026-12-24` through commit `4562b86` on `master` (recorded in `af95a25`, followed by 50 atomic implementation and fix commits).
 - **Scope limitations:** Based on commit `0373ef600e9ad1e884167a2766d0ad0c211ab83f`, not a separately fetched GitHub version. Does not include live deliveries against actual AI provider accounts, native Windows testing, a complete desktop-environment integration run outside Xvfb, or live runs of unbundled external static-analysis binaries (`ruff`, `pyright`, `mypy`, `bandit`, `radon`, `pip-audit`) in the offline environment. Independently reproduced issues and source-level findings are distinguished throughout.
 
 ## Implementation Status Overview
@@ -12,70 +12,70 @@ This summary table tracks every actionable review item across Sections 2 through
 | Item | Area / Summary | Priority | Implementation Status | Commit Hash(es) |
 | --- | --- | --- | --- | --- |
 | 2.1 | Codex quota verification profile scoping | P0 | Implemented | `dfe8431` |
-| 2.2 | Prevent silent deletion of Codex native-queued follow-ups | P0 | Implemented | `37627a6`, `0937f28` |
+| 2.2 | Prevent silent deletion of Codex native-queued follow-ups | P0 | Implemented | `37627a6`, `6fc4bb8` |
 | 2.3 | Process-safe file locking for concurrent config writes | P1 | Implemented | `282d142` |
-| 2.4 | Independent per-profile recovery checkpoints | P1 | Implemented | `9be7093`, `551f11d` |
-| 2.5 | Compact tray status IPC payloads | P1 | Implemented | `1c4dd34`, `87854d7`, `26d54eb` |
-| 2.6 | Private filesystem permissions (`0700`/`0600`) on local stores | P1 | Implemented (Linux verified; Windows ACLs unverified) | `37f75f3`, `551f11d` |
+| 2.4 | Independent per-profile recovery checkpoints | P1 | Implemented | `9be7093`, `b8f4fcc` |
+| 2.5 | Compact tray status IPC payloads | P1 | Implemented | `1c4dd34`, `70912b0`, `698df2f` |
+| 2.6 | Private filesystem permissions (`0700`/`0600`) on local stores | P1 | Implemented (Linux verified; Windows ACLs unverified) | `37f75f3`, `b8f4fcc` |
 | 2.7 | Cancel pending Codex terminal recovery on manual user input | P1 | Implemented | `bff7bfc` |
 | 2.8 | Process identity (`pid` + `created_at`) for queue ownership | P1 | Implemented | `921df07` |
 | 2.9 | Fail closed when live target settings are empty or unreadable | P1 | Implemented | `01c6a59` |
 | 2.10 | Queued new-chat grace period from per-task `queued_at` | P1 | Implemented | `6432a98` |
-| 2.11 | Durable retry records for OpenCode and Gemini recovery | P1 | Implemented | `4c8f74e` |
-| 3.1 | `ProviderAdapter` protocol, `ProviderCapabilities`, and `PROVIDER_REGISTRY` | P1 | Implemented | `09cc0e4`, `fc966c8` |
-| 3.2 | Split `Target` into `SessionIdentity`, `SessionSnapshot`, and `RecoveryPolicy` | P1 | Implemented | `1a20dec` |
-| 3.3 | Decompose largest backend and GTK UI modules by responsibility | P1 | Implemented | `23fc7e6`, `63f1b05` |
-| 3.4 | Unify recovery, follow-up, and new-chat scheduling lifecycle | P1 | Implemented | `f4d7212` |
-| 3.5 | Replace string-based internal statuses with `TaskStatus` enum | P1 | Implemented | `15d08a6` |
-| 3.6 | Introduce `DeliveryOutcome` enum and action-level outcomes | P1 | Implemented | `364509d` |
+| 2.11 | Durable retry records for OpenCode and Gemini recovery | P1 | Implemented | `1b6ff2d` |
+| 3.1 | `ProviderAdapter` protocol, `ProviderCapabilities`, and `PROVIDER_REGISTRY` | P1 | Implemented | `a2b00b5`, `73a9cd9` |
+| 3.2 | Split `Target` into `SessionIdentity`, `SessionSnapshot`, and `RecoveryPolicy` | P1 | Implemented | `93b0976` |
+| 3.3 | Decompose largest backend and GTK UI modules by responsibility | P1 | Implemented | `6731e40`, `5ddf86b` |
+| 3.4 | Unify recovery, follow-up, and new-chat scheduling lifecycle | P1 | Implemented | `62c2260` |
+| 3.5 | Replace string-based internal statuses with `TaskStatus` enum | P1 | Implemented | `12d9188` |
+| 3.6 | Introduce `DeliveryOutcome` enum and action-level outcomes | P1 | Implemented | `c6649f7` |
 | 4.1 | Filter OpenCode single-session validation queries by session ID | P1 | Implemented | `4addea6` |
-| 4.2 | Skip redundant SQLite schema initialization on initialized DBs | P1 | Implemented | `59ad293`, `551f11d` |
+| 4.2 | Skip redundant SQLite schema initialization on initialized DBs | P1 | Implemented | `59ad293`, `b8f4fcc` |
 | 4.3 | Batch per-target database lookups with bulk snapshots | P2 | Implemented | `1623074` |
-| 4.4 | Move synchronous storage work off the GTK main thread | P1 | Implemented | `ed44270` |
-| 4.5 | Revision-based change tracking across state stores and tray IPC | P1 | Implemented | `87854d7`, `26d54eb` |
-| 4.6 | Bounded, capability-aware concurrent delivery execution | P2 | Implemented | `d928c2f` |
-| 4.7 | Bounded LRU cache for provider session inventories | P2 | Implemented | `3845c53`, `23fc7e6` |
-| 4.8 | Centralized `TimeoutPolicy` and `BackoffPolicy` contract | P2 | Implemented | `781daa4` |
-| 5.1 | Consolidate Recharge-owned SQLite state into `recharge.sqlite` | P2 | Implemented | `551f11d` |
-| 5.2 | Durable pre-dispatch idempotency keys | P0/P1 | Implemented | `168236f`, `124cc75` |
-| 5.3 | Controlled retention policies and storage cleanup API/CLI | P2 | Implemented (backend API + CLI; GUI dialog tracked under 7.14) | `b92dec2` |
-| 6.1 | Centralized fail-closed execution policy gate | P1 | Implemented | `3d4c4bc` |
-| 6.2 | Typed execution errors and tightened `except Exception` boundaries | P1 | Implemented | `cc83ee3`, `26941f5` |
-| 6.3 | Strengthen terminal-output parsing (`parser.py`) | P1 | Implemented | `a739957` |
-| 6.4 | Enforce provider-native permission controls in shared contract | P1 | Implemented | `09cc0e4` |
-| 6.5 | Prompt logging privacy levels, credential redaction, rotation, diagnostics | P1 | Implemented | `ada2547` |
+| 4.4 | Move synchronous storage work off the GTK main thread | P1 | Implemented | `7cb8057` |
+| 4.5 | Revision-based change tracking across state stores and tray IPC | P1 | Implemented | `70912b0`, `698df2f` |
+| 4.6 | Bounded, capability-aware concurrent delivery execution | P2 | Implemented | `301832d` |
+| 4.7 | Bounded LRU cache for provider session inventories | P2 | Implemented | `3845c53`, `6731e40` |
+| 4.8 | Centralized `TimeoutPolicy` and `BackoffPolicy` contract | P2 | Implemented | `0b1525c` |
+| 5.1 | Consolidate Recharge-owned SQLite state into `recharge.sqlite` | P2 | Implemented | `b8f4fcc` |
+| 5.2 | Durable pre-dispatch idempotency keys | P0/P1 | Implemented | `007ca8f`, `0c5a68b` |
+| 5.3 | Controlled retention policies and storage cleanup API/CLI | P2 | Implemented (backend API + CLI; GUI dialog tracked under 7.14) | `ed2bd66`, `4562b86` |
+| 6.1 | Centralized fail-closed execution policy gate | P1 | Implemented | `a268403` |
+| 6.2 | Typed execution errors and tightened `except Exception` boundaries | P1 | Implemented | `188bff3`, `4e07893` |
+| 6.3 | Strengthen terminal-output parsing (`parser.py`) | P1 | Implemented | `86177b7` |
+| 6.4 | Enforce provider-native permission controls in shared contract | P1 | Implemented | `a2b00b5` |
+| 6.5 | Prompt logging privacy levels, credential redaction, rotation, diagnostics | P1 | Implemented | `30a5947`, `4562b86` |
 | 7.1 | GUI: Provider/profile selector | P1 | Not done | — |
-| 7.2 | GUI: Upcoming operations timeline | P1 | Implemented | `9c4b77b` |
+| 7.2 | GUI: Upcoming operations timeline | P1 | Implemented | `8442c60` |
 | 7.3 | GUI: Uncertain-delivery resolution panel | P1 | Not done | — |
 | 7.4 | GUI: Dry-run mode | P1 | Not done | — |
-| 7.5 | GUI: Pause all button | P1 | Implemented | `b79964c`, `26d54eb` |
-| 7.6 | GUI: Per-provider pause | P1 | Implemented | `b79964c`, `26d54eb` |
-| 7.7 | GUI: Queue cancellation status | P1 | Implemented | `0937f28`, `37627a6` |
-| 7.8 | GUI: Global execution history | P2 | Implemented | `a2b82c2` |
+| 7.5 | GUI: Pause all button | P1 | Implemented | `6aefed8`, `698df2f` |
+| 7.6 | GUI: Per-provider pause | P1 | Implemented | `6aefed8`, `698df2f` |
+| 7.7 | GUI: Queue cancellation status | P1 | Implemented | `6fc4bb8`, `37627a6` |
+| 7.8 | GUI: Global execution history | P2 | Implemented | `9f4df8a` |
 | 7.9 | GUI: Search and advanced filters | P2 | Not done | — |
 | 7.10 | GUI: Target groups | P2 | Not done | — |
 | 7.11 | GUI: Saved recovery presets | P2 | Not done | — |
 | 7.12 | GUI: Command palette | P2 | Not done | — |
 | 7.13 | GUI: Native notification actions | P2 | Not done | — |
-| 7.14 | GUI: Storage management dialog | P2 | Not done (backend API & CLI implemented in `b92dec2`) | — |
-| 7.15 | GUI: Provider compatibility dashboard | P2 | Implemented | `0a3a6fd` |
+| 7.14 | GUI: Storage management dialog | P2 | Not done (backend API & CLI implemented in `ed2bd66`) | — |
+| 7.15 | GUI: Provider compatibility dashboard | P2 | Implemented | `8a4499e` |
 | 7.16 | GUI: Windows dashboard parity | P2 | Not done | — |
-| 8.1 | Advanced quota and delivery budgets | P2 | Implemented | `1b34ba4` |
-| 8.2 | Task dependencies and conditional workflows | P2 | Implemented | `dfd91fb` |
+| 8.1 | Advanced quota and delivery budgets | P2 | Implemented | `5ac3eb8` |
+| 8.2 | Task dependencies and conditional workflows | P2 | Implemented | `6079199` |
 | 8.3 | Cross-provider workflows | P3 | Not done | — |
 | 8.4 | Webhooks and local automation API (Unix-socket REST) | P2 | Not done | — |
-| 8.5 | Power management integration | P2 | Implemented | `5513376` |
-| 9.1 | Investigate and harden review-flagged timing/subprocess tests | P1 | Implemented | `8e324e1` |
-| 9.2 | Static analysis tooling configuration and automated quality checks | P2 | Implemented (config + AST gate + CI; external binaries not installed offline) | `f50df3d` |
-| 9.3 | Capability-driven provider contract test suite | P1 | Implemented | `fc966c8` |
-| 9.4 | Hypothesis property-based state-machine tests | P2 | Implemented | `6549fa9` |
-| 9.5 | Crash-recovery fault injection tests | P2 | Implemented | `3616178` |
-| 9.6 | Automated performance regression benchmarks | P2 | Implemented | `c177215`, `551f11d` |
+| 8.5 | Power management integration | P2 | Implemented | `7892538` |
+| 9.1 | Investigate and harden review-flagged timing/subprocess tests | P1 | Implemented | `6fe50eb` |
+| 9.2 | Static analysis tooling configuration and automated quality checks | P2 | Implemented (config + AST gate + CI; external binaries not installed offline) | `d6827d6` |
+| 9.3 | Capability-driven provider contract test suite | P1 | Implemented | `73a9cd9` |
+| 9.4 | Hypothesis property-based state-machine tests | P2 | Implemented | `9f8b669` |
+| 9.5 | Crash-recovery fault injection tests | P2 | Implemented | `c70d3a6` |
+| 9.6 | Automated performance regression benchmarks | P2 | Implemented | `c177215`, `b8f4fcc` |
 | 10.1 | Packaging: Signed release checksums | P1 | Not done | — |
 | 10.2 | Packaging: SBOM generation | P1 | Not done | — |
 | 10.3 | Packaging: Reproducible build lockfiles | P1 | Not done | — |
 | 10.4 | Packaging: Automated package install smoke tests | P1 | Not done | — |
-| 10.5 | Packaging: Upgrade migration tests across package versions | P1 | Not done (unit-level SQLite migration tests exist in `551f11d`) | — |
+| 10.5 | Packaging: Upgrade migration tests across package versions | P1 | Not done (unit-level SQLite migration tests exist in `b8f4fcc`) | — |
 | 10.6 | Packaging: Python 3.13+ CI matrix | P2 | Not done | — |
 | 10.7 | Packaging: ARM64 builds | P2 | Not done | — |
 | 10.8 | Packaging: Flathub publication and minimized Flatpak permissions | P2 | Not done | — |
@@ -169,7 +169,7 @@ The application can therefore observe quota recovery for profile A and attempt t
 - **Priority:** P0 — reproduced at the local persistence layer
 - **Files (at `0373ef6`):** `followup_queue.py:388-398`, `recipient_ui.py:1626-1635`, `recipient_ui.py:1787-1796`
 - **Implementation status:** Implemented
-- **Commit hash:** `37627a6` (persistence guard and `StopTrackingDialog`), `0937f28` (explicit cancellation status badges)
+- **Commit hash:** `37627a6` (persistence guard and `StopTrackingDialog`), `6fc4bb8` (explicit cancellation status badges)
 
 The GUI provides a Delete button for items already submitted to Codex's native queue, but `delete_followup()` only removes the SQLite record (`DELETE FROM followups WHERE id=?`) with no native cancellation operation. Creating a simulated `native_queued` item and deleting it returned success and stopped tracking the item, even though Codex may still execute the submitted message.
 
@@ -200,7 +200,7 @@ Configuration saves are atomic via temporary file plus `os.replace()`, which pre
 - **Priority:** P1 — underlying behavior reproduced
 - **Files (at `0373ef6`):** `watch_state.py:12-25`, `tray.py:174-177`, `watch.py:569-645`
 - **Implementation status:** Implemented
-- **Commit hash:** `9be7093` (per-profile checkpoint scoping), `551f11d` (migrated into `recharge.sqlite` `watch_state` table)
+- **Commit hash:** `9be7093` (per-profile checkpoint scoping), `b8f4fcc` (migrated into `recharge.sqlite` `watch_state` table)
 
 The recovery checkpoint filename depends on the combined set of monitored provider profiles. Adding or removing a profile changes the checkpoint filename, causing Recharge to load a different checkpoint and lose continuity with active recovery state (forgotten quota observations, lost recovery progress, skipped work, or repeated attempts).
 
@@ -211,7 +211,7 @@ The recovery checkpoint filename depends on the combined set of monitored provid
 - **Priority:** P1 — reproduced
 - **Files (at `0373ef6`):** `tray_control.py:14`, `tray_control.py:17-25`, `tray_control.py:43-59`, `tray.py:510-518`
 - **Implementation status:** Implemented
-- **Commit hash:** `1c4dd34` (digest-based payload compaction), `87854d7` (`PROTOCOL_VERSION=2` revision metadata), `26d54eb` (cached `AppConfig` reuse)
+- **Commit hash:** `1c4dd34` (digest-based payload compaction), `70912b0` (`PROTOCOL_VERSION=2` revision metadata), `698df2f` (cached `AppConfig` reuse)
 
 `tray_control.py` caps IPC messages at `MAX_MESSAGE = 65536`, while the tray returns complete watch settings including the default message and every custom message. Supplying a 70,000-character custom prompt reproduced `RuntimeError: Invalid tray control response`. Multiple moderately sized custom messages can hit the same cap.
 
@@ -222,7 +222,7 @@ The recovery checkpoint filename depends on the combined set of monitored provid
 - **Priority:** P1 — reproduced on Linux
 - **Files (at `0373ef6`):** `config.py:23-28`, `activity.py:12-38`, `delivery_policy.py:55-83`, `followup_queue.py:117`, `queued_chats.py:15-18`
 - **Implementation status:** Implemented (Linux `0700`/`0600` verified; Windows ACLs unverified on Linux host)
-- **Commit hash:** `37f75f3` (`fs_security.py` enforcement across stores), `551f11d` (applied to unified `recharge.sqlite`)
+- **Commit hash:** `37f75f3` (`fs_security.py` enforcement across stores), `b8f4fcc` (applied to unified `recharge.sqlite`)
 
 | File or directory | Actual permissions (at `0373ef6`) | Recommended |
 | --- | --- | --- |
@@ -285,7 +285,7 @@ For Gemini and OpenCode, queued new chats check `now - started_at >= config.grac
 - **Priority:** P1
 - **File (at `0373ef6`):** `watch.py:193-229`
 - **Implementation status:** Implemented
-- **Commit hash:** `4c8f74e`
+- **Commit hash:** `1b6ff2d`
 
 Providers without shared quota data track recovery attempts primarily via `fingerprint = fresh.last_active_at`, conflating session activity, quota failure identity, retry history, and allowance skips.
 
@@ -296,42 +296,42 @@ Providers without shared quota data track recovery attempts primarily via `finge
 ### 3.1. Introduce a Proper Provider Adapter Architecture (P1 — highest-value architectural improvement)
 
 - **Implementation status:** Implemented
-- **Commit hash:** `09cc0e4` (`ProviderAdapter`, `ProviderCapabilities`, `PROVIDER_REGISTRY`), `fc966c8` (`discover_executable()` missing-binary handling fix)
+- **Commit hash:** `a2b00b5` (`ProviderAdapter`, `ProviderCapabilities`, `PROVIDER_REGISTRY`), `73a9cd9` (`discover_executable()` missing-binary handling fix)
 
 Provider-specific branches (`if provider == "codex": ... elif provider == "claude": ...`) are distributed across 14 modules (`config.py`, `providers.py`, `watch.py`, `wrapper.py`, `session_catalog.py`, `session_delivery.py`, `new_chat.py`, `queued_chats.py`, `target_delivery.py`, `followup_queue.py`, `target_ui.py`, `recipient_ui.py`, `cli.py`, `tray.py`). Introduce a `ProviderAdapter` protocol with explicit `ProviderCapabilities` (`shared_quota`, `native_goals`, `native_queue`, `native_queue_cancellation`, `headless_delivery`, `desktop_delivery`, `terminal_wrapper`, `multiple_profiles`) registered in a central `PROVIDER_REGISTRY` so GUI and scheduler query capabilities instead of hard-coding provider names.
 
 ### 3.2. Separate Session Identity, Observed State, and User Preferences (P1)
 
 - **Implementation status:** Implemented
-- **Commit hash:** `1a20dec`
+- **Commit hash:** `93b0976`
 
 `Target` (`targets.py:22-80`) combines permanent chat identity, provider/profile identity, runtime process/IPC metadata, project metadata, observed task/goal statuses, custom messages, delivery limits, new-chat instructions, and tracking identity. Split into `SessionIdentity`, `SessionSnapshot`, and `RecoveryPolicy` so runtime state refreshes do not reconstruct or persist user preferences.
 
 ### 3.3. Break Up the Largest Modules by Responsibility
 
 - **Implementation status:** Implemented
-- **Commit hash:** `23fc7e6` (backend: `acp_delivery.py`, `catalog_cache.py`, `followup_store.py`), `63f1b05` (GTK UI: `followup_ui_helpers.py`, `target_ui_helpers.py`)
+- **Commit hash:** `6731e40` (backend: `acp_delivery.py`, `catalog_cache.py`, `followup_store.py`), `5ddf86b` (GTK UI: `followup_ui_helpers.py`, `target_ui_helpers.py`)
 
 Five modules accounted for roughly 32% of application code at `0373ef6`: `recipient_ui.py` (1,839 lines), `target_ui.py` (1,829 lines), `session_delivery.py` (1,288 lines), `followup_queue.py` (924 lines), and `session_catalog.py` (923 lines). Large functions included `TargetPicker.__init__()` (421), `RecipientPanel.__init__()` (375), `run_desktop_watch()` (330), `_continue_antigravity_acp()` (252), recipient `render()` (243), `run_wrapper()` (226), `load_projects()` (226), and `_render_followup_editor()` (187). Extract independently testable responsibilities rather than splitting arbitrarily.
 
 ### 3.4. Unify Recovery, Follow-Up, and New-Chat Scheduling
 
 - **Implementation status:** Implemented
-- **Commit hash:** `f4d7212`
+- **Commit hash:** `62c2260`
 
 Unify overlapping concepts across `watch.py`, `queued_chats.py`, `followup_queue.py`, `wrapper.py`, `target_delivery.py`, and `delivery_policy.py` under a common task model (`SEND_MESSAGE`, `RESUME_GOAL`, `CREATE_CHAT`, `PUSH_NATIVE_QUEUE`) moving through explicit lifecycle states: `QUEUED` -> `WAITING_FOR_CONDITIONS` -> `READY` -> `CLAIMED` -> `DISPATCHED` -> `ACCEPTED` / `REJECTED` / `UNCERTAIN`.
 
 ### 3.5. Replace String-Based Internal Statuses with Enums
 
 - **Implementation status:** Implemented
-- **Commit hash:** `15d08a6`
+- **Commit hash:** `12d9188`
 
 Replace business-logic comparisons against display strings (`"Running"`, `"Waiting for approval"`, `"Unavailable"`, `"Stopped by quota"`, `"Saved"`, `"Idle"`) with internal enums (`TaskStatus`) normalized by provider adapters and mapped to localized labels in the GUI.
 
 ### 3.6. Introduce a Consistent Delivery Result Model
 
 - **Implementation status:** Implemented
-- **Commit hash:** `364509d`
+- **Commit hash:** `c6649f7`
 
 Replace overlapping boolean flags on `DeliveryResult` (`success`, `retryable`, `skipped`, `uncertain`) with an explicit `DeliveryOutcome` enum (`ACCEPTED`, `ALREADY_SATISFIED`, `TEMPORARILY_WITHHELD`, `PERMANENTLY_REJECTED`, `UNCERTAIN`, `CANCELLED`), keeping action-level outcomes (`ActionOutcome`) when sending both Goal and Message.
 
@@ -349,7 +349,7 @@ Even when `_read_opencode_sessions()` is called for a single session ID, it quer
 
 - **File (at `0373ef6`):** `delivery_policy.py:55-83`, `followup_queue.py` (`_db()`)
 - **Implementation status:** Implemented
-- **Commit hash:** `59ad293` (init cache + `PRAGMA user_version` fast paths), `551f11d` (unified `recharge.sqlite` fast path)
+- **Commit hash:** `59ad293` (init cache + `PRAGMA user_version` fast paths), `b8f4fcc` (unified `recharge.sqlite` fast path)
 
 Constructing `UsageLedger` or calling `_db()` repeatedly runs `BEGIN IMMEDIATE`, `CREATE TABLE IF NOT EXISTS`, `PRAGMA table_info`, and `CREATE INDEX IF NOT EXISTS`, acquiring write locks even on read-oriented paths. Separate schema initialization/migration (using `PRAGMA user_version`) from normal query execution. See also [2026-12-11_delivery-ledger-initialization-contention.md](2026-12-11_delivery-ledger-initialization-contention.md).
 
@@ -365,35 +365,35 @@ Replace per-target lookup loops (`for target in targets: repository.get_state(ta
 
 - **Files (at `0373ef6`):** `recipient_ui.py:610-652`, `target_ui.py:917-949`, `target_ui.py:1684-1708`
 - **Implementation status:** Implemented
-- **Commit hash:** `ed44270`
+- **Commit hash:** `7cb8057`
 
 Several GUI callbacks synchronously execute filesystem reads, SQLite queries, normalization, and saves. Move storage work to background workers (`StorageWorker`) publishing immutable GUI snapshots so SQLite lock waits cannot freeze GTK.
 
 ### 4.5. Reduce Polling Through Revision-Based Updates
 
 - **Implementation status:** Implemented
-- **Commit hash:** `87854d7` (`store_revisions` + `RevisionTracker` + tray IPC `PROTOCOL_VERSION=2`), `26d54eb` (tray cached config reuse)
+- **Commit hash:** `70912b0` (`store_revisions` + `RevisionTracker` + tray IPC `PROTOCOL_VERSION=2`), `698df2f` (tray cached config reuse)
 
 Current intervals include tray status (2 s), quota countdown (1 s), status refresh (15 s), default quota polling (30 s), and multi-provider watch aggregation (0.25 s). Previous idle-CPU optimizations documented in [2026-11-22_dashboard-idle-cpu.md](2026-11-22_dashboard-idle-cpu.md) lowered synthetic idle CPU from 69.84% to 1.78% (monitoring off) and 64.59% to 2.17% (monitoring on). Introduce monotonically increasing revisions (configuration, inventory, queue, allowance, activity) so unchanged state is not reloaded or rebuilt.
 
 ### 4.6. Use Bounded Concurrency for Independent Deliveries (P2)
 
 - **Implementation status:** Implemented
-- **Commit hash:** `d928c2f`
+- **Commit hash:** `301832d`
 
 Within a single provider, targets run sequentially. Use bounded, capability-aware concurrency: global concurrency 1 for desktop focus/keyboard automation, 1 per chat/session, 2-4 initially for native IPC across independent chats, configurable conservative concurrency for headless delivery, parallel across independent providers, and 1 quota worker per profile.
 
 ### 4.7. Improve Caching of Provider Session Inventories
 
 - **Implementation status:** Implemented
-- **Commit hash:** `3845c53` (bounded thread-safe `OrderedDict` LRU eviction), `23fc7e6` (extracted into `catalog_cache.py`)
+- **Commit hash:** `3845c53` (bounded thread-safe `OrderedDict` LRU eviction), `6731e40` (extracted into `catalog_cache.py`)
 
 Keep Claude/Muse metadata caching and head/tail transcript reads, but replace wholesale cache clearing (`if len(_cache) > 10000: _cache.clear()`) with bounded LRU eviction and add incremental catalog cache helpers.
 
 ### 4.8. Make Timeout and Backoff Policies Consistent
 
 - **Implementation status:** Implemented
-- **Commit hash:** `781daa4`
+- **Commit hash:** `0b1525c`
 
 Centralize hard-coded timeouts into a typed `TimeoutPolicy(connection, initialization, admission, completion, verification, shutdown)` and `BackoffPolicy` distinguishing connection, initialization, admission, completion, verification, and shutdown timeouts as a project-wide contract.
 
@@ -402,31 +402,31 @@ Centralize hard-coded timeouts into a typed `TimeoutPolicy(connection, initializ
 ### 5.1. Consolidate Recharge-Owned State into SQLite
 
 - **Implementation status:** Implemented
-- **Commit hash:** `551f11d`
+- **Commit hash:** `b8f4fcc`
 
 Persistent state was split across `config.json`, `delivery.sqlite`, the follow-up SQLite DB, `new-chats.sqlite`, `pings.sqlite`, `projects.sqlite`, `watch-state-*.json`, terminal observations, session-run logs, and `tray.log`. Operations spanning stores (such as `queued_chats.py:65-72` writing SQLite then `config.json`) could not commit atomically. Consolidate Recharge-owned SQLite stores and watch checkpoints into a single WAL-mode `recharge.sqlite` database (`schema_migrations`, `activity`, `attempts`, `custom_once`, `followups`, `tasks`, `pings`, `workspaces`, `aliases`, `watch_state`, `quota_observations`) with idempotent migration from legacy files and JSON import/export for `config.json`.
 
 ### 5.2. Add Durable Idempotency Keys (P0/P1 architectural improvement)
 
 - **Implementation status:** Implemented
-- **Commit hash:** `168236f` (`IdempotencyStore` + schema migration `0003_idempotency_keys`), `124cc75` (callable signature compatibility fix)
+- **Commit hash:** `007ca8f` (`IdempotencyStore` + schema migration `0003_idempotency_keys`), `0c5a68b` (callable signature compatibility fix)
 
 Unify allowance reservation, one-use tokens, checkpoints, native queue IDs, and uncertain states under a durable pre-dispatch operation identity (`provider|profile|session|recovery-cycle|action/operation-uuid`). Reuse client request IDs where supported; preserve conservative uncertain-delivery handling where providers lack idempotency.
 
 ### 5.3. Add Controlled Retention Policies
 
 - **Implementation status:** Implemented (backend `RetentionPolicy`, `inspect_storage()`, `apply_retention()`, and `storage` CLI subcommand; dedicated GUI storage-management dialog is tracked separately under 7.14)
-- **Commit hash:** `b92dec2`
+- **Commit hash:** `ed2bd66`, `4562b86` (CLI routing via `app.COMMANDS`)
 
 Add configurable retention beyond the 1,000-row activity cap: activity history (30 days or 10,000 events), native process logs (7 days), completed queue items (30 days), failed tasks (until acknowledged), uncertain deliveries (until explicitly resolved), quota history (90 days), and aggregated allowance totals preserved while policies remain active.
 
 ## 6. Reliability and Security
 
-- **6.1. Fail-closed execution policy:** Centralize fail-closed checks (`evaluate_execution_gate()`) so automatic execution is withheld on unknown quota, unverified target identity, unreadable settings, profile mismatch, unresolved uncertain delivery, intentionally paused goal, active provider retry, changed project path, required native approval, global/per-provider pause, budgets, or power policy. — **Status:** Implemented (`3d4c4bc`).
-- **6.2. Separate definitive rejection from uncertain acceptance:** Replace generic `except Exception` handling (147 occurrences at `0373ef6`) at execution boundaries with typed errors (`ProviderUnavailable`, `ProfileMismatch`, `SessionBusy`, `DefinitiveRejection`, `DeliveryUncertain`, `UnsupportedCapability`). — **Status:** Implemented (`cc83ee3`, `26941f5`).
-- **6.3. Strengthen terminal-output parsing (`parser.py:10-29, 103-130`):** Prefer structured native events, provider-specific stopped signatures, and verified quota snapshots over generic substrings (`usage limit`, `rate limit`, `try again in`) that can appear in normal text. Add tests for split ANSI sequences, repeated banners, stale output, multiline responses, quoted errors, timezone transitions, and ordinary prose mentioning limits. — **Status:** Implemented (`a739957`).
-- **6.4. Preserve provider-native permission controls:** Retain explicit rejection/cancellation of interactive permission prompts (e.g., Antigravity ACP `session_delivery.py:480-491`) and exclusion of dangerous permission-bypass flags on Claude/Muse/Gemini resume, enforcing this in the shared adapter contract (`PermissionControlContract`). — **Status:** Implemented (`09cc0e4`).
-- **6.5. Add privacy controls for prompt logging:** `activity.py` previously stored up to 16,000 characters per message without redaction. Add configurable logging levels (`Minimal`, `Standard`, `Full` opt-in), log rotation, credential redaction, and sanitized diagnostic exports (`diagnostics` CLI). — **Status:** Implemented (`ada2547`).
+- **6.1. Fail-closed execution policy:** Centralize fail-closed checks (`evaluate_execution_gate()`) so automatic execution is withheld on unknown quota, unverified target identity, unreadable settings, profile mismatch, unresolved uncertain delivery, intentionally paused goal, active provider retry, changed project path, required native approval, global/per-provider pause, budgets, or power policy. — **Status:** Implemented (`a268403`).
+- **6.2. Separate definitive rejection from uncertain acceptance:** Replace generic `except Exception` handling (147 occurrences at `0373ef6`) at execution boundaries with typed errors (`ProviderUnavailable`, `ProfileMismatch`, `SessionBusy`, `DefinitiveRejection`, `DeliveryUncertain`, `UnsupportedCapability`). — **Status:** Implemented (`188bff3`, `4e07893`).
+- **6.3. Strengthen terminal-output parsing (`parser.py:10-29, 103-130`):** Prefer structured native events, provider-specific stopped signatures, and verified quota snapshots over generic substrings (`usage limit`, `rate limit`, `try again in`) that can appear in normal text. Add tests for split ANSI sequences, repeated banners, stale output, multiline responses, quoted errors, timezone transitions, and ordinary prose mentioning limits. — **Status:** Implemented (`86177b7`).
+- **6.4. Preserve provider-native permission controls:** Retain explicit rejection/cancellation of interactive permission prompts (e.g., Antigravity ACP `session_delivery.py:480-491`) and exclusion of dangerous permission-bypass flags on Claude/Muse/Gemini resume, enforcing this in the shared adapter contract (`PermissionControlContract`). — **Status:** Implemented (`a2b00b5`).
+- **6.5. Add privacy controls for prompt logging:** `activity.py` previously stored up to 16,000 characters per message without redaction. Add configurable logging levels (`Minimal`, `Standard`, `Full` opt-in), log rotation, credential redaction, and sanitized diagnostic exports (`diagnostics` CLI). — **Status:** Implemented (`30a5947`, `4562b86`).
 
 ## 7. GUI and UX Improvements
 
@@ -435,51 +435,51 @@ Retain GTK 3 rather than migrating frameworks. Prioritized additions and current
 | ID | Feature | Benefit | Priority | Implementation Status | Commit Hash(es) |
 | --- | --- | --- | --- | --- | --- |
 | 7.1 | Provider/profile selector | Clearly separate accounts and profiles | P1 | Not done | — |
-| 7.2 | Upcoming operations timeline | Show planned operations, expected times, and conditions | P1 | Implemented | `9c4b77b` |
+| 7.2 | Upcoming operations timeline | Show planned operations, expected times, and conditions | P1 | Implemented | `8442c60` |
 | 7.3 | Uncertain-delivery resolution panel | Inspect, acknowledge, reconcile, or retry | P1 | Not done | — |
 | 7.4 | Dry-run mode | Verify intended actions without sending them | P1 | Not done | — |
-| 7.5 | Pause all button | Immediately prevent new automatic deliveries | P1 | Implemented | `b79964c`, `26d54eb` |
-| 7.6 | Per-provider pause | Stop one provider without affecting others | P1 | Implemented | `b79964c`, `26d54eb` |
-| 7.7 | Queue cancellation status | Distinguish actual cancellation from local removal | P1 | Implemented | `0937f28`, `37627a6` |
-| 7.8 | Global execution history | Filter by project, provider, session, and action | P2 | Implemented | `a2b82c2` |
+| 7.5 | Pause all button | Immediately prevent new automatic deliveries | P1 | Implemented | `6aefed8`, `698df2f` |
+| 7.6 | Per-provider pause | Stop one provider without affecting others | P1 | Implemented | `6aefed8`, `698df2f` |
+| 7.7 | Queue cancellation status | Distinguish actual cancellation from local removal | P1 | Implemented | `6fc4bb8`, `37627a6` |
+| 7.8 | Global execution history | Filter by project, provider, session, and action | P2 | Implemented | `9f4df8a` |
 | 7.9 | Search and advanced filters | Handle hundreds of conversations | P2 | Not done | — |
 | 7.10 | Target groups | Apply policies to several sessions at once | P2 | Not done | — |
 | 7.11 | Saved recovery presets | Reuse common configurations | P2 | Not done | — |
 | 7.12 | Command palette | Faster keyboard-oriented operation | P2 | Not done | — |
 | 7.13 | Native notification actions | Open affected chat or pause monitoring | P2 | Not done | — |
-| 7.14 | Storage management | Inspect and clear historical data in GUI | P2 | Not done (backend + CLI in `b92dec2`) | — |
-| 7.15 | Provider compatibility dashboard | Explain unsupported or changed provider features | P2 | Implemented | `0a3a6fd` |
+| 7.14 | Storage management | Inspect and clear historical data in GUI | P2 | Not done (backend + CLI in `ed2bd66`) | — |
+| 7.15 | Provider compatibility dashboard | Explain unsupported or changed provider features | P2 | Implemented | `8a4499e` |
 | 7.16 | Windows dashboard parity | Bring Windows beyond tray and CLI | P2 | Not done | — |
 
 ## 8. New Features Worth Implementing
 
-- **8.1. Advanced quota and delivery budgets:** Per-reset, daily, weekly, and per-project allowances, quota reserve thresholds, active/quiet hours, max concurrency, max retries, and target priority (distinguishing message budgets from token estimates). — **Status:** Implemented (`1b34ba4`).
-- **8.2. Task dependencies and conditional workflows:** Extend the follow-up queue with verifiable step dependencies (predecessor completion, exit status, native task completion, structured JSON results) with cycle detection. — **Status:** Implemented (`dfd91fb`).
+- **8.1. Advanced quota and delivery budgets:** Per-reset, daily, weekly, and per-project allowances, quota reserve thresholds, active/quiet hours, max concurrency, max retries, and target priority (distinguishing message budgets from token estimates). — **Status:** Implemented (`5ac3eb8`).
+- **8.2. Task dependencies and conditional workflows:** Extend the follow-up queue with verifiable step dependencies (predecessor completion, exit status, native task completion, structured JSON results) with cycle detection. — **Status:** Implemented (`6079199`).
 - **8.3. Cross-provider workflows:** Scheduled coordination across providers with explicit authorization, verified project identity, and budgets. — **Status:** Not done (`—`).
 - **8.4. Webhooks and local automation API:** Local Unix-socket REST endpoints (`/providers`, `/sessions`, `/quota`, `/tasks`, `/monitoring/pause`, `/monitoring/resume`, `/tasks/{id}/cancel`) with no unauthenticated network listener. — **Status:** Not done (`—`).
-- **8.5. Power management integration:** Suspend/resume awareness, clock-change recalculation, network reconnection, optional suspend inhibitor, graceful shutdown persistence, and battery policy, using monotonic clocks for durations and UTC for persisted schedules. — **Status:** Implemented (`5513376`).
+- **8.5. Power management integration:** Suspend/resume awareness, clock-change recalculation, network reconnection, optional suspend inhibitor, graceful shutdown persistence, and battery policy, using monotonic clocks for durations and UTC for persisted schedules. — **Status:** Implemented (`7892538`).
 
 ## 9. Testing and Development Infrastructure
 
 ### 9.1. Review Test Run Summary (at `0373ef6`)
 
 - **Implementation status:** Implemented (timing/subprocess tests investigated, hardened, and stress-tested 10/10 runs with 0 flakes)
-- **Commit hash:** `8e324e1`
+- **Commit hash:** `6fe50eb`
 
 In an environment running Python 3.13 without `pystray`, GTK bindings, or installed distribution metadata (excluding 4 uncollectible tray modules): 1,220 passed, 42 failed (38 missing tray dependencies, 2 missing package metadata, 2 timing/subprocess failures), 144 skipped in 112.87 s. Focused core suite: 151 passed, 0 failed in 2.35 s.
 
 Two isolated failures warranted investigation and hardening:
 
-- `test_delivery_requires_native_prompt_acceptance[failed-claude]` (expected definitive failure, got uncertain delivery) — fixed in `8e324e1` (tightened `_wait_acceptance` poll granularity, atomic readiness sync, cold-start-safe timeout, subprocess cleanup).
-- `test_quiet_quota_server_times_out_and_is_killed` (missing expected PID file from subprocess fixture) — fixed in `8e324e1` (`sys.executable` shebang, atomic fsync+replace `pidfile`, readiness wait before timeout window, hardened `quota.py` stream/process cleanup).
+- `test_delivery_requires_native_prompt_acceptance[failed-claude]` (expected definitive failure, got uncertain delivery) — fixed in `6fe50eb` (tightened `_wait_acceptance` poll granularity, atomic readiness sync, cold-start-safe timeout, subprocess cleanup).
+- `test_quiet_quota_server_times_out_and_is_killed` (missing expected PID file from subprocess fixture) — fixed in `6fe50eb` (`sys.executable` shebang, atomic fsync+replace `pidfile`, readiness wait before timeout window, hardened `quota.py` stream/process cleanup).
 
 ### 9.2–9.6. Recommended Quality Infrastructure
 
-- **9.2. Static analysis:** Progressively adopt Ruff, Pyright/mypy (starting with core domain types), Coverage.py, Hypothesis, Bandit, `pip-audit`, Radon, and `pytest-xdist`. — **Status:** Implemented (`f50df3d`: `pyproject.toml` tool sections + `quality` extra + zero-dependency AST checker `scripts/check_quality.py` + CI step; external binaries not installed in offline sandbox).
-- **9.3. Provider contract tests:** Shared capability-driven suite testing unavailability, invalid session/profile rejection, accepted/rejected/uncertain delivery, manual cancellation, concurrency locking, schema change reporting, native queue deletion, and permission controls. — **Status:** Implemented (`fc966c8`).
-- **9.4. Property-based state-machine tests:** Hypothesis invariants for uncertain retries, one-use consumption, disabled targets, checkpoint isolation, allowance ceilings, queue ordering, and native queue tracking. — **Status:** Implemented (`6549fa9`).
-- **9.5. Crash-recovery fault injection:** Inject faults before/after DB claim, before/after native request/acknowledgement, during new-chat creation, during config updates, and during monitor restarts. — **Status:** Implemented (`3616178`).
-- **9.6. Automated performance regression benchmarks:** Reproducible benchmarks covering OpenCode single-session validation, SQLite repeated init/read, 200-target normalization, large-prompt tray status IPC, 1,000-session inventory cache, and 100-item follow-up queue overhead (`scripts/benchmark_perf.py --check`). — **Status:** Implemented (`c177215`, `551f11d`).
+- **9.2. Static analysis:** Progressively adopt Ruff, Pyright/mypy (starting with core domain types), Coverage.py, Hypothesis, Bandit, `pip-audit`, Radon, and `pytest-xdist`. — **Status:** Implemented (`d6827d6`: `pyproject.toml` tool sections + `quality` extra + zero-dependency AST checker `scripts/check_quality.py` + CI step; external binaries not installed in offline sandbox).
+- **9.3. Provider contract tests:** Shared capability-driven suite testing unavailability, invalid session/profile rejection, accepted/rejected/uncertain delivery, manual cancellation, concurrency locking, schema change reporting, native queue deletion, and permission controls. — **Status:** Implemented (`73a9cd9`).
+- **9.4. Property-based state-machine tests:** Hypothesis invariants for uncertain retries, one-use consumption, disabled targets, checkpoint isolation, allowance ceilings, queue ordering, and native queue tracking. — **Status:** Implemented (`9f8b669`).
+- **9.5. Crash-recovery fault injection:** Inject faults before/after DB claim, before/after native request/acknowledgement, during new-chat creation, during config updates, and during monitor restarts. — **Status:** Implemented (`c70d3a6`).
+- **9.6. Automated performance regression benchmarks:** Reproducible benchmarks covering OpenCode single-session validation, SQLite repeated init/read, 200-target normalization, large-prompt tray status IPC, 1,000-session inventory cache, and 100-item follow-up queue overhead (`scripts/benchmark_perf.py --check`). — **Status:** Implemented (`c177215`, `b8f4fcc`).
 
 ## 10. Packaging and Distribution
 
@@ -491,7 +491,7 @@ Retain existing distribution formats and strengthen release reliability:
 | 10.2 | SBOM generation | P1 | Not done | — |
 | 10.3 | Reproducible build lockfiles | P1 | Not done | — |
 | 10.4 | Automated package install smoke tests | P1 | Not done | — |
-| 10.5 | Package-level upgrade migration tests | P1 | Not done (SQLite schema migration unit tests in `551f11d`) | — |
+| 10.5 | Package-level upgrade migration tests | P1 | Not done (SQLite schema migration unit tests in `b8f4fcc`) | — |
 | 10.6 | Python 3.13+ CI | P2 | Not done | — |
 | 10.7 | ARM64 builds | P2 | Not done | — |
 | 10.8 | Flathub publication with minimized/documented Flatpak host permissions | P2 | Not done | — |
@@ -513,7 +513,7 @@ GTK GUI / Tray / CLI / Local API
     Repositories       Transports
 ```
 
-The scheduler must not depend on GTK, tray, or specific provider names; provider adapters must not depend on GUI widgets; repositories must not initiate provider operations. Core `domain/`, `storage/`, `scheduler/`, and `provider_registry.py` packages have been established along this layering (`15d08a6`, `09cc0e4`, `551f11d`, `f4d7212`).
+The scheduler must not depend on GTK, tray, or specific provider names; provider adapters must not depend on GUI widgets; repositories must not initiate provider operations. Core `domain/`, `storage/`, `scheduler/`, and `provider_registry.py` packages have been established along this layering (`12d9188`, `a2b00b5`, `b8f4fcc`, `62c2260`).
 
 ## 12. Recommended Implementation Roadmap
 
@@ -522,27 +522,27 @@ Divide work into independently reviewable commits/PRs against `master`:
 | Order | Task | Priority | Relative effort | Implementation Status | Commit Hash(es) |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Correct Codex profile-specific quota verification | P0 | Medium | Implemented | `dfe8431` |
-| 2 | Fix misleading native queue deletion | P0 | Small | Implemented | `37627a6`, `0937f28` |
-| 3 | Protect local configuration and database permissions | P1 | Small | Implemented (Linux verified) | `37f75f3`, `551f11d` |
-| 4 | Fix oversized tray IPC responses | P1 | Small | Implemented | `1c4dd34`, `87854d7`, `26d54eb` |
+| 2 | Fix misleading native queue deletion | P0 | Small | Implemented | `37627a6`, `6fc4bb8` |
+| 3 | Protect local configuration and database permissions | P1 | Small | Implemented (Linux verified) | `37f75f3`, `b8f4fcc` |
+| 4 | Fix oversized tray IPC responses | P1 | Small | Implemented | `1c4dd34`, `70912b0`, `698df2f` |
 | 5 | Prevent concurrent configuration lost updates | P1 | Medium | Implemented | `282d142` |
 | 6 | Introduce typed process and worker ownership | P1 | Small | Implemented | `921df07` |
 | 7 | Fix stale target fallback and terminal cancellation | P1 | Medium | Implemented | `01c6a59`, `bff7bfc` |
-| 8 | Introduce provider capability registry | P1 | Medium | Implemented | `09cc0e4`, `fc966c8` |
-| 9 | Add provider contract tests | P1 | Medium | Implemented | `fc966c8` |
-| 10 | Introduce explicit delivery outcomes | P1 | Medium | Implemented | `364509d` |
+| 8 | Introduce provider capability registry | P1 | Medium | Implemented | `a2b00b5`, `73a9cd9` |
+| 9 | Add provider contract tests | P1 | Medium | Implemented | `73a9cd9` |
+| 10 | Introduce explicit delivery outcomes | P1 | Medium | Implemented | `c6649f7` |
 | 11 | Optimize OpenCode catalog queries | P1 | Small | Implemented | `4addea6` |
-| 12 | Eliminate repeated database initialization | P1 | Medium | Implemented | `59ad293`, `551f11d` |
-| 13 | Move synchronous database operations out of GTK callbacks | P1 | Medium | Implemented | `ed44270` |
-| 14 | Implement independent profile-scoped recovery checkpoints | P1 | Medium | Implemented | `9be7093`, `551f11d` |
-| 15 | Extract provider-specific delivery adapters | P1 | Large | Implemented | `09cc0e4`, `23fc7e6` |
-| 16 | Separate session identity, state, and preferences | P1 | Large | Implemented | `1a20dec` |
-| 17 | Consolidate scheduling state and operations | P1 | Large | Implemented | `f4d7212`, `3d4c4bc` |
-| 18 | Incrementally consolidate persistent storage | P2 | Large | Implemented | `551f11d`, `168236f`, `b92dec2` |
-| 19 | Refactor dashboard and recipient components | P2 | Large | Implemented | `63f1b05` |
-| 20 | Add performance regression benchmarks | P2 | Medium | Implemented | `c177215`, `551f11d` |
-| 21 | Introduce scheduler timeline and advanced budgets | P2 | Medium | Implemented | `9c4b77b`, `1b34ba4` |
-| 22 | Implement task dependencies and conditional execution | P2 | Large | Implemented | `dfd91fb` |
+| 12 | Eliminate repeated database initialization | P1 | Medium | Implemented | `59ad293`, `b8f4fcc` |
+| 13 | Move synchronous database operations out of GTK callbacks | P1 | Medium | Implemented | `7cb8057` |
+| 14 | Implement independent profile-scoped recovery checkpoints | P1 | Medium | Implemented | `9be7093`, `b8f4fcc` |
+| 15 | Extract provider-specific delivery adapters | P1 | Large | Implemented | `a2b00b5`, `6731e40` |
+| 16 | Separate session identity, state, and preferences | P1 | Large | Implemented | `93b0976` |
+| 17 | Consolidate scheduling state and operations | P1 | Large | Implemented | `62c2260`, `a268403` |
+| 18 | Incrementally consolidate persistent storage | P2 | Large | Implemented | `b8f4fcc`, `007ca8f`, `ed2bd66` |
+| 19 | Refactor dashboard and recipient components | P2 | Large | Implemented | `5ddf86b` |
+| 20 | Add performance regression benchmarks | P2 | Medium | Implemented | `c177215`, `b8f4fcc` |
+| 21 | Introduce scheduler timeline and advanced budgets | P2 | Medium | Implemented | `8442c60`, `5ac3eb8` |
+| 22 | Implement task dependencies and conditional execution | P2 | Large | Implemented | `6079199` |
 | 23 | Add documented local automation API | P2 | Medium | Not done | — |
 | 24 | Add cross-provider workflows | P3 | Large | Not done | — |
 
@@ -569,8 +569,8 @@ Strongest existing assets: extensive tests, thorough investigation documentation
 
 | Rank | Investment | Principal benefit | Implementation Status | Commit Hash(es) |
 | --- | --- | --- | --- | --- |
-| 1 | Correctness and idempotent delivery accounting | Prevent unintended or duplicate operations | Implemented | `dfe8431`, `37627a6`, `168236f`, `3d4c4bc` |
-| 2 | Provider adapter architecture | Make integrations easier to maintain and extend | Implemented | `09cc0e4`, `fc966c8` |
-| 3 | Unified transactional task storage | Improve concurrency and crash recovery | Implemented | `551f11d`, `b92dec2`, `4c8f74e` |
-| 4 | Common scheduler with explicit task states | Simplify recovery, retries, and advanced workflows | Implemented | `f4d7212`, `1b34ba4`, `dfd91fb` |
-| 5 | Event-driven dashboard updates | Improve responsiveness and reduce idle resource consumption | Implemented | `87854d7`, `ed44270`, `26d54eb` |
+| 1 | Correctness and idempotent delivery accounting | Prevent unintended or duplicate operations | Implemented | `dfe8431`, `37627a6`, `007ca8f`, `a268403` |
+| 2 | Provider adapter architecture | Make integrations easier to maintain and extend | Implemented | `a2b00b5`, `73a9cd9` |
+| 3 | Unified transactional task storage | Improve concurrency and crash recovery | Implemented | `b8f4fcc`, `ed2bd66`, `1b6ff2d` |
+| 4 | Common scheduler with explicit task states | Simplify recovery, retries, and advanced workflows | Implemented | `62c2260`, `5ac3eb8`, `6079199` |
+| 5 | Event-driven dashboard updates | Improve responsiveness and reduce idle resource consumption | Implemented | `70912b0`, `7cb8057`, `698df2f` |
