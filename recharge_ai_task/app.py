@@ -5,7 +5,7 @@ import sys
 
 from . import __version__
 
-COMMANDS = frozenset({"run", "watch", "quota", "configure", "targets", "help"})
+COMMANDS = frozenset({"run", "watch", "quota", "configure", "targets", "storage", "diagnostics", "help"})
 
 
 def main(argv=None):

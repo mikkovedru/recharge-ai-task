@@ -310,3 +310,19 @@ def test_cli_storage_inspect_and_dry_run_prune(tmp_path: Path, monkeypatch, caps
 
     assert cli.main(["storage", "--prune"]) == 0
     assert "Pruned:" in capsys.readouterr().out
+
+
+def test_app_entrypoint_routes_storage_and_diagnostics_to_cli(tmp_path: Path, monkeypatch, capsys) -> None:
+    from recharge_ai_task import app
+
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(cfg))
+
+    assert app.main(["storage", "--json"]) == 0
+    storage_payload = json.loads(capsys.readouterr().out)
+    assert "db_path" in storage_payload
+
+    assert app.main(["diagnostics"]) == 0
+    diag_payload = json.loads(capsys.readouterr().out)
+    assert "app_version" in diag_payload
