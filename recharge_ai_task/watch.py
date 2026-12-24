@@ -7,11 +7,13 @@ import logging
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
+from .scheduler.concurrency import ConcurrencyPolicy, DeliveryCoordinator
 from .desktop_input import DEFAULT_WINDOW_TITLES
 from .domain.errors import DeliveryUncertain, RechargeError, UnsupportedCapability, classify_execution_error
 from .domain.outcomes import (
@@ -84,6 +86,7 @@ class WatchConfig:
     settings_provider: Callable[[], AppConfig] | None = None
     profile: str | None = None
     scope_checkpoint: Callable[[WatchConfig, WatchState], None] | None = None
+    concurrency_policy: ConcurrencyPolicy | None = None
 
 
 def _codex_worker_profile(target: Target) -> str:
@@ -213,6 +216,8 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
         ):
             status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
         now = time.time()
+        noquota_max_concurrent: int | None = None
+        ready_recoveries: list[tuple[Target, Target, str, object, str]] = []
         for target in live:
             if stop.is_set():
                 break
@@ -286,6 +291,9 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             if config.settings_provider is not None:
                 try:
                     saved = config.settings_provider()
+                    raw_limit = getattr(saved, "max_concurrent_deliveries", None)
+                    if raw_limit is not None:
+                        noquota_max_concurrent = raw_limit
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
                     if latest is None or stop.is_set():
                         continue
@@ -295,27 +303,62 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                     _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
                     continue
             delivered[target.key] = fingerprint
+            ready_recoveries.append((target, delivery_target, message, fresh, failure_id))
+        if ready_recoveries:
             if config.checkpoint:
                 config.checkpoint(state)
-            from .scheduler.lifecycle import TaskLifecycleState
-            lifecycle = _advance_recovery_lifecycle(TaskLifecycleState.READY, TaskLifecycleState.CLAIMED)
-            lifecycle = _advance_recovery_lifecycle(lifecycle, TaskLifecycleState.DISPATCHED)
-            result = send_signals([delivery_target], message,
-                                  enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
-            _advance_recovery_lifecycle(lifecycle, result.outcome)
-            status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
-            record = retry_store.record_attempt(
-                target.key,
-                provider=config.provider,
-                profile=fresh.instance or "",
-                failure_id=failure_id,
-                outcome=result.outcome,
-                detail=result.detail,
-                now=time.time(),
+            policy = config.concurrency_policy or (
+                ConcurrencyPolicy.from_max_concurrent(noquota_max_concurrent)
+                if noquota_max_concurrent is not None
+                else ConcurrencyPolicy()
             )
-            if record.eligible and result.outcome in RETRYABLE_DELIVERY_OUTCOMES:
-                delivered.pop(target.key, None)
-            pending_since.pop(target.key, None)
+            coordinator = DeliveryCoordinator(policy)
+            meta_by_key = {
+                delivery_target.key: (orig, delivery_target, msg, fresh, failure_id)
+                for orig, delivery_target, msg, fresh, failure_id in ready_recoveries
+            }
+
+            def _run_noquota_item(delivery_target: Target):
+                from .scheduler.lifecycle import TaskLifecycleState
+                _orig, _dt, msg, _fresh, _fid = meta_by_key[delivery_target.key]
+                lifecycle = _advance_recovery_lifecycle(TaskLifecycleState.READY, TaskLifecycleState.CLAIMED)
+                lifecycle = _advance_recovery_lifecycle(lifecycle, TaskLifecycleState.DISPATCHED)
+                result = send_signals([delivery_target], msg,
+                                      enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
+                _advance_recovery_lifecycle(lifecycle, result.outcome)
+                return result
+
+            def _record_noquota_result(delivery_target: Target, result: DeliveryResult) -> None:
+                orig, _dt, _msg, fresh, failure_id = meta_by_key[delivery_target.key]
+                record = retry_store.record_attempt(
+                    orig.key,
+                    provider=config.provider,
+                    profile=fresh.instance or "",
+                    failure_id=failure_id,
+                    outcome=result.outcome,
+                    detail=result.detail,
+                    now=time.time(),
+                )
+                if record.eligible and result.outcome in RETRYABLE_DELIVERY_OUTCOMES:
+                    delivered.pop(orig.key, None)
+                pending_since.pop(orig.key, None)
+
+            batch_results = coordinator.execute_batch(
+                [item[1] for item in ready_recoveries],
+                _run_noquota_item,
+                stop=stop,
+                on_result=_record_noquota_result,
+            )
+            executed_keys = {dt.key for dt, _res in batch_results}
+            cancelled_any = False
+            for orig, dt, _msg, _fresh, _fid in ready_recoveries:
+                if dt.key not in executed_keys:
+                    delivered.pop(orig.key, None)
+                    cancelled_any = True
+            if cancelled_any and config.checkpoint:
+                config.checkpoint(state)
+            for _dt, result in batch_results:
+                status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
         state.progress = observation(live, "monitoring", time.time() + interval)
         if config.checkpoint:
             config.checkpoint(state)
@@ -594,120 +637,183 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             continue
 
         state.progress = observation("delivering")
+        live_max_concurrent: int | None = None
+        prepared_deliveries: dict[str, tuple[Target, Target, str]] = {}
+        ready_targets: list[Target] = []
         for target in signal_targets:
             if stop.is_set():
                 break
             if target.key in state.delivered:
                 continue
-            try:
-                message = config.continue_prompt
-                delivery_target = target
-                if config.settings_provider is not None:
-                    # One atomic settings read supplies both inherited text and
-                    # the matching target override/token. Routing, actions and
-                    # limits stay with the worker until a structural restart.
-                    try:
-                        saved = config.settings_provider()
-                        monitored_keys = {t.key for t in saved.monitored_targets(config.provider)}
-                        latest = next((t for t in saved.targets() if t.key == target.key), None)
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
-                        state.in_flight = None
-                        checkpoint()
-                        continue
-                    if latest is None or target.key not in monitored_keys:
-                        from .activity import record
-                        from .delivery_status import append_status
-                        detail = "Skipped — target is no longer enabled"
-                        record(target, "automatic", "signals", "skipped", append_status(detail, target))
-                        result = DeliveryResult(target, detail=detail, outcome=DeliveryOutcome.ALREADY_SATISFIED)
-                        state.delivered.add(target.key)
-                        state.in_flight = None
-                        checkpoint()
-                        status(f"{target_label(target)} [{target.id}]: {append_status(detail, target)}")
-                        continue
-                    delivery_target = target.with_policy(replace(
-                        target.policy,
-                        custom_prompt=latest.custom_prompt,
-                        custom_prompt_once=latest.custom_prompt_once,
-                    ))
-                    message = saved.continue_prompt
-                    from .delivery_policy import invalid_messages
-                    if invalid_messages([remaining_target(delivery_target)], message, saved):
-                        # A draft is temporary, not a completed/nonretryable
-                        # delivery. Retain grace, verified actions and the cycle.
-                        state.in_flight = None
-                        checkpoint()
-                        continue
-                state.in_flight = (target.key, target.title, target.project_name)
-                checkpoint()
-                from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
-                gate = evaluate_execution_gate(
-                    ExecutionContext(
-                        target=target,
-                        action="goal" if target.send_goal and not target.send_prompt else "prompt",
-                        quota_known=True,
-                        current_profile=config.profile if active_codex_profile else "",
-                    )
-                )
-                if not gate.allowed:
+            message = config.continue_prompt
+            delivery_target = target
+            if config.settings_provider is not None:
+                # One atomic settings read supplies both inherited text and
+                # the matching target override/token. Routing, actions and
+                # limits stay with the worker until a structural restart.
+                try:
+                    saved = config.settings_provider()
+                    raw_limit = getattr(saved, "max_concurrent_deliveries", None)
+                    if raw_limit is not None:
+                        live_max_concurrent = raw_limit
+                    monitored_keys = {t.key for t in saved.monitored_targets(config.provider)}
+                    latest = next((t for t in saved.targets() if t.key == target.key), None)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
+                    state.in_flight = None
+                    checkpoint()
+                    continue
+                if latest is None or target.key not in monitored_keys:
                     from .activity import record
                     from .delivery_status import append_status
-                    primary = gate.primary_reason
-                    if primary in (BlockReason.PROFILE_MISMATCH, BlockReason.CHANGED_PROJECT_PATH):
-                        record(target, "automatic", "signals", "failed", append_status(gate.detail, target))
-                        result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
-                    elif primary is BlockReason.UNRESOLVED_UNCERTAIN:
-                        record(target, "automatic", "signals", "uncertain", append_status(gate.detail, target))
-                        result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.UNCERTAIN)
-                    else:
-                        record(target, "automatic", "signals", "skipped", append_status(gate.detail, target))
-                        result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
-                elif target.new_chat is not None:
-                    from .queued_chats import execute
-                    result = execute(remaining_target(delivery_target), message, still_enabled=lambda: not stop.is_set(),
-                                     startup_only=target.key in queued)
-                elif target.send_goal is not None or target.send_prompt is not None:
-                    result = send_signals([remaining_target(delivery_target)], message,
-                        enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
-                elif config.goal_mode and provider_capabilities(config.provider).native_goals:
-                    result = recover_target(delivery_target, message,
-                        enter_presses=config.enter_presses, key_delay=config.key_delay)
+                    detail = "Skipped — target is no longer enabled"
+                    record(target, "automatic", "signals", "skipped", append_status(detail, target))
+                    state.delivered.add(target.key)
+                    state.in_flight = None
+                    checkpoint()
+                    status(f"{target_label(target)} [{target.id}]: {append_status(detail, target)}")
+                    continue
+                delivery_target = target.with_policy(replace(
+                    target.policy,
+                    custom_prompt=latest.custom_prompt,
+                    custom_prompt_once=latest.custom_prompt_once,
+                ))
+                message = saved.continue_prompt
+                from .delivery_policy import invalid_messages
+                if invalid_messages([remaining_target(delivery_target)], message, saved):
+                    # A draft is temporary, not a completed/nonretryable
+                    # delivery. Retain grace, verified actions and the cycle.
+                    state.in_flight = None
+                    checkpoint()
+                    continue
+            from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
+            gate = evaluate_execution_gate(
+                ExecutionContext(
+                    target=target,
+                    action="goal" if target.send_goal and not target.send_prompt else "prompt",
+                    quota_known=True,
+                    current_profile=config.profile if active_codex_profile else "",
+                )
+            )
+            if not gate.allowed:
+                from .activity import record
+                from .delivery_status import append_status
+                primary = gate.primary_reason
+                if primary in (BlockReason.PROFILE_MISMATCH, BlockReason.CHANGED_PROJECT_PATH):
+                    record(target, "automatic", "signals", "failed", append_status(gate.detail, target))
+                    result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
+                elif primary is BlockReason.UNRESOLVED_UNCERTAIN:
+                    record(target, "automatic", "signals", "uncertain", append_status(gate.detail, target))
+                    result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.UNCERTAIN)
                 else:
-                    result = deliver_targets([delivery_target], message,
-                        enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
-            except DeliveryUncertain as exc:
-                from .activity import record
-                from .delivery_status import append_status
-                record(target, "automatic", "signals", "uncertain", append_status(str(exc), target))
-                result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
-            except RechargeError as exc:
-                from .activity import record
-                from .delivery_status import append_status
-                outcome = classify_execution_error(exc)
-                record(target, "automatic", "signals",
-                       "uncertain" if outcome == DeliveryOutcome.UNCERTAIN else "failed",
-                       append_status(str(exc), target))
-                result = DeliveryResult(target, detail=str(exc), outcome=outcome)
-            except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
-                from .activity import record
-                from .delivery_status import append_status
-                record(target, "automatic", "signals", "failed", append_status(str(exc), target))
-                result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
-            completed = set(state.completed_actions.get(target.key, [])) | set(result.completed_actions)
-            state.completed_actions[target.key] = sorted(completed)
-            if result.outcome in FINAL_DELIVERY_OUTCOMES:
-                state.delivered.add(target.key)
-            state.in_flight = None
-            checkpoint()
+                    record(target, "automatic", "signals", "skipped", append_status(gate.detail, target))
+                    result = DeliveryResult(target, detail=gate.detail, outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
+                completed = set(state.completed_actions.get(target.key, [])) | set(result.completed_actions)
+                state.completed_actions[target.key] = sorted(completed)
+                if result.outcome in FINAL_DELIVERY_OUTCOMES:
+                    state.delivered.add(target.key)
+                state.in_flight = None
+                checkpoint()
+                status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
+                state.progress = observation("delivering")
+                continue
+            prepared_deliveries[target.key] = (target, delivery_target, message)
+            ready_targets.append(target)
+
+        if ready_targets:
+            policy = config.concurrency_policy or (
+                ConcurrencyPolicy.from_max_concurrent(live_max_concurrent)
+                if live_max_concurrent is not None
+                else ConcurrencyPolicy()
+            )
+            coordinator = DeliveryCoordinator(policy)
+            state_lock = threading.Lock()
+            active_in_flight: dict[str, tuple[str, str, str]] = {}
+
+            def _execute_ready(target: Target) -> DeliveryResult:
+                _orig, delivery_target, message = prepared_deliveries[target.key]
+                with state_lock:
+                    marker = (target.key, target.title, target.project_name)
+                    active_in_flight[target.key] = marker
+                    state.in_flight = marker
+                    checkpoint()
+                try:
+                    if target.new_chat is not None:
+                        from .queued_chats import execute
+                        return execute(
+                            remaining_target(delivery_target),
+                            message,
+                            still_enabled=lambda: not stop.is_set(),
+                            startup_only=target.key in queued,
+                        )
+                    if target.send_goal is not None or target.send_prompt is not None:
+                        return send_signals(
+                            [remaining_target(delivery_target)],
+                            message,
+                            enter_presses=config.enter_presses,
+                            key_delay=config.key_delay,
+                        )[0]
+                    if config.goal_mode and provider_capabilities(config.provider).native_goals:
+                        return recover_target(
+                            delivery_target,
+                            message,
+                            enter_presses=config.enter_presses,
+                            key_delay=config.key_delay,
+                        )
+                    return deliver_targets(
+                        [delivery_target],
+                        message,
+                        enter_presses=config.enter_presses,
+                        key_delay=config.key_delay,
+                    )[0]
+                except DeliveryUncertain as exc:
+                    from .activity import record
+                    from .delivery_status import append_status
+                    record(target, "automatic", "signals", "uncertain", append_status(str(exc), target))
+                    return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+                except RechargeError as exc:
+                    from .activity import record
+                    from .delivery_status import append_status
+                    outcome = classify_execution_error(exc)
+                    record(
+                        target,
+                        "automatic",
+                        "signals",
+                        "uncertain" if outcome == DeliveryOutcome.UNCERTAIN else "failed",
+                        append_status(str(exc), target),
+                    )
+                    return DeliveryResult(target, detail=str(exc), outcome=outcome)
+                except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+                    from .activity import record
+                    from .delivery_status import append_status
+                    record(target, "automatic", "signals", "failed", append_status(str(exc), target))
+                    return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
+
+            def _record_ready_result(target: Target, result: DeliveryResult) -> None:
+                with state_lock:
+                    completed = set(state.completed_actions.get(target.key, [])) | set(result.completed_actions)
+                    state.completed_actions[target.key] = sorted(completed)
+                    if result.outcome in FINAL_DELIVERY_OUTCOMES:
+                        state.delivered.add(target.key)
+                    active_in_flight.pop(target.key, None)
+                    state.in_flight = next(iter(active_in_flight.values()), None)
+                    checkpoint()
+
+            batch_results = coordinator.execute_batch(
+                ready_targets,
+                _execute_ready,
+                stop=stop,
+                on_result=_record_ready_result,
+            )
             from .delivery_status import append_status
-            status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
-            if (result.outcome == DeliveryOutcome.ACCEPTED
-                    and provider_capabilities(result.target.provider).native_queue
-                    and "goal" not in result.completed_actions and parse_task_status(result.target.goal_status) != TaskStatus.ACTIVE):
-                for outcome in push_ready_native_followups(result.target, source="automatic", require_active=False):
-                    status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
-            state.progress = observation("delivering")
+            for _target, result in batch_results:
+                status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
+                if (result.outcome == DeliveryOutcome.ACCEPTED
+                        and provider_capabilities(result.target.provider).native_queue
+                        and "goal" not in result.completed_actions and parse_task_status(result.target.goal_status) != TaskStatus.ACTIVE):
+                    for outcome in push_ready_native_followups(result.target, source="automatic", require_active=False):
+                        status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
+                state.progress = observation("delivering")
 
         state.pending = any(target.key not in state.delivered for target in signal_targets)
         if not state.pending:

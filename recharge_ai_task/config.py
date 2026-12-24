@@ -141,6 +141,17 @@ def normalize_log_privacy_level(value: object, *, strict: bool = False) -> str:
     return "standard"
 
 
+def normalize_max_concurrent_deliveries(value: object) -> int:
+    """Clamp bounded headless/IPC delivery concurrency to ``1..4``."""
+    if isinstance(value, bool):
+        return 2
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 2
+    return max(1, min(4, parsed))
+
+
 @dataclass
 class AppConfig:
     mode: Mode = "cli"
@@ -177,6 +188,7 @@ class AppConfig:
     chat_provider_filter: str = "all"
     log_privacy_level: str = "standard"
     retention_policy: dict | None = None
+    max_concurrent_deliveries: int = 2
 
     @classmethod
     def _from_dict(cls, data: dict) -> AppConfig:
@@ -217,6 +229,7 @@ class AppConfig:
             chat_provider_filter=data.get("chat_provider_filter") if data.get("chat_provider_filter") in ("all", *PROVIDERS) else "all",
             log_privacy_level=normalize_log_privacy_level(data.get("log_privacy_level")),
             retention_policy=data.get("retention_policy") if isinstance(data.get("retention_policy"), dict) else None,
+            max_concurrent_deliveries=normalize_max_concurrent_deliveries(data.get("max_concurrent_deliveries", 2)),
         )
 
     @classmethod
@@ -273,6 +286,10 @@ class AppConfig:
             raise TypeError(f"Unknown AppConfig field(s): {', '.join(unknown)}")
         if "log_privacy_level" in fields:
             fields["log_privacy_level"] = normalize_log_privacy_level(fields["log_privacy_level"], strict=True)
+        if "max_concurrent_deliveries" in fields:
+            fields["max_concurrent_deliveries"] = normalize_max_concurrent_deliveries(
+                fields["max_concurrent_deliveries"]
+            )
         path = config_path()
         with config_lock(path.parent):
             config = cls.load()
@@ -281,6 +298,9 @@ class AppConfig:
             if mutator is not None:
                 mutator(config)
             config.log_privacy_level = normalize_log_privacy_level(config.log_privacy_level, strict=True)
+            config.max_concurrent_deliveries = normalize_max_concurrent_deliveries(
+                config.max_concurrent_deliveries
+            )
             config.save()
             return config
 
