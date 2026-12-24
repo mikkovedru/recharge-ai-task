@@ -450,6 +450,13 @@ class TrayApp:
         if self._icon is not None:
             self._icon.update_menu()
 
+    def toggle_pause_all(self, _icon=None, _item=None) -> None:
+        paused = not AppConfig.load().global_paused
+        self.config = AppConfig.set_global_paused(paused)
+        if self._icon is not None:
+            self._icon.menu = self._build_menu()
+            self._icon.update_menu()
+
     def exit_app(self, icon: pystray.Icon, _item=None) -> None:
         self.stop_service(preserve_monitoring=True)
         icon.stop()
@@ -478,6 +485,10 @@ class TrayApp:
                 t("tray.stop"),
                 self.stop_service,
                 enabled=lambda _: self._is_running() or self._watch_requested,
+            ),
+            pystray.MenuItem(
+                lambda _: "Resume all deliveries" if AppConfig.load().global_paused else "Pause all deliveries",
+                self.toggle_pause_all,
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(t("tray.show_quota"), self.show_quota),
@@ -539,6 +550,22 @@ class TrayApp:
                 self._save_monitoring_intent(False)
                 self._cancel_restart_locked()
                 self._watch_stop.set()
+        elif command == "pause_all":
+            self.config = AppConfig.set_global_paused(True)
+            if self._icon:
+                self._icon.menu = self._build_menu()
+                self._icon.update_menu()
+        elif command == "resume_all":
+            self.config = AppConfig.set_global_paused(False)
+            if self._icon:
+                self._icon.menu = self._build_menu()
+                self._icon.update_menu()
+        elif command in {"pause_provider", "resume_provider"}:
+            provider = str(payload.get("provider") or "").strip().lower()
+            self.config = AppConfig.set_provider_paused(provider, command == "pause_provider")
+            if self._icon:
+                self._icon.menu = self._build_menu()
+                self._icon.update_menu()
         elif command == "reload":
             self.config = AppConfig.load()
             if self._icon:
@@ -577,8 +604,11 @@ class TrayApp:
         alive = thread is not None and thread.is_alive()
         from .tray_control import status_revision_metadata
         rev_meta = status_revision_metadata(snapshot=revs)
+        live_cfg = AppConfig.load()
         return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "antigravity_support": True, "opencode_support": True, "opencode_terminal_support": True, "gemini_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True, "followup_queue": True,
                 **rev_meta,
+                "global_paused": bool(live_cfg.global_paused),
+                "paused_providers": list(live_cfg.paused_providers),
                 "restarting": self._restart_pending, "watch_requested": self._watch_requested,
                 "watch_pause_reason": self._watch_pause_reason,
                 "stopping": alive and self._watch_stop.is_set(),

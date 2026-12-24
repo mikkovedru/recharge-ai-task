@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, fields as dataclass_fields, replace
+from dataclasses import asdict, dataclass, field, fields as dataclass_fields, replace
 import errno
 import json
 import os
@@ -152,6 +152,34 @@ def normalize_max_concurrent_deliveries(value: object) -> int:
     return max(1, min(4, parsed))
 
 
+def normalize_paused_providers(value: object, *, strict: bool = False) -> list[str]:
+    """Normalize a list of paused provider IDs to known, deduplicated providers."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        if strict:
+            raise ValueError("paused_providers must be a sequence of provider names")
+        return []
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for entry in value:
+        if not isinstance(entry, str):
+            if strict:
+                raise ValueError(f"Invalid provider in paused_providers: {entry!r}")
+            continue
+        provider = entry.strip().lower()
+        if provider not in PROVIDERS:
+            if strict:
+                raise ValueError(
+                    f"Unknown provider in paused_providers: {entry!r} (expected one of {', '.join(PROVIDERS)})"
+                )
+            continue
+        if provider not in seen:
+            seen.add(provider)
+            normalized.append(provider)
+    return normalized
+
+
 @dataclass
 class AppConfig:
     mode: Mode = "cli"
@@ -191,6 +219,8 @@ class AppConfig:
     max_concurrent_deliveries: int = 2
     budget_policy: dict | None = None
     power_policy: dict | None = None
+    global_paused: bool = False
+    paused_providers: list[str] = field(default_factory=list)
 
     @classmethod
     def _from_dict(cls, data: dict) -> AppConfig:
@@ -234,6 +264,8 @@ class AppConfig:
             max_concurrent_deliveries=normalize_max_concurrent_deliveries(data.get("max_concurrent_deliveries", 2)),
             budget_policy=data.get("budget_policy") if isinstance(data.get("budget_policy"), dict) else None,
             power_policy=data.get("power_policy") if isinstance(data.get("power_policy"), dict) else None,
+            global_paused=bool(data.get("global_paused", False)),
+            paused_providers=normalize_paused_providers(data.get("paused_providers")),
         )
 
     @classmethod
@@ -294,6 +326,10 @@ class AppConfig:
             fields["max_concurrent_deliveries"] = normalize_max_concurrent_deliveries(
                 fields["max_concurrent_deliveries"]
             )
+        if "global_paused" in fields:
+            fields["global_paused"] = bool(fields["global_paused"])
+        if "paused_providers" in fields:
+            fields["paused_providers"] = normalize_paused_providers(fields["paused_providers"], strict=True)
         path = config_path()
         with config_lock(path.parent):
             config = cls.load()
@@ -305,6 +341,8 @@ class AppConfig:
             config.max_concurrent_deliveries = normalize_max_concurrent_deliveries(
                 config.max_concurrent_deliveries
             )
+            config.global_paused = bool(config.global_paused)
+            config.paused_providers = normalize_paused_providers(config.paused_providers, strict=True)
             config.save()
             return config
 
@@ -328,6 +366,33 @@ class AppConfig:
                 bump_revision("config", root=path.parent)
             except Exception:
                 pass
+
+    def is_provider_paused(self, provider: str) -> bool:
+        """Return True when automatic deliveries are paused globally or for ``provider``."""
+        normalized = str(provider or "").strip().lower()
+        return bool(self.global_paused or normalized in self.paused_providers)
+
+    @classmethod
+    def set_global_paused(cls, paused: bool) -> AppConfig:
+        """Atomically persist the global pause flag."""
+        return cls.update(global_paused=bool(paused))
+
+    @classmethod
+    def set_provider_paused(cls, provider: str, paused: bool) -> AppConfig:
+        """Atomically pause or resume automatic deliveries for one provider."""
+        normalized = str(provider or "").strip().lower()
+        if normalized not in PROVIDERS:
+            raise ValueError(f"Unknown provider: {provider!r} (expected one of {', '.join(PROVIDERS)})")
+
+        def _mutate(cfg: AppConfig) -> None:
+            current = set(cfg.paused_providers)
+            if paused:
+                current.add(normalized)
+            else:
+                current.discard(normalized)
+            cfg.paused_providers = [p for p in PROVIDERS if p in current]
+
+        return cls.update(_mutate)
 
     def effective_retention_policy(self):
         from .storage.retention import RetentionPolicy

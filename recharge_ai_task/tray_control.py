@@ -53,7 +53,10 @@ def watch_settings(config):
             "grace": config.grace_seconds, "poll": config.poll_seconds,
             "codex_path": config.codex_path, "prompt_limit": config.prompt_limit, "goal_limit": config.goal_limit,
             "provider": next(iter(providers)) if len(providers) == 1 else "all",
-            "provider_paths": {p: getattr(config, p + "_path") for p in sorted(providers)}}
+            "provider_paths": {p: getattr(config, p + "_path") for p in sorted(providers)},
+            "global_paused": bool(getattr(config, "global_paused", False)),
+            "paused_providers": list(getattr(config, "paused_providers", ()) or ()),
+    }
 
 
 def watch_restart_settings(settings):
@@ -63,7 +66,8 @@ def watch_restart_settings(settings):
     worker change makes typing stop quota checks or falsely show Reloading.
     Per-target limits and action/routing settings still require a restart.
     """
-    result = {key: value for key, value in (settings or {}).items() if key != "signal"}
+    excluded = {"signal", "global_paused", "paused_providers"}
+    result = {key: value for key, value in (settings or {}).items() if key not in excluded}
     if "recipient_policies" in result:
         result["recipient_policies"] = [[row[0], row[2], row[3]] for row in result["recipient_policies"]]
     return result

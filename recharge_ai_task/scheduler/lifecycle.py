@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import time
 from types import MappingProxyType
@@ -252,22 +252,39 @@ def collect_scheduled_tasks(
     retry_by_key = {rec.target_key: rec for rec in RetryStore().list_records()}
 
     tasks: list[ScheduledTask] = []
+    paused_set = frozenset(cfg.paused_providers)
+
+    def _pause_note(provider: str) -> str | None:
+        if cfg.global_paused:
+            return "Paused globally"
+        if provider in paused_set:
+            return "Provider paused"
+        return None
 
     for target in monitored:
         reset_at = resets.get(target.provider)
+        pause_note = _pause_note(target.provider)
         if target.new_chat is not None:
             snap = task_snaps.get(target.key)
             phase = (snap or {}).get("phase") or "queued"
             if phase != "started":
-                tasks.append(
-                    _resolve_new_chat_task(
-                        target,
-                        snap,
-                        grace_seconds=cfg.grace_seconds,
-                        reset_at=reset_at,
-                        now_ts=now_ts,
-                    )
+                task = _resolve_new_chat_task(
+                    target,
+                    snap,
+                    grace_seconds=cfg.grace_seconds,
+                    reset_at=reset_at,
+                    now_ts=now_ts,
                 )
+                if pause_note and task.state not in {
+                    TaskLifecycleState.CLAIMED,
+                    TaskLifecycleState.DISPATCHED,
+                    TaskLifecycleState.ACCEPTED,
+                    TaskLifecycleState.REJECTED,
+                    TaskLifecycleState.UNCERTAIN,
+                }:
+                    new_conds = (pause_note, *(c for c in task.conditions if c != pause_note and c != "Ready"))
+                    task = replace(task, state=TaskLifecycleState.WAITING_FOR_CONDITIONS, conditions=new_conds)
+                tasks.append(task)
                 continue
 
         prompt, goal = target.signal_actions(cfg.goal_mode)
@@ -278,6 +295,15 @@ def collect_scheduled_tasks(
             grace_seconds=cfg.grace_seconds,
             now_ts=now_ts,
         )
+        if pause_note and state not in {
+            TaskLifecycleState.CLAIMED,
+            TaskLifecycleState.DISPATCHED,
+            TaskLifecycleState.ACCEPTED,
+            TaskLifecycleState.REJECTED,
+            TaskLifecycleState.UNCERTAIN,
+        }:
+            state = TaskLifecycleState.WAITING_FOR_CONDITIONS
+            conditions = (pause_note, *(c for c in conditions if c != pause_note and c != "Ready"))
         detail = retry.detail if retry is not None else ""
         if prompt:
             tasks.append(
@@ -357,6 +383,10 @@ def collect_scheduled_tasks(
             conditions = ("Queued natively; awaiting completion",)
         else:
             conditions = ()
+        pause_note = _pause_note(item.provider)
+        if pause_note and state in {TaskLifecycleState.QUEUED, TaskLifecycleState.WAITING_FOR_CONDITIONS}:
+            state = TaskLifecycleState.WAITING_FOR_CONDITIONS
+            conditions = (pause_note, *(c for c in conditions if c != pause_note))
         tasks.append(
             ScheduledTask(
                 task_id=f"followup:{item.id}",

@@ -148,6 +148,22 @@ def _reconcile_codex_native_items(target, task_type: str) -> bool:
     return still_queued
 
 
+def _effective_pause_state(
+    *,
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
+) -> tuple[bool, frozenset[str]]:
+    if global_paused is not None and paused_providers is not None:
+        return bool(global_paused), frozenset(paused_providers)
+    from .config import AppConfig
+
+    cfg = AppConfig.load()
+    return (
+        bool(cfg.global_paused) if global_paused is None else bool(global_paused),
+        frozenset(cfg.paused_providers) if paused_providers is None else frozenset(paused_providers),
+    )
+
+
 def push_codex_native_queue(
     target,
     item: FollowUpItem,
@@ -155,6 +171,8 @@ def push_codex_native_queue(
     source: str = "automatic",
     require_active: bool = True,
     fallback_on_unsupported: bool = True,
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
 ) -> DispatchOutcome:
     """Push one Codex follow-up message into Codex's native thread queue.
 
@@ -193,11 +211,16 @@ def push_codex_native_queue(
             return DispatchOutcome(item, "skipped", f"Codex goal is {goal_state}; waiting before native queue push.")
 
     from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
+    g_paused, p_paused = _effective_pause_state(
+        global_paused=global_paused, paused_providers=paused_providers
+    )
     gate = evaluate_execution_gate(
         ExecutionContext(
             target=live,
             action="followup",
             manual=(source == "manual"),
+            global_paused=g_paused,
+            paused_providers=p_paused,
         )
     )
     blocking = tuple(r for r in gate.reasons if r is not BlockReason.SESSION_BUSY)
@@ -246,7 +269,14 @@ def push_codex_native_queue(
         return DispatchOutcome(updated, "failed", detail)
 
 
-def push_ready_native_followups(target, *, source: str = "automatic", require_active: bool = False) -> list[DispatchOutcome]:
+def push_ready_native_followups(
+    target,
+    *,
+    source: str = "automatic",
+    require_active: bool = False,
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
+) -> list[DispatchOutcome]:
     """Push consecutive head native-queue messages for a Codex thread immediately after a turn starts."""
     live = _resolve_live_target(target)
     if live is None or live.provider != "codex" or live.kind != "thread":
@@ -259,20 +289,43 @@ def push_ready_native_followups(target, *, source: str = "automatic", require_ac
             break
         if item.kind != "message" or item.trigger != "after_turn" or item.delivery_mode != "native":
             break
-        outcome = push_codex_native_queue(live, item, source=source, require_active=require_active)
+        outcome = push_codex_native_queue(
+            live,
+            item,
+            source=source,
+            require_active=require_active,
+            global_paused=global_paused,
+            paused_providers=paused_providers,
+        )
         outcomes.append(outcome)
         if outcome.status != "native_queued":
             break
     return outcomes
 
 
-def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automatic") -> DispatchOutcome:
+def _dispatch_codex_watched(
+    live,
+    item: FollowUpItem,
+    *,
+    source: str = "automatic",
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
+) -> DispatchOutcome:
     from .goal_control import NativeGoals
     from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
     from .target_delivery import _send_thread, recover_target
 
+    g_paused, p_paused = _effective_pause_state(
+        global_paused=global_paused, paused_providers=paused_providers
+    )
     gate = evaluate_execution_gate(
-        ExecutionContext(target=live, action="followup", manual=(source == "manual"))
+        ExecutionContext(
+            target=live,
+            action="followup",
+            manual=(source == "manual"),
+            global_paused=g_paused,
+            paused_providers=p_paused,
+        )
     )
     if not gate.allowed:
         return DispatchOutcome(item, "skipped", gate.detail)
@@ -345,12 +398,23 @@ def _dispatch_session_watched(
     source: str = "automatic",
     enter_presses: int = 1,
     key_delay: float = 0.12,
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
 ) -> DispatchOutcome:
     from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
     from .session_delivery import continue_session
 
+    g_paused, p_paused = _effective_pause_state(
+        global_paused=global_paused, paused_providers=paused_providers
+    )
     gate = evaluate_execution_gate(
-        ExecutionContext(target=live, action="followup", manual=(source == "manual"))
+        ExecutionContext(
+            target=live,
+            action="followup",
+            manual=(source == "manual"),
+            global_paused=g_paused,
+            paused_providers=p_paused,
+        )
     )
     if not gate.allowed:
         return DispatchOutcome(item, "skipped", gate.detail)
@@ -396,7 +460,16 @@ def _dispatch_session_watched(
         return DispatchOutcome(updated, "failed", detail)
 
 
-def _process_codex_target(target, live, head: FollowUpItem, *, cooldown_seconds: float, now: float) -> list[DispatchOutcome]:
+def _process_codex_target(
+    target,
+    live,
+    head: FollowUpItem,
+    *,
+    cooldown_seconds: float,
+    now: float,
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
+) -> list[DispatchOutcome]:
     from .goal_control import NativeGoals
     try:
         snap = _codex_live_state(live)
@@ -415,7 +488,10 @@ def _process_codex_target(target, live, head: FollowUpItem, *, cooldown_seconds:
         if head.kind == "message" and head.trigger == "after_turn" and head.delivery_mode == "native":
             goal_state = snap.get("goal") if snap.get("goal_current", True) else None
             if goal_state is None or parse_task_status(goal_state) not in _NATIVE_QUEUE_BLOCKED_GOAL_STATUSES:
-                return push_ready_native_followups(live, source="automatic", require_active=False)
+                return push_ready_native_followups(
+                    live, source="automatic", require_active=False,
+                    global_paused=global_paused, paused_providers=paused_providers,
+                )
         return []
 
     # Chat is idle or not loaded: wait if earlier native items are still queued in Codex.
@@ -448,7 +524,9 @@ def _process_codex_target(target, live, head: FollowUpItem, *, cooldown_seconds:
         # An active goal is still coordinating its loop; wait unless user chose after_turn with no active goal.
         return []
 
-    return [_dispatch_codex_watched(live, head, source="automatic")]
+    return [_dispatch_codex_watched(
+        live, head, source="automatic", global_paused=global_paused, paused_providers=paused_providers
+    )]
 
 
 def _process_session_target(
@@ -461,6 +539,8 @@ def _process_session_target(
     now: float,
     enter_presses: int,
     key_delay: float,
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
 ) -> list[DispatchOutcome]:
     from .session_catalog import validate_session
     from .session_delivery import active_session
@@ -511,6 +591,7 @@ def _process_session_target(
 
     return [_dispatch_session_watched(
         fresh, head, source="automatic", enter_presses=enter_presses, key_delay=key_delay,
+        global_paused=global_paused, paused_providers=paused_providers,
     )]
 
 
@@ -524,6 +605,8 @@ def process_followups(
     enter_presses: int = 1,
     key_delay: float = 0.12,
     stop=None,
+    global_paused: bool | None = None,
+    paused_providers: frozenset[str] | None = None,
 ) -> list[DispatchOutcome]:
     """Check monitored targets with queued follow-ups and dispatch at most one ready item per chat."""
     from .session_catalog import quota_profile_matches
@@ -578,10 +661,16 @@ def process_followups(
             outcomes.append(DispatchOutcome(updated, "failed", detail))
             continue
         if live.provider == "codex" and live.kind == "thread":
-            res = _process_codex_target(target, live, head, cooldown_seconds=cooldown_seconds, now=now)
+            res = _process_codex_target(
+                target, live, head, cooldown_seconds=cooldown_seconds, now=now,
+                global_paused=global_paused, paused_providers=paused_providers,
+            )
             outcomes.extend(res)
             if res and res[-1].status == "sent" and res[-1].item.kind == "message":
-                outcomes.extend(push_ready_native_followups(live, source="automatic", require_active=False))
+                outcomes.extend(push_ready_native_followups(
+                    live, source="automatic", require_active=False,
+                    global_paused=global_paused, paused_providers=paused_providers,
+                ))
         elif live.kind == "session" and live.provider in ("antigravity", "claude", "muse", "opencode", "gemini"):
             outcomes.extend(_process_session_target(
                 target, live, head,
@@ -590,5 +679,7 @@ def process_followups(
                 now=now,
                 enter_presses=enter_presses,
                 key_delay=key_delay,
+                global_paused=global_paused,
+                paused_providers=paused_providers,
             ))
     return outcomes

@@ -90,12 +90,13 @@ class ProviderButtons(Gtk.FlowBox):
             f".provider-enabled image {{ color: {colors['success']}; }}"
             f".provider-error image {{ color: {colors['error']}; }}"
             f".provider-warning image {{ color: {colors['warning']}; }}"
+            f".provider-paused {{ border: 1px solid {colors['warning']}; background-color: alpha({colors['warning']}, .14); }}"
             ".provider-off image { opacity: .6; }").encode())
 
-    def set_status(self, provider, state, detail, *, installed=True):
+    def set_status(self, provider, state, detail, *, installed=True, paused=False):
         button = self.buttons[provider]
+        context = button.get_style_context()
         if getattr(button, 'provider_state', None) != state:
-            context = button.get_style_context()
             for value in ('enabled', 'off', 'warning', 'error'):
                 context.remove_class('provider-' + value)
             context.add_class('provider-' + state)
@@ -103,11 +104,16 @@ class ProviderButtons(Gtk.FlowBox):
             button.status_image.hide()
             button.notice.update(state)
             button.provider_state = state
+        if paused:
+            context.add_class('provider-paused')
+        else:
+            context.remove_class('provider-paused')
         button.set_sensitive(installed)
         if not installed and button.get_active():
             self.set_active_id(self.fallback)
-        button.get_accessible().set_name(PROVIDER_NAMES[provider] + ": " + (state if installed else 'not installed'))
-        tooltip = PROVIDER_NAMES[provider] + ': ' + detail
+        suffix = " · Paused" if paused else ""
+        button.get_accessible().set_name(PROVIDER_NAMES[provider] + ": " + (state if installed else 'not installed') + suffix)
+        tooltip = PROVIDER_NAMES[provider] + ': ' + detail + suffix
         if self.purpose:
             tooltip += '\n' + self.purpose + ' (Left / Right, Home / End)'
         if not installed:

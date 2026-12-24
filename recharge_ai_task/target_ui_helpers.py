@@ -402,6 +402,16 @@ def build_monitoring_css(colors: dict[str, str]) -> bytes:
             .overview-error {{ color: {colors['error']}; }}
             .overview-compact {{ font-size: .9em; }}
             .list-toolbar button {{ padding-left: 6px; padding-right: 6px; }}
+            button.pause-all-active, button.provider-pause-active {{
+                background-image: none;
+                border: 2px solid {BORDER_COLORS['warning']};
+                background-color: alpha({colors['warning']}, .18);
+                color: @theme_fg_color;
+                font-weight: bold;
+            }}
+            button.pause-all-active:hover, button.provider-pause-active:hover {{
+                background-color: alpha({colors['warning']}, .28);
+            }}
         """.encode()
 
 

@@ -136,10 +136,44 @@ class TargetPicker(Gtk.Window):
         self.watch_button = Gtk.Button(label="Start Desktop watch")
         self.watch_button.connect("clicked", self.toggle_watch)
         self.watch_button.set_sensitive(False)
+        self._updating_pause_controls = False
+        self.pause_all_button = Gtk.Button(label="Pause all")
+        self.pause_all_button.set_always_show_image(True)
+        self.pause_all_button.connect("clicked", self.toggle_pause_all)
+        self.provider_pause_menu_button = Gtk.MenuButton()
+        self.provider_pause_menu_button.set_halign(Gtk.Align.START)
+        pause_menu_box = Gtk.Box(spacing=4)
+        self.provider_pause_menu_icon = Gtk.Image.new_from_icon_name("media-playback-pause-symbolic", Gtk.IconSize.BUTTON)
+        self.provider_pause_menu_label = Gtk.Label(label="Pause providers")
+        pause_menu_box.pack_start(self.provider_pause_menu_icon, False, False, 0)
+        pause_menu_box.pack_start(self.provider_pause_menu_label, False, False, 0)
+        self.provider_pause_menu_button.add(pause_menu_box)
+        self.provider_pause_popover = Gtk.Popover.new(self.provider_pause_menu_button)
+        popover_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=8)
+        popover_heading = Gtk.Label(xalign=0)
+        popover_heading.set_markup("<b>Pause automatic deliveries by provider</b>")
+        popover_box.pack_start(popover_heading, False, False, 0)
+        self.provider_pause_buttons = {}
+        for provider in PROVIDERS:
+            btn = Gtk.ToggleButton(label=PROVIDER_LABELS.get(provider, provider))
+            btn.set_image(Gtk.Image.new_from_icon_name("media-playback-pause-symbolic", Gtk.IconSize.BUTTON))
+            btn.set_always_show_image(True)
+            btn.set_halign(Gtk.Align.FILL)
+            btn.connect("toggled", self._provider_pause_toggled, provider)
+            popover_box.pack_start(btn, False, False, 0)
+            self.provider_pause_buttons[provider] = btn
+        popover_box.show_all()
+        self.provider_pause_popover.add(popover_box)
+        self.provider_pause_menu_button.set_popover(self.provider_pause_popover)
         watch_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         watch_row.set_valign(Gtk.Align.START)
         self.watch_label.set_halign(Gtk.Align.START)
         watch_row.pack_start(self.watch_button, False, False, 0)
+        pause_row = Gtk.Box(spacing=6)
+        pause_row.pack_start(self.pause_all_button, True, True, 0)
+        pause_row.pack_start(self.provider_pause_menu_button, False, False, 0)
+        watch_row.pack_start(pause_row, False, False, 0)
+        self._sync_pause_controls(self.config)
         overview = Gtk.Box(spacing=10)
         self.monitoring_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 
@@ -510,6 +544,8 @@ class TargetPicker(Gtk.Window):
             Gdk.ModifierType.CONTROL_MASK, Gtk.AccelFlags.VISIBLE)
         self.providers_button.add_accelerator("clicked", group, Gdk.KEY_r,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK, Gtk.AccelFlags.VISIBLE)
+        self.pause_all_button.add_accelerator("clicked", group, Gdk.KEY_p,
+            Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
         for button,key,modifiers,tip in (
             (self.refresh_button,Gdk.KEY_r,Gdk.ModifierType.CONTROL_MASK,"Check chats and statuses (Ctrl+R)"),
             (self.quota_button,Gdk.KEY_r,Gdk.ModifierType.CONTROL_MASK|Gdk.ModifierType.SHIFT_MASK,"Check quota now and wake the active monitor; the grace period still applies (Ctrl+Shift+R)"),
@@ -1052,9 +1088,13 @@ class TargetPicker(Gtk.Window):
         except Exception:
             pass
         state, details, label_level, watch_style = format_runtime_status(self.runtime, pending_settings=pending_settings)
+        effective_cfg = saved if saved is not None else self.config
+        if effective_cfg.global_paused:
+            details += " · Global pause active"
         self._overview_label(self.watch_label, state, label_level)
         self.watch_label.set_tooltip_text(details)
         self.monitoring_card.set_tooltip_text(details)
+        self._sync_pause_controls(effective_cfg)
         self._render_overview()
         context = self.monitoring_card.get_style_context()
         if not context.has_class(watch_style):
@@ -1135,12 +1175,19 @@ class TargetPicker(Gtk.Window):
         # Narrowing the filter then would replace the saved chat filter with All.
         known = self.installed_providers if self.inventory_seen else PROVIDERS
         self.provider_filter.set_visible_providers(known)
+        paused_set = frozenset(self.config.paused_providers)
         for provider, status in statuses.items():
             detail = status["selection"] + "\n" + (status["error"] or status["notices"] or
                 ("Monitoring on" if status["monitored"] else "Monitoring off"))
             if provider in self.provider_details:
                 detail = self.provider_details[provider] + "\n" + detail
-            self.provider_filter.set_status(provider, status["state"], detail, installed=provider in known)
+            self.provider_filter.set_status(
+                provider,
+                status["state"],
+                detail,
+                installed=provider in known,
+                paused=(self.config.global_paused or provider in paused_set),
+            )
         states = [status["state"] for status in statuses.values()]
         level = next((level for level in ("error", "warning", "enabled") if level in states), "off")
         self.provider_filter.set_status("all", level, "All providers · " +
@@ -1171,6 +1218,108 @@ class TargetPicker(Gtk.Window):
             self._message("Could not save program log: " + str(exc), "error")
         finally:
             chooser.destroy()
+
+    def _sync_pause_controls(self, config=None):
+        if not hasattr(self, "pause_all_button"):
+            return
+        cfg = config if config is not None else self.config
+        global_paused = bool(getattr(cfg, "global_paused", False))
+        paused_set = frozenset(getattr(cfg, "paused_providers", ()) or ())
+        self._updating_pause_controls = True
+        try:
+            ctx = self.pause_all_button.get_style_context()
+            if global_paused:
+                self.pause_all_button.set_label("Resume all")
+                self.pause_all_button.set_image(Gtk.Image.new_from_icon_name("media-playback-start-symbolic", Gtk.IconSize.BUTTON))
+                self.pause_all_button.set_tooltip_text(
+                    "Resume automatic deliveries across all providers; individually paused providers stay paused (Ctrl+Shift+P)"
+                )
+                self.pause_all_button.get_accessible().set_name("Resume all automatic deliveries")
+                ctx.add_class("pause-all-active")
+            else:
+                self.pause_all_button.set_label("Pause all")
+                self.pause_all_button.set_image(Gtk.Image.new_from_icon_name("media-playback-pause-symbolic", Gtk.IconSize.BUTTON))
+                self.pause_all_button.set_tooltip_text(
+                    "Pause all automatic deliveries across every provider without stopping monitoring or losing watch state (Ctrl+Shift+P)"
+                )
+                self.pause_all_button.get_accessible().set_name("Pause all automatic deliveries")
+                ctx.remove_class("pause-all-active")
+
+            menu_ctx = self.provider_pause_menu_button.get_style_context()
+            if paused_set:
+                self.provider_pause_menu_label.set_text(f"Paused ({len(paused_set)})")
+                self.provider_pause_menu_button.set_tooltip_text(
+                    "Pause or resume automatic deliveries per provider (" + ", ".join(sorted(paused_set)) + " paused)"
+                )
+                menu_ctx.add_class("provider-pause-active")
+            else:
+                self.provider_pause_menu_label.set_text("Pause providers")
+                self.provider_pause_menu_button.set_tooltip_text(
+                    "Pause automatic deliveries for individual providers without affecting others"
+                )
+                menu_ctx.remove_class("provider-pause-active")
+
+            for provider, btn in self.provider_pause_buttons.items():
+                is_paused = provider in paused_set
+                btn.set_active(is_paused)
+                label = PROVIDER_LABELS.get(provider, provider)
+                btn_ctx = btn.get_style_context()
+                if is_paused:
+                    btn.set_label(f"{label} (paused)")
+                    btn.set_image(Gtk.Image.new_from_icon_name("media-playback-start-symbolic", Gtk.IconSize.BUTTON))
+                    btn.set_tooltip_text(f"Resume automatic deliveries for {label} (Space / Enter)")
+                    btn_ctx.add_class("provider-pause-active")
+                else:
+                    btn.set_label(label)
+                    btn.set_image(Gtk.Image.new_from_icon_name("media-playback-pause-symbolic", Gtk.IconSize.BUTTON))
+                    btn.set_tooltip_text(f"Pause automatic deliveries for {label} without affecting other providers (Space / Enter)")
+                    btn_ctx.remove_class("provider-pause-active")
+        finally:
+            self._updating_pause_controls = False
+
+    def toggle_pause_all(self, *_):
+        new_paused = not bool(self.config.global_paused)
+        try:
+            self.config = AppConfig.set_global_paused(new_paused)
+        except Exception as exc:
+            self._message(f"Could not save pause state: {exc}", "error")
+            return
+        self._sync_pause_controls(self.config)
+        self._render_provider_views()
+        self._message(
+            "Paused all automatic deliveries; watch state is preserved."
+            if new_paused
+            else "Resumed automatic deliveries globally.",
+            "warning" if new_paused else "success",
+        )
+        command = "pause_all" if new_paused else "resume_all"
+        self._background(lambda: tray_control.request(command, timeout=1), lambda value, _err: setattr(self, "runtime", value) if value is not None else None)
+
+    def _provider_pause_toggled(self, button, provider):
+        if self._updating_pause_controls:
+            return
+        self.toggle_provider_pause(provider, paused=button.get_active())
+
+    def toggle_provider_pause(self, provider, *, paused=None):
+        target_state = (provider not in self.config.paused_providers) if paused is None else bool(paused)
+        try:
+            self.config = AppConfig.set_provider_paused(provider, target_state)
+        except Exception as exc:
+            self._sync_pause_controls(self.config)
+            self._message(f"Could not update pause state for {provider}: {exc}", "error")
+            return
+        self._sync_pause_controls(self.config)
+        self._render_provider_views()
+        label = PROVIDER_LABELS.get(provider, provider)
+        self._message(
+            f"Paused automatic deliveries for {label}; other providers continue normally."
+            if target_state
+            else f"Resumed automatic deliveries for {label}.",
+            "warning" if target_state else "success",
+            provider=provider,
+        )
+        command = "pause_provider" if target_state else "resume_provider"
+        self._background(lambda: tray_control.request(command, provider=provider, timeout=1), lambda value, _err: setattr(self, "runtime", value) if value is not None else None)
 
     def toggle_watch(self, *_, ensure_started=False, wait_for_block=False):
         from .followup_queue import pending_target_keys

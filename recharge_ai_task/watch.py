@@ -236,9 +236,19 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
         state.progress = observation(live, "delivering" if pending_since else "monitoring", time.time() + interval)
         if config.checkpoint:
             config.checkpoint(state)
+        nq_global_paused = False
+        nq_paused_providers: frozenset[str] = frozenset()
+        if config.settings_provider is not None:
+            try:
+                _nq_cfg = config.settings_provider()
+                nq_global_paused = bool(getattr(_nq_cfg, "global_paused", False))
+                nq_paused_providers = frozenset(getattr(_nq_cfg, "paused_providers", ()) or ())
+            except (OSError, ValueError, RuntimeError) as exc:
+                _log.warning("Could not load live pause settings for %s: %s", config.provider, exc)
         for outcome in process_followups(
             live, provider=config.provider, enter_presses=config.enter_presses,
             key_delay=config.key_delay, stop=stop,
+            global_paused=nq_global_paused, paused_providers=nq_paused_providers,
         ):
             status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
         now = time.time()
@@ -307,9 +317,13 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             delivery_target = target.with_snapshot(refreshed)
             target_budget = noquota_budget
             target_power = loop_power
+            target_global_paused = nq_global_paused
+            target_paused_providers = nq_paused_providers
             if config.settings_provider is not None:
                 try:
                     saved = config.settings_provider()
+                    target_global_paused = bool(getattr(saved, "global_paused", False))
+                    target_paused_providers = frozenset(getattr(saved, "paused_providers", ()) or ())
                     raw_limit = getattr(saved, "max_concurrent_deliveries", None)
                     if raw_limit is not None:
                         noquota_max_concurrent = raw_limit
@@ -365,6 +379,8 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                     retry_detail=retry_reason,
                     budget_decision=budget_decision,
                     power_blocked_detail=nq_power_blocked,
+                    global_paused=target_global_paused,
+                    paused_providers=target_paused_providers,
                 )
             )
             if not gate.allowed:
@@ -723,9 +739,14 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
 
         if not state.pending:
             live_targets = targets
+            live_global_paused = False
+            live_paused_providers: frozenset[str] = frozenset()
             if config.settings_provider is not None:
                 try:
-                    loaded = tuple(config.settings_provider().monitored_targets(config.provider))
+                    _live_cfg = config.settings_provider()
+                    live_global_paused = bool(getattr(_live_cfg, "global_paused", False))
+                    live_paused_providers = frozenset(getattr(_live_cfg, "paused_providers", ()) or ())
+                    loaded = tuple(_live_cfg.monitored_targets(config.provider))
                     if active_codex_profile:
                         loaded = tuple(t for t in loaded if _codex_worker_profile(t) == active_codex_profile)
                     live_targets = loaded
@@ -738,6 +759,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     "enter_presses": config.enter_presses,
                     "key_delay": config.key_delay,
                     "stop": stop,
+                    "global_paused": live_global_paused,
+                    "paused_providers": live_paused_providers,
                 }
                 if active_codex_profile:
                     followup_kwargs["current_profile"] = config.profile
@@ -782,12 +805,16 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             message = config.continue_prompt
             delivery_target = target
             target_budget = active_budget
+            target_global_paused = False
+            target_paused_providers: frozenset[str] = frozenset()
             if config.settings_provider is not None:
                 # One atomic settings read supplies both inherited text and
                 # the matching target override/token. Routing, actions and
                 # limits stay with the worker until a structural restart.
                 try:
                     saved = config.settings_provider()
+                    target_global_paused = bool(getattr(saved, "global_paused", False))
+                    target_paused_providers = frozenset(getattr(saved, "paused_providers", ()) or ())
                     raw_limit = getattr(saved, "max_concurrent_deliveries", None)
                     if raw_limit is not None:
                         live_max_concurrent = raw_limit
@@ -861,6 +888,8 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     current_profile=config.profile if active_codex_profile else "",
                     budget_decision=budget_decision,
                     power_blocked_detail=power_blocked_detail,
+                    global_paused=target_global_paused,
+                    paused_providers=target_paused_providers,
                 )
             )
             if not gate.allowed:
