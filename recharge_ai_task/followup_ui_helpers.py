@@ -2,9 +2,24 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from .domain.errors import UnsupportedCapability
 from .followup_queue import STOP_TRACKING_STATUSES
+from .provider_registry import provider_capabilities
+
+
+@dataclass(frozen=True)
+class CancellationStatusInfo:
+    """Explicit cancellation semantics for one follow-up queue item."""
+
+    code: str
+    badge_text: str
+    tone: str
+    action_label: str
+    tooltip: str
+    remote_cancel_supported: bool
 
 _FOLLOWUP_STATUS_LABELS = {
     "queued": ("Queued", None),
@@ -99,6 +114,110 @@ def followup_feedback_markup(text: str, level: str, colors: dict[str, str]) -> t
     return text, False
 
 
+def followup_cancellation_info(
+    item,
+    *,
+    native_queue_cancellation: bool | None = None,
+) -> CancellationStatusInfo:
+    """Classify real cancellation capability vs local stop-tracking for ``item``."""
+    status = item.status
+    if status == "queued":
+        return CancellationStatusInfo(
+            code="local_cancel",
+            badge_text="Cancellable locally",
+            tone="neutral",
+            action_label="Cancel",
+            tooltip=(
+                "Not sent to the provider yet. Removing this item cancels it locally before dispatch."
+            ),
+            remote_cancel_supported=False,
+        )
+    if status == "dispatching":
+        return CancellationStatusInfo(
+            code="in_flight_locked",
+            badge_text="In flight (locked)",
+            tone="info",
+            action_label="Delete",
+            tooltip=(
+                "Delivery is currently in flight; cancellation and removal are locked until dispatch finishes."
+            ),
+            remote_cancel_supported=False,
+        )
+    if status == "native_queued":
+        can_cancel = native_queue_cancellation
+        if can_cancel is None:
+            try:
+                can_cancel = bool(provider_capabilities(item.provider).native_queue_cancellation)
+            except UnsupportedCapability:
+                can_cancel = False
+        if can_cancel:
+            return CancellationStatusInfo(
+                code="native_cancellable",
+                badge_text="In provider queue (cancellable)",
+                tone="info",
+                action_label="Cancel",
+                tooltip=(
+                    "Already submitted to the provider queue. Cancelling requests native remote cancellation."
+                ),
+                remote_cancel_supported=True,
+            )
+        return CancellationStatusInfo(
+            code="native_unverified_cancel",
+            badge_text="In provider queue (cannot cancel remotely)",
+            tone="warning",
+            action_label="Stop tracking",
+            tooltip=(
+                "This provider does not support remote queue cancellation. "
+                "Stopping tracking only removes Recharge's local record; the message may still run in the provider."
+            ),
+            remote_cancel_supported=False,
+        )
+    if status == "uncertain":
+        return CancellationStatusInfo(
+            code="uncertain_stop_tracking",
+            badge_text="Uncertain (stop tracking only)",
+            tone="error",
+            action_label="Stop tracking",
+            tooltip=(
+                "Recharge cannot confirm or cancel whether this item was delivered. "
+                "Stopping tracking only removes Recharge's local record and does not cancel remote execution; inspect the chat before re-sending."
+            ),
+            remote_cancel_supported=False,
+        )
+    return CancellationStatusInfo(
+        code="local_history",
+        badge_text="Local history",
+        tone="muted",
+        action_label="Delete",
+        tooltip="Removing this item deletes only local history; it does not affect past provider execution.",
+        remote_cancel_supported=False,
+    )
+
+
+def followup_cancellation_header_note(items: Sequence[Any], colors: dict[str, str]) -> str:
+    """Summarize non-cancellable native or uncertain items for the queue strip header."""
+    parts = []
+    non_cancel_native = 0
+    uncertain_count = 0
+    for item in items:
+        info = followup_cancellation_info(item)
+        if info.code == "native_unverified_cancel":
+            non_cancel_native += 1
+        elif info.code == "uncertain_stop_tracking":
+            uncertain_count += 1
+    if non_cancel_native:
+        parts.append(
+            f"<span foreground='{colors['warning']}' weight='bold'>"
+            f"{non_cancel_native} cannot cancel remotely</span>"
+        )
+    if uncertain_count:
+        parts.append(
+            f"<span foreground='{colors['error']}' weight='bold'>"
+            f"{uncertain_count} unconfirmed</span>"
+        )
+    return (" · " + " · ".join(parts)) if parts else ""
+
+
 def followup_strip_mode_text(active_items: Sequence[Any]) -> str:
     """Describe the delivery mode mix across active follow-up items."""
     modes = {item.delivery_mode for item in active_items}
@@ -151,6 +270,7 @@ def followup_row_strip_content(
         header_markup = f"<b>↳ Follow-up history ({len(items)})</b>"
     if is_error:
         header_markup += f" · <span foreground='{colors['error']}' weight='bold'>⚠ Needs attention</span>"
+    header_markup += followup_cancellation_header_note(items, colors)
 
     prioritized = [i for i in items if i.status != "sent"] or list(items[-3:])
     lines = []
@@ -197,12 +317,14 @@ def followup_item_meta_markup(item, queued_ids: Sequence[str], colors: dict[str,
     )
 
 
-def followup_item_tooltip(item) -> str:
+def followup_item_tooltip(item, *, native_queue_cancellation: bool | None = None) -> str:
     """Build the full hover tooltip text for one follow-up queue list row."""
+    cancel_info = followup_cancellation_info(item, native_queue_cancellation=native_queue_cancellation)
     tip = (
         f"{followup_kind_label(item.kind)} "
         f"({followup_trigger_label(item.trigger)}, {followup_mode_label(item.delivery_mode)})\n"
-        f"Status: {item.status}\n\n{item.text}"
+        f"Status: {item.status}\n"
+        f"Cancellation: {cancel_info.badge_text} — {cancel_info.tooltip}\n\n{item.text}"
     )
     if item.detail:
         tip += f"\n\nDetail: {item.detail}"
@@ -298,13 +420,16 @@ def build_followup_item_row(
     on_edit,
     on_stop_tracking,
     on_delete,
+    native_queue_cancellation: bool | None = None,
 ):
     """Construct one GTK ``ListBoxRow`` for the follow-up queue editor list."""
     from gi.repository import Gtk, Pango
 
+    cancel_info = followup_cancellation_info(item, native_queue_cancellation=native_queue_cancellation)
     flags = followup_item_action_flags(item, target, queued_ids=queued_ids, editable=editable)
     item_row = Gtk.ListBoxRow()
     item_row.item_id = item.id
+    item_row.cancellation_info = cancel_info
     outer = Gtk.Box(spacing=6)
     outer.get_style_context().add_class("followup-item")
     if item.status in _ISSUE_FOLLOWUP_STATUSES:
@@ -318,8 +443,17 @@ def build_followup_item_row(
     preview = Gtk.Label(xalign=0)
     preview.set_ellipsize(Pango.EllipsizeMode.END)
     preview.set_text(" ".join(item.text.splitlines()).strip())
+    cancel_lbl = Gtk.Label(label=cancel_info.badge_text, xalign=0)
+    cancel_lbl.set_line_wrap(True)
+    cancel_lbl.set_halign(Gtk.Align.START)
+    cancel_lbl.get_style_context().add_class("followup-cancel-badge")
+    cancel_lbl.get_style_context().add_class(f"cancel-tone-{cancel_info.tone}")
+    cancel_lbl.set_tooltip_text(cancel_info.tooltip)
+    cancel_lbl.get_accessible().set_name(f"Cancellation status: {cancel_info.badge_text}")
+    item_row.cancellation_label = cancel_lbl
     info.pack_start(meta, False, False, 0)
     info.pack_start(preview, False, False, 0)
+    info.pack_start(cancel_lbl, False, False, 0)
     if item.detail and item.status in {"failed", "uncertain", "native_queued"}:
         detail_lbl = wrapped_fn()
         det_color = colors["error"] if item.status in _ISSUE_FOLLOWUP_STATUSES else colors["success"]
@@ -388,16 +522,9 @@ def build_followup_item_row(
         stop_btn.get_style_context().add_class("followup-action")
         if item.status == "native_queued":
             stop_btn.get_accessible().set_name("Stop tracking item in Codex")
-            stop_btn.set_tooltip_text(
-                "Stop tracking this item in Recharge only. "
-                "Codex does not support remote queue cancellation, so this message may still run in Codex (Enter / Space)"
-            )
         else:
             stop_btn.get_accessible().set_name("Stop tracking unconfirmed item")
-            stop_btn.set_tooltip_text(
-                "Stop tracking this unconfirmed item in Recharge only. "
-                "Recharge cannot confirm or cancel delivery, so inspect the chat before re-sending (Enter / Space)"
-            )
+        stop_btn.set_tooltip_text(cancel_info.tooltip + " (Enter / Space)")
         stop_btn.set_sensitive(editable)
         stop_btn.connect("clicked", lambda _b, iid=item.id: on_stop_tracking(iid))
         controls.pack_start(stop_btn, False, False, 0)
@@ -407,14 +534,14 @@ def build_followup_item_row(
         del_btn.get_style_context().add_class("target-info")
         del_btn.get_style_context().add_class("followup-action")
         del_btn.get_accessible().set_name("Delete queued item")
-        del_btn.set_tooltip_text("Remove this item from the follow-up queue (Enter / Space)")
+        del_btn.set_tooltip_text(cancel_info.tooltip + " (Enter / Space)")
         del_btn.set_sensitive(editable)
         del_btn.connect("clicked", lambda _b, iid=item.id: on_delete(iid))
         controls.pack_start(del_btn, False, False, 0)
         item_row.delete_button = del_btn
 
     outer.pack_end(controls, False, False, 0)
-    item_row.set_tooltip_text(followup_item_tooltip(item))
+    item_row.set_tooltip_text(followup_item_tooltip(item, native_queue_cancellation=native_queue_cancellation))
     item_row.add(outer)
     item_row.show_all()
     return item_row

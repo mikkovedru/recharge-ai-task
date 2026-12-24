@@ -667,6 +667,36 @@ class RecipientPanel(Gtk.Box):
             .followup-item {{ border-left: 3px solid {accent}; }}
             .followup-item.followup-item-error {{ border-left-color: {colors['error']}; }}
             .followup-item.followup-item-sent {{ border-left-color: {colors['success']}; }}
+            label.followup-cancel-badge {{
+                border-radius: 3px;
+                padding: 1px 5px;
+                font-size: .82em;
+                font-weight: bold;
+                border: 1px solid alpha(@theme_fg_color, .22);
+            }}
+            label.followup-cancel-badge.cancel-tone-warning {{
+                color: {colors['warning']};
+                border-color: {colors['warning']};
+                background-color: alpha({colors['warning']}, .14);
+            }}
+            label.followup-cancel-badge.cancel-tone-error {{
+                color: {colors['error']};
+                border-color: {colors['error']};
+                background-color: alpha({colors['error']}, .14);
+            }}
+            label.followup-cancel-badge.cancel-tone-info {{
+                color: {accent};
+                border-color: {accent};
+                background-color: alpha({accent}, .14);
+            }}
+            label.followup-cancel-badge.cancel-tone-neutral {{
+                color: @theme_fg_color;
+                background-color: alpha(@theme_fg_color, .06);
+            }}
+            label.followup-cancel-badge.cancel-tone-muted {{
+                color: alpha(@theme_fg_color, .75);
+                background-color: transparent;
+            }}
         """.encode())
         if hasattr(self, "recovery_tab_header") and hasattr(self, "view_config"):
             self._load_editor(self.view_config)
