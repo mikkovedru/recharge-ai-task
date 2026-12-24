@@ -13,6 +13,7 @@ from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import TaskStatus, status_label
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
 from .storage.database import open_recharge_db, recharge_db_path, unified_transaction
+from .storage.idempotency import make_operation_key
 from .targets import Target
 
 _SCHEMA_VERSION = 2
@@ -32,12 +33,16 @@ def _row_to_snapshot(row):
         owner=row[4],
         owner_created_at=row[5],
         queued_at=row[6],
+        idempotency_key=row[7] if len(row) > 7 and row[7] else "",
     )
 
 
 def snapshot(key):
     with closing(_db()) as db:
-        row = db.execute("SELECT phase,actual,completed,detail,owner,owner_created_at,queued_at FROM tasks WHERE key=?", (key,)).fetchone()
+        row = db.execute(
+            "SELECT phase,actual,completed,detail,owner,owner_created_at,queued_at,idempotency_key FROM tasks WHERE key=?",
+            (key,),
+        ).fetchone()
     return _row_to_snapshot(row) if row else None
 
 
@@ -53,7 +58,7 @@ def snapshots(keys):
             chunk = unique_keys[idx:idx + chunk_size]
             placeholders = ",".join("?" for _ in chunk)
             rows = db.execute(
-                f"SELECT key,phase,actual,completed,detail,owner,owner_created_at,queued_at "
+                f"SELECT key,phase,actual,completed,detail,owner,owner_created_at,queued_at,idempotency_key "
                 f"FROM tasks WHERE key IN ({placeholders})",
                 chunk,
             ).fetchall()
@@ -102,8 +107,19 @@ def queue_chat(request):
         goal_status=status_label(TaskStatus.QUEUED if request.goal else TaskStatus.NO_GOAL),
         last_active_at=now,
         status="Queued — waiting for monitoring and available quota")
+    op_key = make_operation_key(
+        provider=request.provider,
+        profile=profile,
+        session_key=target.key,
+        recovery_cycle=f"new_chat:{identity}",
+        action="start_chat",
+        operation_uuid=identity,
+    )
     with unified_transaction() as db:
-        db.execute("INSERT INTO tasks(key,phase,queued_at) VALUES (?,'queued',?)", (target.key, now))
+        db.execute(
+            "INSERT INTO tasks(key,phase,queued_at,idempotency_key) VALUES (?,'queued',?,?)",
+            (target.key, now, op_key.idempotency_key),
+        )
     def _add_target(config: AppConfig) -> None:
         keys = [t.key for t in config.chosen_targets()]
         config.desktop_targets = [*(config.desktop_targets or []), target.to_dict()]
@@ -183,7 +199,7 @@ def hydrate_many(targets):
             unique_dead = list(dead_updates)
             placeholders = ",".join("?" for _ in unique_dead)
             refreshed = db.execute(
-                f"SELECT key,phase,actual,completed,detail,owner,owner_created_at,queued_at "
+                f"SELECT key,phase,actual,completed,detail,owner,owner_created_at,queued_at,idempotency_key "
                 f"FROM tasks WHERE key IN ({placeholders})",
                 unique_dead,
             ).fetchall()
@@ -242,7 +258,7 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
         if not prompt and not goal:
             return DeliveryResult(target, True, "No initial actions enabled", skipped=True)
         message = effective_message(target, default_message) if prompt else ""
-        budget = ActionBudget(UsageLedger(), target, settings, source="automatic", message=message, default_message=default_message)
+        budget = ActionBudget(UsageLedger(), target, settings, source="automatic", message=message, default_message=default_message, recovery_cycle=row.get("idempotency_key") or f"new_chat:{target.key}")
         if any(not budget.available(action) for action, enabled in (("prompt", prompt), ("goal", goal)) if enabled):
             return DeliveryResult(target, True, "Waiting for initial action allowances", skipped=True)
         request = NewChatRequest.from_dict(target.new_chat)

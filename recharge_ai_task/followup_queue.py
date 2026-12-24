@@ -67,6 +67,7 @@ class FollowUpItem:
     dispatched_at: float | None = None
     owner_pid: int | None = None
     owner_created_at: float | None = None
+    idempotency_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,7 @@ def _row_to_item(row: sqlite3.Row) -> FollowUpItem:
         dispatched_at=float(row["dispatched_at"]) if row["dispatched_at"] is not None else None,
         owner_pid=int(row["owner_pid"]) if row["owner_pid"] is not None else None,
         owner_created_at=float(row["owner_created_at"]) if row["owner_created_at"] is not None else None,
+        idempotency_key=row["idempotency_key"] or "" if "idempotency_key" in row.keys() else "",
     )
 
 
@@ -441,6 +443,9 @@ def clear_finished(target_key: str) -> int:
 
 def _claim_item(item_id: str) -> FollowUpItem | None:
     from .delivery_policy import current_process_identity
+    from .domain.errors import DeliveryUncertain, SessionBusy
+    from .storage.idempotency import IdempotencyAlreadySatisfied, IdempotencyStore, make_operation_key
+
     identity = current_process_identity()
     now = time.time()
     with closing(_db()) as db, db:
@@ -449,12 +454,41 @@ def _claim_item(item_id: str) -> FollowUpItem | None:
         row = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         if row is None or row["status"] != "queued" or row["owner_pid"] is not None:
             return None
+        idem_key = row["idempotency_key"] or ""
+        op_key = make_operation_key(
+            provider=row["provider"],
+            profile="",
+            session_key=row["target_key"],
+            recovery_cycle=f"followup:{item_id}",
+            action=f"followup_{row['kind']}",
+            operation_uuid=item_id,
+        )
+        if not idem_key:
+            idem_key = op_key.idempotency_key
         db.execute(
-            "UPDATE followups SET status='dispatching', owner_pid=?, owner_created_at=?, updated_at=? WHERE id=?",
-            (identity.pid, identity.created_at, now, item_id),
+            "UPDATE followups SET status='dispatching', owner_pid=?, owner_created_at=?, "
+            "idempotency_key=?, updated_at=? WHERE id=?",
+            (identity.pid, identity.created_at, idem_key, now, item_id),
         )
         claimed = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
-        return _row_to_item(claimed)
+        item = _row_to_item(claimed)
+
+    store = IdempotencyStore(_db_path())
+    try:
+        # Scope idempotency per follow-up item so an uncertain earlier item cannot be
+        # re-claimed while independent queued items remain dispatchable.
+        store.reserve(op_key, native_request_id=item.native_id, check_session_uncertain=False)
+        store.mark_dispatched(idem_key, native_request_id=item.native_id)
+    except (SessionBusy, DeliveryUncertain, IdempotencyAlreadySatisfied):
+        # Revert claim back to queued if blocked before external dispatch.
+        with closing(_db()) as db, db:
+            db.execute(
+                "UPDATE followups SET status='queued', owner_pid=NULL, owner_created_at=NULL, updated_at=? "
+                "WHERE id=? AND owner_pid=?",
+                (time.time(), item_id, identity.pid),
+            )
+        return None
+    return item
 
 
 def _finish_item(
@@ -466,6 +500,8 @@ def _finish_item(
     delivery_mode: str | None = None,
     dispatched: bool = False,
 ) -> FollowUpItem:
+    from .storage.idempotency import IdempotencyStore
+
     now = time.time()
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -483,7 +519,28 @@ def _finish_item(
         values.append(item_id)
         db.execute(f"UPDATE followups SET {', '.join(fields)} WHERE id=?", values)
         row = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
-        return _row_to_item(row)
+        item = _row_to_item(row)
+
+    if item.idempotency_key:
+        outcome = (
+            DeliveryOutcome.ACCEPTED
+            if status in {"sent", "native_queued"}
+            else DeliveryOutcome.UNCERTAIN
+            if status == "uncertain"
+            else DeliveryOutcome.PERMANENTLY_REJECTED
+            if status == "failed"
+            else DeliveryOutcome.CANCELLED
+        )
+        try:
+            IdempotencyStore(_db_path()).mark_outcome(
+                item.idempotency_key,
+                outcome,
+                native_request_id=native_id or "",
+                detail=detail,
+            )
+        except ValueError:
+            pass
+    return item
 
 
 def _last_dispatched_at(target_key: str) -> float | None:

@@ -207,14 +207,21 @@ class UsageLedger:
             return {(key, action): Usage(used, uncertain) for key, action, used, uncertain in db.execute(
                 "SELECT target,action,COUNT(*),SUM(state IN ('pending','uncertain')) FROM attempts WHERE state!='failed' GROUP BY target,action")}
 
-    def reserve(self, key, action, limit):
+    def reserve(self, key, action, limit, *, idempotency_key=None):
         identity = current_process_identity()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if limit is not None and self._usage(db, key, action).used >= limit:
                 raise LimitReached(f"{action.title()} limit reached")
+            if self._unified:
+                return db.execute(
+                    "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at,idempotency_key) "
+                    "VALUES (?,?, 'pending', ?,?,?,?)",
+                    (key, action, time.time(), identity.pid, identity.created_at, idempotency_key),
+                ).lastrowid
             return db.execute(
-                "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at) VALUES (?,?, 'pending', ?,?,?)",
+                "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at) "
+                "VALUES (?,?, 'pending', ?,?,?)",
                 (key, action, time.time(), identity.pid, identity.created_at),
             ).lastrowid
 
@@ -256,7 +263,7 @@ class UsageLedger:
                     )
         return states
 
-    def reserve_prompt(self, target, limit, message, default):
+    def reserve_prompt(self, target, limit, message, default, *, idempotency_key=None):
         # The allowance and one-use claim share a transaction. Separate workers
         # cannot both reserve the custom text, even with unlimited allowances.
         token = target.custom_prompt_once if target.custom_prompt is not None else ""
@@ -270,10 +277,18 @@ class UsageLedger:
             text = target.custom_prompt if custom else default if token else message
             if not text.strip():
                 raise EmptyMessageDraft("Prompt message cannot be empty")
-            attempt = db.execute(
-                "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at) VALUES (?, 'prompt', 'pending', ?, ?, ?)",
-                (target.key, time.time(), identity.pid, identity.created_at),
-            ).lastrowid
+            if self._unified:
+                attempt = db.execute(
+                    "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at,idempotency_key) "
+                    "VALUES (?, 'prompt', 'pending', ?, ?, ?, ?)",
+                    (target.key, time.time(), identity.pid, identity.created_at, idempotency_key),
+                ).lastrowid
+            else:
+                attempt = db.execute(
+                    "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at) "
+                    "VALUES (?, 'prompt', 'pending', ?, ?, ?)",
+                    (target.key, time.time(), identity.pid, identity.created_at),
+                ).lastrowid
             if custom:
                 db.execute(
                     "INSERT OR REPLACE INTO custom_once(target,token,attempt,state,owner_pid,owner_created_at) VALUES (?,?,?,'pending',?,?)",
@@ -338,7 +353,21 @@ class UsageLedger:
 
 
 class ActionBudget:
-    def __init__(self, ledger, target, config, *, source="automatic", message="", default_message=""):
+    def __init__(
+        self,
+        ledger,
+        target,
+        config,
+        *,
+        source="automatic",
+        message="",
+        default_message="",
+        idempotency_store=None,
+        recovery_cycle: str = "",
+    ):
+        import uuid
+        from .storage.idempotency import IdempotencyStore
+
         self.ledger, self.target, self.config = ledger, target, config
         self.source, self.message = source, message
         self.default_message = default_message
@@ -346,6 +375,15 @@ class ActionBudget:
         self.attempted = set()
         self.outcomes = {}
         self.attempt_ids = {}
+        self.idempotency_keys = {}
+        self._explicit_cycle = bool(recovery_cycle)
+        self.recovery_cycle = recovery_cycle or uuid.uuid4().hex
+        if idempotency_store is not None:
+            self.idempotency_store = idempotency_store
+        elif getattr(ledger, "_unified", False):
+            self.idempotency_store = IdempotencyStore(ledger.path)
+        else:
+            self.idempotency_store = None
 
     def report(self, action, status, detail=""):
         from .activity import record
@@ -359,6 +397,13 @@ class ActionBudget:
         attempt = self.attempt_ids.get(action)
         if attempt is not None:
             self._finish(attempt, "uncertain", detail)
+        idem_key = self.idempotency_keys.get(action)
+        if self.idempotency_store is not None and idem_key:
+            try:
+                from .domain.outcomes import DeliveryOutcome
+                self.idempotency_store.mark_outcome(idem_key, DeliveryOutcome.UNCERTAIN, detail=detail)
+            except Exception:
+                pass
         self.report(action, "uncertain", detail)
 
     def confirm_goal(self):
@@ -375,44 +420,125 @@ class ActionBudget:
         return limit is None or usage.used < limit
 
     def perform(self, action, operation):
-        if action == "prompt" and self.target.custom_prompt_once:
-            attempt, self.message = self.ledger.reserve_prompt(self.target, self.limit(action), self.message, self.default_message)
-        else:
-            attempt = self.ledger.reserve(self.target.key, action, self.limit(action))
+        from .domain.outcomes import DeliveryOutcome
+        from .storage.idempotency import make_operation_key
+
+        idem_key = None
+        if self.idempotency_store is not None:
+            op_key = make_operation_key(
+                provider=self.target.provider,
+                profile=self.target.instance or "",
+                session_key=self.target.key,
+                recovery_cycle=self.recovery_cycle,
+                action=action,
+            )
+            token = self.target.custom_prompt_once if action == "prompt" and self.target.custom_prompt is not None else ""
+            # When an unconfirmed one-use custom prompt falls back to the default message
+            # without an explicit recovery_cycle, keep the one-use token un-replayed while
+            # allowing the default prompt fallback.
+            once_fallback = bool(
+                action == "prompt"
+                and not self._explicit_cycle
+                and token
+                and self.ledger.once_state(self.target.key, token) in {"sent", "uncertain"}
+            )
+            rec = self.idempotency_store.reserve(
+                op_key,
+                one_use_token="" if once_fallback else token,
+                check_session_uncertain=not once_fallback,
+            )
+            idem_key = rec.idempotency_key
+            self.idempotency_keys[action] = idem_key
+
+        try:
+            if action == "prompt" and self.target.custom_prompt_once:
+                if self.ledger._unified or idempotency_key_accepted(self.ledger.reserve_prompt):
+                    attempt, self.message = self.ledger.reserve_prompt(
+                        self.target, self.limit(action), self.message, self.default_message, idempotency_key=idem_key
+                    )
+                else:
+                    attempt, self.message = self.ledger.reserve_prompt(
+                        self.target, self.limit(action), self.message, self.default_message
+                    )
+            else:
+                if self.ledger._unified or idempotency_key_accepted(self.ledger.reserve):
+                    attempt = self.ledger.reserve(
+                        self.target.key, action, self.limit(action), idempotency_key=idem_key
+                    )
+                else:
+                    attempt = self.ledger.reserve(self.target.key, action, self.limit(action))
+        except BaseException as exc:
+            if self.idempotency_store is not None and idem_key:
+                try:
+                    self.idempotency_store.mark_outcome(idem_key, DeliveryOutcome.CANCELLED, detail=str(exc))
+                except Exception:
+                    pass
+            raise
+
         self.attempted.add(action)
         self.attempt_ids[action] = attempt
         self.report(action, "attempting")
+        if self.idempotency_store is not None and idem_key:
+            self.idempotency_store.mark_dispatched(idem_key)
         try:
             result = operation()
         except DeliveryUncertain as exc:
-            self._finish(attempt, "uncertain", str(exc))
+            self._finish(attempt, "uncertain", str(exc), idem_key=idem_key)
             self.report(action, "uncertain", str(exc))
             raise
         except BaseException as exc:
             # A hard process stop leaves the reserved slot pending. A normal
             # definitive rejection releases it; uncertain outcomes keep it used.
             if isinstance(exc, Exception):
-                self._finish(attempt, "failed", str(exc))
+                self._finish(attempt, "failed", str(exc), idem_key=idem_key)
                 self.report(action, "failed", str(exc))
             raise
         if hasattr(result, "target") and getattr(result, "target", None) is not None:
             self.target = result.target
         if hasattr(result, "success") and (not result.success or result.skipped):
             state = "uncertain" if getattr(result, "uncertain", False) else "failed"
-            self._finish(attempt, state, result.detail)
+            self._finish(attempt, state, result.detail, idem_key=idem_key, skipped=bool(result.skipped))
             self.report(action, "skipped" if result.skipped else state, result.detail)
         else:
-            self._finish(attempt, "sent")
+            self._finish(attempt, "sent", idem_key=idem_key)
             if action != "goal":
                 self.completed.add(action)
             self.report(action, "accepted", "Native activation accepted; verifying" if action == "goal" else f"{self.target.provider.title()} accepted the message")
         return result
 
-    def _finish(self, attempt, state, detail=""):
+    def _finish(self, attempt, state, detail="", *, idem_key=None, skipped=False):
+        from .domain.outcomes import DeliveryOutcome
+        if self.idempotency_store is not None and idem_key:
+            outcome = (
+                DeliveryOutcome.ALREADY_SATISFIED
+                if skipped
+                else DeliveryOutcome.UNCERTAIN
+                if state == "uncertain"
+                else DeliveryOutcome.ACCEPTED
+                if state == "sent"
+                else DeliveryOutcome.PERMANENTLY_REJECTED
+            )
+            try:
+                self.idempotency_store.mark_outcome(idem_key, outcome, detail=detail)
+            except Exception:
+                pass
         try:
             self.ledger.finish(attempt, state, detail)
         except Exception as exc:
+            if self.idempotency_store is not None and idem_key:
+                try:
+                    self.idempotency_store.mark_outcome(idem_key, DeliveryOutcome.UNCERTAIN, detail=str(exc))
+                except Exception:
+                    pass
             raise DeliveryUncertain("Delivery outcome could not be saved; allowance remains reserved. Check this chat before retrying.") from exc
+
+
+def idempotency_key_accepted(fn) -> bool:
+    import inspect
+    try:
+        return "idempotency_key" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def status_advice(target, *, manual=False):

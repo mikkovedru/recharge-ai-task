@@ -23,11 +23,12 @@ from ..fs_security import (
 
 _log = logging.getLogger("recharge-ai-task.storage")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _UNIFIED_STORE_TAG = "recharge_unified"
 _UNIFIED_SCHEMA_TAG = "recharge_unified_schema"
 _MIGRATION_BASE_SCHEMA = "0001_unified_schema"
 _MIGRATION_LEGACY_IMPORT = "0002_legacy_import"
+_MIGRATION_IDEMPOTENCY = "0003_idempotency_keys"
 
 _SCOPED_WATCH_STATE_RE = re.compile(
     r"^watch-state-([a-z0-9_]+)-([a-z0-9_]+)-([0-9a-f]{16})\.json$",
@@ -41,7 +42,7 @@ _TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "attempts": (
         "id", "target", "action", "state", "detail",
-        "created", "owner_pid", "owner_created_at",
+        "created", "owner_pid", "owner_created_at", "idempotency_key",
     ),
     "custom_once": (
         "target", "token", "attempt", "state", "owner_pid", "owner_created_at",
@@ -50,10 +51,11 @@ _TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "id", "target_key", "provider", "kind", "trigger", "text",
         "delivery_mode", "position", "status", "native_id", "detail",
         "created_at", "updated_at", "dispatched_at", "owner_pid", "owner_created_at",
+        "idempotency_key",
     ),
     "tasks": (
         "key", "phase", "actual", "completed", "detail",
-        "owner", "owner_created_at", "queued_at",
+        "owner", "owner_created_at", "queued_at", "idempotency_key",
     ),
     "pings": (
         "id", "provider", "label", "mode", "enabled", "color",
@@ -101,7 +103,8 @@ _SCHEMA_DDL: tuple[str, ...] = (
         detail TEXT NOT NULL DEFAULT '',
         created REAL NOT NULL,
         owner_pid INTEGER,
-        owner_created_at REAL
+        owner_created_at REAL,
+        idempotency_key TEXT
     )""",
     "CREATE INDEX IF NOT EXISTS attempts_target ON attempts(target, action, state)",
     """CREATE TABLE IF NOT EXISTS custom_once (
@@ -129,7 +132,8 @@ _SCHEMA_DDL: tuple[str, ...] = (
         updated_at REAL NOT NULL,
         dispatched_at REAL,
         owner_pid INTEGER,
-        owner_created_at REAL
+        owner_created_at REAL,
+        idempotency_key TEXT
     )""",
     "CREATE INDEX IF NOT EXISTS idx_followups_target_pos ON followups(target_key, position, created_at)",
     """CREATE TABLE IF NOT EXISTS tasks (
@@ -140,7 +144,8 @@ _SCHEMA_DDL: tuple[str, ...] = (
         detail TEXT NOT NULL DEFAULT '',
         owner INTEGER,
         owner_created_at REAL,
-        queued_at REAL
+        queued_at REAL,
+        idempotency_key TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS pings (
         id TEXT PRIMARY KEY,
@@ -202,6 +207,25 @@ _SCHEMA_DDL: tuple[str, ...] = (
         payload_json TEXT NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_quota_obs_provider_time ON quota_observations(provider, profile, observed_at)",
+    """CREATE TABLE IF NOT EXISTS idempotency_keys (
+        idempotency_key TEXT PRIMARY KEY,
+        scope_key TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        session_key TEXT NOT NULL,
+        recovery_cycle TEXT NOT NULL,
+        action TEXT NOT NULL,
+        state TEXT NOT NULL,
+        owner_pid INTEGER,
+        owner_created_at REAL,
+        native_request_id TEXT NOT NULL DEFAULT '',
+        one_use_token TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_idempotency_scope_state ON idempotency_keys(scope_key, state)",
+    "CREATE INDEX IF NOT EXISTS idx_idempotency_session_state ON idempotency_keys(session_key, state)",
 )
 
 _REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
@@ -209,10 +233,13 @@ _REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("activity", "project_name", "TEXT NOT NULL DEFAULT ''"),
     ("attempts", "owner_pid", "INTEGER"),
     ("attempts", "owner_created_at", "REAL"),
+    ("attempts", "idempotency_key", "TEXT"),
     ("custom_once", "owner_created_at", "REAL"),
     ("followups", "owner_created_at", "REAL"),
+    ("followups", "idempotency_key", "TEXT"),
     ("tasks", "owner_created_at", "REAL"),
     ("tasks", "queued_at", "REAL"),
+    ("tasks", "idempotency_key", "TEXT"),
 )
 
 _REQUIRED_TABLES = frozenset({
@@ -227,6 +254,7 @@ _REQUIRED_TABLES = frozenset({
     "aliases",
     "watch_state",
     "quota_observations",
+    "idempotency_keys",
 })
 
 
@@ -282,6 +310,10 @@ def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
         (_MIGRATION_BASE_SCHEMA, time.time()),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
+        (_MIGRATION_IDEMPOTENCY, time.time()),
     )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

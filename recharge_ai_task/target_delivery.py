@@ -679,7 +679,7 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
     return results
 
 
-def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12, initial_goal=False):
+def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12, initial_goal=False, recovery_cycle=""):
     """Honor each target's actions, overrides and persistent allowances."""
     from .config import AppConfig
     from .activity import record
@@ -708,7 +708,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
         message = effective_message(target, text)
         budget = None
         try:
-            budget = ActionBudget(ledger, target, config, source=source, message=message, default_message=text)
+            budget = ActionBudget(ledger, target, config, source=source, message=message, default_message=text, recovery_cycle=recovery_cycle)
             withheld = prompt and not budget.available("prompt")
             if withheld:
                 prompt = False
