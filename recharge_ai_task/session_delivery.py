@@ -1,7 +1,6 @@
 """Continue exact saved CLI chats and verify native prompt acceptance."""
 from __future__ import annotations
 
-from contextlib import closing
 import hashlib
 import json
 import logging
@@ -15,10 +14,19 @@ import tempfile
 import threading
 import time
 import uuid
-from urllib.parse import quote
 
 import psutil
 
+from .acp_delivery import (
+    ACP_ACCEPT_UPDATES as _ACP_ACCEPT_UPDATES,
+    acp_permission_response as _acp_permission_response,
+    antigravity_acp_command,
+    antigravity_delivery_confirmed as _antigravity_delivery_confirmed,
+    antigravity_delivery_snapshot as _antigravity_delivery_snapshot,
+    continue_antigravity_acp,
+    sqlite_user_input_count as _sqlite_user_input_count,
+    terminate_process as _terminate_process,
+)
 from .config import AppConfig, config_dir
 from .domain.errors import (
     DefinitiveRejection,
@@ -26,8 +34,8 @@ from .domain.errors import (
     ProviderUnavailable,
     SessionBusy,
 )
-from .domain.timeouts import DEFAULT_TIMEOUTS, HEADLESS_SESSION_TIMEOUTS
-from .provider_registry import assert_safe_provider_command, get_provider_adapter
+from .domain.timeouts import HEADLESS_SESSION_TIMEOUTS
+from .provider_registry import assert_safe_provider_command
 from .session_catalog import validate_session
 
 _log = logging.getLogger("recharge-ai-task.session_delivery")
@@ -420,371 +428,20 @@ def _antigravity_result_error(record):
     return ""
 
 
-def antigravity_acp_command(target, *, log_file):
-    config = AppConfig.load()
-    from .antigravity import discover_antigravity
-    executable = discover_antigravity(config.antigravity_path)
-    instance = Path(target.instance).resolve()
-    args = [
-        executable,
-        "acp",
-        f"--gemini-dir={instance.parent}",
-        f"--app-data-dir={instance.name}",
-        f"--cli_log_file={log_file}",
-        "--stdio",
-    ]
-    return args, dict(os.environ)
-
-
-def _sqlite_user_input_count(db_path):
-    try:
-        with closing(sqlite3.connect(f"file:{quote(str(db_path))}?mode=ro", uri=True, timeout=1)) as db:
-            columns = {row[1] for row in db.execute("PRAGMA table_info(steps)")}
-            if "step_type" in columns:
-                row = db.execute("SELECT COUNT(*) FROM steps WHERE step_type = 14").fetchone()
-            else:
-                row = db.execute("SELECT COUNT(*) FROM steps").fetchone()
-            return int(row[0]) if row else -1
-    except (sqlite3.Error, OSError):
-        return -1
-
-
-def _antigravity_delivery_snapshot(db_path, app_home, conversation_id):
-    user_steps = _sqlite_user_input_count(db_path)
-    last_user_input = ""
-    run_status = ""
-    summary_db = Path(app_home) / "conversation_summaries.db"
-    if summary_db.is_file():
-        try:
-            with closing(sqlite3.connect(f"file:{quote(str(summary_db))}?mode=ro", uri=True, timeout=1)) as db:
-                columns = {row[1] for row in db.execute("PRAGMA table_info(conversation_summaries)")}
-                wanted = [col for col in ("last_user_input_time", "status") if col in columns]
-                if wanted:
-                    row = db.execute(
-                        f"SELECT {','.join(wanted)} FROM conversation_summaries WHERE conversation_id = ?",
-                        (conversation_id,),
-                    ).fetchone()
-                    if row:
-                        values = dict(zip(wanted, row))
-                        last_user_input = str(values.get("last_user_input_time") or "")
-                        run_status = str(values.get("status") or "")
-        except (sqlite3.Error, OSError):
-            pass
-    return {
-        "user_steps": user_steps,
-        "last_user_input_time": last_user_input,
-        "run_status": run_status,
-    }
-
-
-def _antigravity_delivery_confirmed(before, after):
-    if before["user_steps"] >= 0 and after["user_steps"] > before["user_steps"]:
-        return True
-    if after["last_user_input_time"] and after["last_user_input_time"] != before["last_user_input_time"]:
-        return True
-    if before["run_status"] != "CASCADE_RUN_STATUS_RUNNING" and after["run_status"] == "CASCADE_RUN_STATUS_RUNNING":
-        return True
-    return False
-
-
-def _acp_permission_response(req_id, params):
-    """Decline interactive permission prompts per the adapter permission contract."""
-    if not get_provider_adapter("antigravity").permission_contract.reject_interactive_permission_prompts:
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}}
-    options = (params or {}).get("options") if isinstance(params, dict) else None
-    if isinstance(options, list):
-        for opt in options:
-            if isinstance(opt, dict) and opt.get("kind") == "reject_once" and opt.get("optionId"):
-                return {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"outcome": {"outcome": "selected", "optionId": opt["optionId"]}},
-                }
-    return {"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}}
-
-
-def _terminate_process(process):
-    try:
-        if process.stdin is not None:
-            process.stdin.close()
-    except OSError:
-        pass
-    if process.poll() is not None:
-        return
-    try:
-        process.terminate()
-        process.wait(timeout=HEADLESS_SESSION_TIMEOUTS.shutdown)
-    except (OSError, subprocess.TimeoutExpired):
-        try:
-            process.kill()
-            process.wait(timeout=DEFAULT_TIMEOUTS.shutdown)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-
-
-_ACP_ACCEPT_UPDATES = frozenset({
-    "agent_thought_chunk",
-    "agent_message_chunk",
-    "tool_call",
-    "tool_call_update",
-    "user_message_chunk",
-    "plan",
-})
-
-
 def _continue_antigravity_acp(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOUTS.admission):
     """Continue a saved Antigravity Desktop chat headlessly via `agy acp`."""
-    if fresh.cwd and not Path(fresh.cwd).is_dir():
-        raise RuntimeError("This chat's project directory is unavailable")
-    work_dir = fresh.cwd if fresh.cwd else str(Path.home())
-
-    with _lock:
-        if active_session(fresh):
-            raise SessionBusy("Another headless continuation is already running for this Antigravity chat")
-        directory = config_dir() / "session-runs"
-        directory.mkdir(mode=0o700, exist_ok=True)
-        claim = _claim_session(fresh, directory)
-        try:
-            descriptor, filename = tempfile.mkstemp(
-                prefix=time.strftime("%Y-%m-%d_") + "antigravity-acp-", suffix=".log", dir=directory
-            )
-        except Exception:
-            os.close(claim)
-            raise
-        cli_log = filename[:-4] + "-cli.log"
-        try:
-            args, env = antigravity_acp_command(fresh, log_file=cli_log)
-            assert_safe_provider_command("antigravity", args)
-            output = os.fdopen(descriptor, "w", encoding="utf-8")
-        except Exception:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-            Path(filename).unlink(missing_ok=True)
-            os.close(claim)
-            raise
-        try:
-            process = subprocess.Popen(
-                args,
-                cwd=work_dir,
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                start_new_session=sys.platform != "win32",
-                **({"pass_fds": (claim,)} if sys.platform != "win32" else {}),
-            )
-        except Exception:
-            output.close()
-            os.close(claim)
-            raise
-        _jobs[fresh.key] = process
-
-    stdin_lock = threading.Lock()
-    cond = threading.Condition()
-    state = {
-        "responses": {},
-        "prompt_sent": False,
-        "accepted": False,
-        "prompt_error": "",
-        "reader_done": False,
-        "close_sent": False,
-    }
-
-    def send_json(payload):
-        line = json.dumps(payload, ensure_ascii=False) + "\n"
-        with stdin_lock:
-            if process.stdin is None or process.stdin.closed:
-                raise RuntimeError("Antigravity ACP stdin closed unexpectedly")
-            process.stdin.write(line)
-            process.stdin.flush()
-
-    def reader():
-        try:
-            assert process.stdout is not None
-            for raw in process.stdout:
-                output.write(raw)
-                output.flush()
-                stripped = raw.strip()
-                if not stripped.startswith("{"):
-                    continue
-                try:
-                    msg = json.loads(stripped)
-                except ValueError:
-                    continue
-                if not isinstance(msg, dict):
-                    continue
-                if "method" in msg and "id" in msg:
-                    method = msg.get("method")
-                    req_id = msg.get("id")
-                    if method == "session/request_permission":
-                        reply = _acp_permission_response(req_id, msg.get("params"))
-                        output.write(json.dumps({"recharge_acp_reply": reply}) + "\n")
-                        output.flush()
-                    else:
-                        reply = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unsupported client method {method}"}}
-                    try:
-                        send_json(reply)
-                    except OSError:
-                        pass
-                    continue
-                if "method" in msg:
-                    if msg.get("method") == "session/update":
-                        update = (msg.get("params") or {}).get("update")
-                        if isinstance(update, dict) and update.get("sessionUpdate") in _ACP_ACCEPT_UPDATES:
-                            with cond:
-                                if state["prompt_sent"]:
-                                    state["accepted"] = True
-                                    cond.notify_all()
-                    continue
-                rid = msg.get("id")
-                if rid is not None:
-                    should_close = False
-                    with cond:
-                        state["responses"][rid] = msg
-                        if rid == 3 and state["prompt_sent"]:
-                            if "error" in msg:
-                                err = msg["error"]
-                                detail = err.get("message") if isinstance(err, dict) else str(err)
-                                state["prompt_error"] = str(detail or "ACP prompt failed").strip()
-                            else:
-                                stop_reason = str((msg.get("result") or {}).get("stopReason") or "").strip().lower()
-                                if stop_reason in {"cancelled", "canceled", "refusal", "error"} and not state["accepted"]:
-                                    state["prompt_error"] = f"ACP prompt stopped with {stop_reason} before continuation was confirmed"
-                                else:
-                                    state["accepted"] = True
-                            if not state["close_sent"]:
-                                state["close_sent"] = True
-                                should_close = True
-                        cond.notify_all()
-                    if should_close:
-                        try:
-                            send_json({"jsonrpc": "2.0", "id": 4, "method": "session/close", "params": {"sessionId": fresh.id}})
-                        except (OSError, RuntimeError):
-                            pass
-                        with stdin_lock:
-                            try:
-                                if process.stdin is not None:
-                                    process.stdin.close()
-                            except OSError:
-                                pass
-        finally:
-            try:
-                process.wait(timeout=HEADLESS_SESSION_TIMEOUTS.initialization)
-            except subprocess.TimeoutExpired:
-                _terminate_process(process)
-            try:
-                output.close()
-            except OSError:
-                pass
-            try:
-                os.close(claim)
-            except OSError:
-                pass
-            with _lock:
-                if _jobs.get(fresh.key) is process:
-                    _jobs.pop(fresh.key, None)
-            with cond:
-                state["reader_done"] = True
-                cond.notify_all()
-
-    threading.Thread(target=reader, daemon=True).start()
-
-    def wait_rpc(rid, step_deadline, label):
-        while True:
-            with cond:
-                if rid in state["responses"]:
-                    return state["responses"][rid]
-                if state["reader_done"]:
-                    raise RuntimeError(f"Antigravity ACP exited during {label}. See {filename}")
-                remaining = step_deadline - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeError(f"Antigravity ACP timed out during {label}. See {filename}")
-                cond.wait(min(0.2, remaining))
-
-    deadline = time.monotonic() + timeout
-    try:
-        send_json({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}})
-        init_resp = wait_rpc(1, min(deadline, time.monotonic() + 20), "initialize")
-        if "error" in init_resp:
-            err = init_resp["error"]
-            detail = err.get("message") if isinstance(err, dict) else str(err)
-            raise RuntimeError(f"Antigravity ACP initialize failed: {detail}. See {filename}")
-
-        send_json({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/resume",
-            "params": {"sessionId": fresh.id, "cwd": work_dir, "mcpServers": []},
-        })
-        resume_resp = wait_rpc(2, min(deadline, time.monotonic() + 25), "session/resume")
-        if "error" in resume_resp:
-            err = resume_resp["error"]
-            detail = err.get("message") if isinstance(err, dict) else str(err)
-            raise RuntimeError(f"Antigravity ACP could not open chat {fresh.id}: {detail}. See {filename}")
-
-        from .antigravity import antigravity_permission_mode
-        desired_mode = antigravity_permission_mode()
-        modes = (resume_resp.get("result") or {}).get("modes") if isinstance(resume_resp.get("result"), dict) else None
-        if (desired_mode and isinstance(modes, dict) and modes.get("currentModeId") != desired_mode
-                and any(isinstance(m, dict) and m.get("id") == desired_mode for m in (modes.get("availableModes") or ()))):
-            try:
-                send_json({
-                    "jsonrpc": "2.0",
-                    "id": 5,
-                    "method": "session/set_mode",
-                    "params": {"sessionId": fresh.id, "modeId": desired_mode},
-                })
-                wait_rpc(5, min(deadline, time.monotonic() + 5), "session/set_mode")
-            except (OSError, ValueError, RuntimeError) as exc:
-                _log.debug("Ignoring optional Antigravity ACP mode switch failure: %s", exc)
-    except Exception:
-        _terminate_process(process)
-        raise
-
-    before_steps = _sqlite_user_input_count(fresh.endpoint)
-    with cond:
-        state["prompt_sent"] = True
-    try:
-        send_json({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "session/prompt",
-            "params": {"sessionId": fresh.id, "prompt": [{"type": "text", "text": message}]},
-        })
-    except (OSError, ValueError, RuntimeError) as exc:
-        _terminate_process(process)
-        raise ProviderUnavailable(f"Could not submit prompt to Antigravity ACP: {exc}. See {filename}") from exc
-
-    while True:
-        with cond:
-            if state["prompt_error"]:
-                err_msg = state["prompt_error"]
-                if before_steps >= 0 and _sqlite_user_input_count(fresh.endpoint) > before_steps:
-                    raise DeliveryUncertain(
-                        f"Antigravity ACP recorded user input before returning an error ({err_msg}). Check {filename} before retrying."
-                    )
-                _terminate_process(process)
-                raise DefinitiveRejection(f"Antigravity ACP rejected the continuation: {err_msg}. See {filename}")
-            if state["accepted"]:
-                return f"Antigravity accepted the message in Desktop chat {fresh.id} via ACP"
-            done = state["reader_done"]
-        if before_steps >= 0 and _sqlite_user_input_count(fresh.endpoint) > before_steps:
-            return f"Antigravity accepted the message in Desktop chat {fresh.id} via ACP"
-        if done:
-            raise RuntimeError(f"Antigravity ACP exited before prompt acceptance. See {filename}")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise DeliveryUncertain(
-                f"Antigravity ACP started the continuation but acceptance is unconfirmed. Check {filename} before retrying."
-            )
-        with cond:
-            cond.wait(min(0.1, remaining))
+    return continue_antigravity_acp(
+        fresh,
+        message,
+        timeout=timeout,
+        lock=_lock,
+        jobs=_jobs,
+        active_session_fn=active_session,
+        claim_session_fn=_claim_session,
+        command_fn=antigravity_acp_command,
+        user_input_count_fn=_sqlite_user_input_count,
+        permission_response_fn=_acp_permission_response,
+    )
 
 
 def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1, key_delay=0.12, verify_timeout=HEADLESS_SESSION_TIMEOUTS.verification):

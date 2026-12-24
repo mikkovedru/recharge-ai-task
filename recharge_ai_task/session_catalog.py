@@ -15,13 +15,22 @@ import time
 from urllib.parse import quote, unquote, urlparse
 import uuid
 
+from .catalog_cache import (
+    CACHE_MAX_ENTRIES as _CACHE_MAX_ENTRIES,
+    INVENTORY_FP_MAX as _INVENTORY_FP_MAX,
+    build_index_signature as _build_index_signature,
+    cache_get as _cache_get,
+    cache_set as _cache_set,
+    inventory_fingerprint as _inventory_fingerprint,
+    inventory_root as _inventory_root,
+    read_transcript_records as _read_transcript_records,
+    record_inventory_refresh as _record_inventory_refresh,
+)
 from .domain.statuses import TaskStatus, status_label
 from .targets import Target, Inventory
 
-_CACHE_MAX_ENTRIES = 10000
 _cache: OrderedDict = OrderedDict()
 _cache_lock = threading.Lock()
-_INVENTORY_FP_MAX = 64
 _inventory_fingerprints: dict[tuple[str, str], tuple] = {}
 _inventory_fp_lock = threading.Lock()
 _CLAUDE_WRAPPER_PREFIXES = (
@@ -314,24 +323,7 @@ def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
 
 
 def _records(path):
-    # Session files can contain gigabytes of tool output. Metadata lives near
-    # the start; recent names/status live at the end. Never scan entire logs.
-    with path.open("rb") as stream:
-        head = stream.read(256 * 1024)
-        stream.seek(0, 2)
-        size = stream.tell()
-        if size > len(head):
-            stream.seek(max(len(head), size - 256 * 1024))
-            tail = stream.read().split(b"\n", 1)[-1]
-        else:
-            tail = b""
-    for line in (head + b"\n" + tail).splitlines():
-        try:
-            value = json.loads(line)
-        except (ValueError, UnicodeError):
-            continue  # Includes a partially written last record.
-        if isinstance(value, dict):
-            yield value
+    return _read_transcript_records(path)
 
 
 def read_session(path, provider, home, *, claude_index=None, muse_index=None):
@@ -352,35 +344,11 @@ def read_session(path, provider, home, *, claude_index=None, muse_index=None):
             return None
     stat = path.stat()
     cache_key = (provider, str(home), str(path))
-    index_sig = None
-    if provider == "claude" and isinstance(claude_index, dict):
-        index_sig = (
-            claude_index.get("customTitle"),
-            claude_index.get("summary"),
-            claude_index.get("firstPrompt"),
-            claude_index.get("projectPath"),
-            claude_index.get("modified"),
-        )
-    elif provider == "muse" and isinstance(muse_index, dict):
-        index_sig = (
-            muse_index.get("workspace_root"),
-            muse_index.get("session_name"),
-            muse_index.get("logged_session_name"),
-            muse_index.get("effective_long_title"),
-            muse_index.get("title"),
-            muse_index.get("msp_title"),
-            muse_index.get("first_user_prompt"),
-            muse_index.get("msp_first_user_prompt"),
-            muse_index.get("updated_at_us"),
-            muse_index.get("msp_updated_at_us"),
-            muse_index.get("msp_last_activity_at_us"),
-        )
+    index_sig = _build_index_signature(provider, claude_index=claude_index, muse_index=muse_index)
     signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns, index_sig)
-    with _cache_lock:
-        cached = _cache.get(cache_key)
-        if cached and cached[0] == signature:
-            _cache.move_to_end(cache_key)
-            return cached[1]
+    hit, cached = _cache_get(_cache, _cache_lock, cache_key, signature)
+    if hit:
+        return cached
     title = explicit_title = auto_title = prompt = last_prompt = cwd = ""
     updated = None
     status = "Saved local session"
@@ -454,11 +422,7 @@ def read_session(path, provider, home, *, claude_index=None, muse_index=None):
                     instance=str(home.resolve()), endpoint=str(path.resolve()), cwd=cwd,
                     status=status, task_status=status_label(TaskStatus.SAVED), goal_status=status_label(TaskStatus.UNAVAILABLE),
                     last_active_at=updated, provider=provider, project_name=Path(cwd).name)
-    with _cache_lock:
-        _cache[cache_key] = (signature, result)
-        _cache.move_to_end(cache_key)
-        while _cache and len(_cache) > _CACHE_MAX_ENTRIES:
-            _cache.popitem(last=False)
+    _cache_set(_cache, _cache_lock, cache_key, signature, result, max_entries=_CACHE_MAX_ENTRIES)
     return result
 
 
@@ -859,44 +823,20 @@ def _read_gemini_sessions(home, *, session_id=None):
     return sorted(found.values(), key=lambda t: t.last_active_at or 0, reverse=True)
 
 
-def _inventory_root(root: Path | None) -> Path:
-    if root is not None:
-        return Path(root)
-    from ._migration import environment_value
-    explicit = environment_value("CONFIG_DIR")
-    return Path(explicit).expanduser() if explicit else Path.home() / ".recharge-ai-task"
-
-
-def _inventory_fingerprint(targets) -> tuple:
-    return tuple(
-        sorted(
-            (t.key, t.title, t.task_status, t.goal_status, t.status, t.last_active_at, t.cwd)
-            for t in targets
-        )
-    )
-
-
 def record_inventory_refresh(targets, *, scope: str = "all", root: Path | None = None) -> int | None:
     """Bump the ``inventory`` revision when fresh target metadata differs from the last snapshot.
 
     Uses ``persist_if_exists=True`` so read-only calls and tests without an
     initialized ``recharge.sqlite`` never force database creation.
     """
-    from .storage.revisions import bump_revision
-
-    resolved_root = _inventory_root(root)
-    key = (str(resolved_root.resolve(strict=False)), str(scope))
-    fp = _inventory_fingerprint(targets)
-    with _inventory_fp_lock:
-        if _inventory_fingerprints.get(key) == fp:
-            return None
-        _inventory_fingerprints[key] = fp
-        while len(_inventory_fingerprints) > _INVENTORY_FP_MAX:
-            _inventory_fingerprints.pop(next(iter(_inventory_fingerprints)))
-    try:
-        return bump_revision("inventory", root=resolved_root, persist_if_exists=True)
-    except Exception:
-        return None
+    return _record_inventory_refresh(
+        targets,
+        scope=scope,
+        root=root,
+        fingerprints=_inventory_fingerprints,
+        lock=_inventory_fp_lock,
+        max_entries=_INVENTORY_FP_MAX,
+    )
 
 
 def discover_sessions(provider):
