@@ -29,6 +29,21 @@ from .followup_queue import (
     stop_tracking_followup,
     update_followup,
 )
+from .followup_ui_helpers import (
+    StopTrackingDialog,
+    build_followup_item_row,
+    clamp_followup_list_height,
+    followup_banner_content,
+    followup_composer_options,
+    followup_feedback_markup,
+    followup_list_height_for_count,
+    followup_outcome_level,
+    followup_row_strip_content,
+    followup_status_badge,
+    followup_tab_summary,
+    new_chat_model_summary as _new_chat_model_summary,
+    stop_tracking_feedback_message,
+)
 
 
 class ActionFlowBoxChild(Gtk.FlowBoxChild):
@@ -40,78 +55,6 @@ class ActionFlowBoxChild(Gtk.FlowBoxChild):
 
     def do_get_preferred_height(self):
         return self.do_get_preferred_height_for_width(self.get_allocated_width())
-
-
-class StopTrackingDialog(Gtk.Dialog):
-    """Keyboard-accessible confirmation before stopping local tracking of a follow-up."""
-
-    def __init__(self, parent: Gtk.Widget | None, item):
-        toplevel = parent.get_toplevel() if parent is not None else None
-        transient = toplevel if isinstance(toplevel, Gtk.Window) else None
-        super().__init__(
-            title=f"Stop tracking queued {item.kind}",
-            transient_for=transient,
-            modal=True,
-            destroy_with_parent=True,
-        )
-        self.set_resizable(False)
-        self.cancel_button = self.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        self.confirm_button = self.add_button("Stop tracking", Gtk.ResponseType.OK)
-        self.confirm_button.get_style_context().add_class("destructive-action")
-        self.cancel_button.set_tooltip_text("Keep tracking this item (Escape)")
-        self.confirm_button.set_tooltip_text("Remove local tracking from Recharge only (Enter)")
-        self.set_default_response(Gtk.ResponseType.CANCEL)
-        self.connect("key-press-event", self._on_key)
-
-        content = self.get_content_area()
-        content.set_spacing(8)
-        content.set_border_width(14)
-        if item.status == "native_queued":
-            heading_text = f"Stop tracking this {item.kind} in Recharge?"
-            detail_text = (
-                "Codex does not support remote queue cancellation. "
-                "Stopping tracking only removes this item from Recharge and stops status checks; "
-                "Codex may still run it."
-            )
-        else:
-            heading_text = f"Stop tracking this unconfirmed {item.kind}?"
-            detail_text = (
-                "Recharge cannot confirm or cancel whether this item was delivered. "
-                "Stopping tracking only removes this item from Recharge; inspect the chat before re-sending."
-            )
-        heading = Gtk.Label(xalign=0)
-        heading.set_markup(f"<b>{GLib.markup_escape_text(heading_text)}</b>")
-        heading.set_line_wrap(True)
-        heading.set_max_width_chars(46)
-        detail = Gtk.Label(label=detail_text, xalign=0)
-        detail.set_line_wrap(True)
-        detail.set_max_width_chars(46)
-        preview_text = " ".join(item.text.splitlines()).strip()
-        if len(preview_text) > 120:
-            preview_text = preview_text[:119] + "…"
-        preview = Gtk.Label(label=preview_text, xalign=0)
-        preview.set_line_wrap(True)
-        preview.set_max_width_chars(46)
-        preview.get_style_context().add_class("dim-label")
-        content.pack_start(heading, False, False, 0)
-        content.pack_start(detail, False, False, 0)
-        if preview_text:
-            content.pack_start(preview, False, False, 0)
-        self.show_all()
-        self.cancel_button.grab_focus()
-
-    def _on_key(self, _widget, event) -> bool:
-        if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right) and not (
-            event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK)
-        ):
-            focused = self.get_focus()
-            if focused is self.cancel_button and event.keyval == Gdk.KEY_Right:
-                self.confirm_button.grab_focus()
-                return True
-            if focused is self.confirm_button and event.keyval == Gdk.KEY_Left:
-                self.cancel_button.grab_focus()
-                return True
-        return False
 
 
 class LimitControl(Gtk.Box):
@@ -266,20 +209,6 @@ def wrapped(text=""):
     label.set_max_width_chars(48)
     label.set_selectable(False)
     return label
-
-
-def _new_chat_model_summary(target):
-    if target is None or target.kind != "new_chat":
-        return ""
-    data = target.new_chat or {}
-    model = str(data.get("model") or "").strip()
-    effort = str(data.get("effort") or "").strip()
-    parts = []
-    if model:
-        parts.append(f"Model: {model}")
-    if effort:
-        parts.append(f"Effort: {effort}")
-    return " · ".join(parts)
 
 
 class RecipientPanel(Gtk.Box):
@@ -1484,63 +1413,22 @@ class RecipientPanel(Gtk.Box):
 
     @staticmethod
     def _followup_status_badge(status, colors):
-        labels = {
-            "queued": ("Queued", None),
-            "dispatching": ("Sending…", colors["warning"]),
-            "native_queued": ("In Codex", colors["success"]),
-            "sent": ("Sent ✓", colors["success"]),
-            "failed": ("Failed ⚠", colors["error"]),
-            "uncertain": ("Unconfirmed ⚠", colors["error"]),
-        }
-        text, color = labels.get(status, (status, None))
-        escaped = GLib.markup_escape_text(text)
-        return f"<span foreground='{color}' weight='bold'>{escaped}</span>" if color else f"<b>{escaped}</b>"
+        return followup_status_badge(status, colors)
 
     def _render_row_followups(self, row, target, items, active_items, followup_issue):
         if not items:
             row.followup_box.set_visible(False)
             return
         colors = status_colors(self)
+        strip = followup_row_strip_content(items, active_items, followup_issue, colors)
         strip_ctx = row.followup_strip.get_style_context()
-        if followup_issue in {"failed", "uncertain"}:
+        if strip["is_error"]:
             strip_ctx.add_class("followup-strip-error")
         else:
             strip_ctx.remove_class("followup-strip-error")
-        modes = {i.delivery_mode for i in active_items}
-        mode_text = (
-            "Hybrid (Codex + Watch)" if modes == {"native", "watched"} else
-            "Native Codex" if modes == {"native"} else
-            "Auto-watch"
-        )
-        if active_items:
-            head = f"<b>↳ Queued next ({len(active_items)})</b> · {mode_text}"
-        else:
-            head = f"<b>↳ Follow-up history ({len(items)})</b>"
-        if followup_issue in {"failed", "uncertain"}:
-            head += f" · <span foreground='{colors['error']}' weight='bold'>⚠ Needs attention</span>"
-        row.followup_header.set_markup(head)
-        prioritized = [i for i in items if i.status != "sent"] or list(items[-3:])
-        lines = []
-        seq_index = 0
-        for item in prioritized[:3]:
-            seq_index += 1
-            prefix = f"#{seq_index}" if item.status in {"queued", "dispatching", "native_queued"} else "•"
-            kind_label = "Goal" if item.kind == "goal" else "Message"
-            trig_label = "After goal" if item.trigger == "after_goal" else "After turn"
-            preview = " ".join(item.text.splitlines()).strip()
-            if len(preview) > 54:
-                preview = preview[:53] + "…"
-            badge = self._followup_status_badge(item.status, colors)
-            lines.append(
-                f"<b>{prefix}</b> [{kind_label} · {trig_label}] {GLib.markup_escape_text(preview)} — {badge}"
-            )
-        if len(prioritized) > 3:
-            lines.append(f"<i>+{len(prioritized) - 3} more queued…</i>")
-        row.followup_items_label.set_markup("\n".join(lines))
-        row.followup_strip.set_tooltip_text(
-            "Queued follow-ups run strictly after this chat's current work finishes. "
-            "Click Manage or open the Queued next tab below to add, reorder, edit, or remove items."
-        )
+        row.followup_header.set_markup(strip["header_markup"])
+        row.followup_items_label.set_markup(strip["items_markup"])
+        row.followup_strip.set_tooltip_text(strip["tooltip"])
         row.followup_sep.show()
         row.followup_strip.show_all()
         row.followup_box.set_visible(True)
@@ -1551,12 +1439,11 @@ class RecipientPanel(Gtk.Box):
         if not text:
             self.followup_feedback.set_visible(False)
             return
-        colors = status_colors(self)
-        escaped = GLib.markup_escape_text(text)
-        if level in colors:
-            self.followup_feedback.set_markup(f"<span foreground='{colors[level]}'>{escaped}</span>")
+        content, is_markup = followup_feedback_markup(text, level, status_colors(self))
+        if is_markup:
+            self.followup_feedback.set_markup(content)
         else:
-            self.followup_feedback.set_text(text)
+            self.followup_feedback.set_text(content)
         self.followup_feedback.set_visible(True)
 
     def _style_editor_tab(self, header, label, text, *, level="normal", passive=False):
@@ -1614,7 +1501,7 @@ class RecipientPanel(Gtk.Box):
         if not rows or count <= 0:
             return False
         self.followup_row_height = rows[0].get_preferred_height()[1] or 29
-        self._apply_followup_list_height(min(count, 5) * self.followup_row_height + 6)
+        self._apply_followup_list_height(followup_list_height_for_count(count, self.followup_row_height))
         return False
 
     def _draw_followup_resize_handle(self, widget, cr):
@@ -1673,7 +1560,7 @@ class RecipientPanel(Gtk.Box):
         start_y, start_height = drag
         height = start_height + event.y_root - start_y
         self.followup_list_user_sized = True
-        self._apply_followup_list_height(min(900, max(self.followup_row_height, height)))
+        self._apply_followup_list_height(clamp_followup_list_height(height, self.followup_row_height))
         return True
 
     def _followup_resize_release(self, widget, _event):
@@ -1690,7 +1577,7 @@ class RecipientPanel(Gtk.Box):
         step = steps[event.keyval] * (4 if event.state & Gdk.ModifierType.SHIFT_MASK else 1)
         self.followup_list_user_sized = True
         self._apply_followup_list_height(
-            min(900, max(self.followup_row_height, self.followup_list_height + step)))
+            clamp_followup_list_height(self.followup_list_height + step, self.followup_row_height))
         return True
 
     def _render_followup_editor(self, target, *, editable, preview=False):
@@ -1699,150 +1586,34 @@ class RecipientPanel(Gtk.Box):
             self.followup_list.remove(child)
         cap = provider_queue_capability(target)
         items = list_followups(target.key) if target is not None else []
-        active_count = sum(1 for i in items if i.status in {"queued", "dispatching", "native_queued"})
-        has_issue = any(i.status in {"failed", "uncertain"} for i in items)
-        tab_text = f"Queued next ({active_count})" if active_count else "Queued next"
-        if has_issue:
-            tab_text += " ⚠"
-        tab_passive = target is None or preview or not cap.supported
-        tab_level = "error" if has_issue else "success" if active_count else "normal"
+        tab_text, tab_level, tab_passive = followup_tab_summary(
+            items, supported=cap.supported, target_present=target is not None, preview=preview
+        )
         self._style_editor_tab(self.followup_tab_header, self.followup_tab_label, tab_text, level=tab_level, passive=tab_passive)
 
         colors = status_colors(self)
-        if target is None:
-            self.followup_banner.set_text("Select a chat in Targets & actions to manage queued follow-up messages and goals.")
-        elif cap.supported:
-            self.followup_banner.set_text(cap.summary)
+        banner_content, banner_is_markup = followup_banner_content(target, cap, colors)
+        if banner_is_markup:
+            self.followup_banner.set_markup(banner_content)
         else:
-            self.followup_banner.set_markup(
-                f"<span foreground='{colors['warning']}'>⚠ {GLib.markup_escape_text(cap.reason)}</span>"
-            )
+            self.followup_banner.set_text(banner_content)
 
         queued_ids = [i.id for i in items if i.status == "queued"]
         for item in items:
-            item_row = Gtk.ListBoxRow()
-            item_row.item_id = item.id
-            outer = Gtk.Box(spacing=6)
-            outer.get_style_context().add_class("followup-item")
-            if item.status in {"failed", "uncertain"}:
-                outer.get_style_context().add_class("followup-item-error")
-            elif item.status in {"sent", "native_queued"}:
-                outer.get_style_context().add_class("followup-item-sent")
-            info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            idx_prefix = f"#{queued_ids.index(item.id) + 1} " if item.id in queued_ids else ""
-            kind_label = "Goal" if item.kind == "goal" else "Message"
-            trig_label = "After goal" if item.trigger == "after_goal" else "After turn"
-            mode_label = "Native Codex" if item.delivery_mode == "native" else "Auto-watch"
-            badge = self._followup_status_badge(item.status, colors)
-            meta = wrapped()
-            meta.set_markup(f"<b>{idx_prefix}{kind_label}</b> · {trig_label} · {mode_label} · {badge}")
-            preview = Gtk.Label(xalign=0)
-            preview.set_ellipsize(Pango.EllipsizeMode.END)
-            preview.set_text(" ".join(item.text.splitlines()).strip())
-            info.pack_start(meta, False, False, 0)
-            info.pack_start(preview, False, False, 0)
-            if item.detail and item.status in {"failed", "uncertain", "native_queued"}:
-                detail_lbl = wrapped()
-                det_color = colors["error"] if item.status in {"failed", "uncertain"} else colors["success"]
-                detail_lbl.set_markup(f"<span foreground='{det_color}'>{GLib.markup_escape_text(item.detail)}</span>")
-                info.pack_start(detail_lbl, False, False, 0)
-            outer.pack_start(info, True, True, 0)
-
-            controls = Gtk.Box(spacing=3, valign=Gtk.Align.START)
-            if item.status == "queued":
-                q_idx = queued_ids.index(item.id)
-                up_btn = Gtk.Button.new_from_icon_name("go-up-symbolic", Gtk.IconSize.MENU)
-                up_btn.get_style_context().add_class("target-info")
-                up_btn.get_style_context().add_class("followup-action")
-                up_btn.get_accessible().set_name("Move follow-up up")
-                up_btn.set_tooltip_text("Move this queued item earlier in the sequence (Enter / Space)")
-                up_btn.set_sensitive(editable and q_idx > 0)
-                up_btn.connect("clicked", lambda _b, iid=item.id: self._move_followup(iid, -1))
-                controls.pack_start(up_btn, False, False, 0)
-                item_row.up_button = up_btn
-
-                down_btn = Gtk.Button.new_from_icon_name("go-down-symbolic", Gtk.IconSize.MENU)
-                down_btn.get_style_context().add_class("target-info")
-                down_btn.get_style_context().add_class("followup-action")
-                down_btn.get_accessible().set_name("Move follow-up down")
-                down_btn.set_tooltip_text("Move this queued item later in the sequence (Enter / Space)")
-                down_btn.set_sensitive(editable and q_idx < len(queued_ids) - 1)
-                down_btn.connect("clicked", lambda _b, iid=item.id: self._move_followup(iid, 1))
-                controls.pack_start(down_btn, False, False, 0)
-                item_row.down_button = down_btn
-
-                if (target is not None and target.provider == "codex" and target.kind == "thread"
-                        and item.kind == "message" and item.trigger == "after_turn" and item.delivery_mode == "native"):
-                    push_btn = Gtk.Button.new_from_icon_name("mail-send-symbolic", Gtk.IconSize.MENU)
-                    push_btn.get_style_context().add_class("target-info")
-                    push_btn.get_style_context().add_class("followup-action")
-                    push_btn.get_accessible().set_name("Push to Codex native queue")
-                    push_btn.set_tooltip_text("Push this message into Codex's native queue now if a turn is currently running (Enter / Space)")
-                    push_btn.set_sensitive(editable)
-                    push_btn.connect("clicked", lambda _b, iid=item.id: self._push_followup_now(iid))
-                    controls.pack_start(push_btn, False, False, 0)
-                    item_row.push_button = push_btn
-
-            if item.status in {"failed", "uncertain"}:
-                retry_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.MENU)
-                retry_btn.get_style_context().add_class("target-info")
-                retry_btn.get_style_context().add_class("followup-action")
-                retry_btn.get_accessible().set_name("Retry queued item")
-                retry_btn.set_tooltip_text("Return this item to Queued after inspecting the chat (Enter / Space)")
-                retry_btn.set_sensitive(editable)
-                retry_btn.connect("clicked", lambda _b, iid=item.id: self._retry_followup(iid))
-                controls.pack_start(retry_btn, False, False, 0)
-                item_row.retry_button = retry_btn
-
-            if item.status in {"queued", "failed"}:
-                edit_btn = Gtk.Button.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.MENU)
-                edit_btn.get_style_context().add_class("target-info")
-                edit_btn.get_style_context().add_class("followup-action")
-                edit_btn.get_accessible().set_name("Edit queued item")
-                edit_btn.set_tooltip_text("Edit this queued message or goal in the composer below (Enter / Space)")
-                edit_btn.set_sensitive(editable)
-                edit_btn.connect("clicked", lambda _b, iid=item.id: self._edit_followup(iid))
-                controls.pack_start(edit_btn, False, False, 0)
-                item_row.edit_button = edit_btn
-
-            if item.status in STOP_TRACKING_STATUSES:
-                stop_btn = Gtk.Button(label="Stop tracking")
-                stop_btn.get_style_context().add_class("target-info")
-                stop_btn.get_style_context().add_class("followup-action")
-                if item.status == "native_queued":
-                    stop_btn.get_accessible().set_name("Stop tracking item in Codex")
-                    stop_btn.set_tooltip_text(
-                        "Stop tracking this item in Recharge only. "
-                        "Codex does not support remote queue cancellation, so this message may still run in Codex (Enter / Space)"
-                    )
-                else:
-                    stop_btn.get_accessible().set_name("Stop tracking unconfirmed item")
-                    stop_btn.set_tooltip_text(
-                        "Stop tracking this unconfirmed item in Recharge only. "
-                        "Recharge cannot confirm or cancel delivery, so inspect the chat before re-sending (Enter / Space)"
-                    )
-                stop_btn.set_sensitive(editable)
-                stop_btn.connect("clicked", lambda _b, iid=item.id: self._stop_tracking_followup(iid))
-                controls.pack_start(stop_btn, False, False, 0)
-                item_row.stop_tracking_button = stop_btn
-            elif item.status != "dispatching":
-                del_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.MENU)
-                del_btn.get_style_context().add_class("target-info")
-                del_btn.get_style_context().add_class("followup-action")
-                del_btn.get_accessible().set_name("Delete queued item")
-                del_btn.set_tooltip_text("Remove this item from the follow-up queue (Enter / Space)")
-                del_btn.set_sensitive(editable)
-                del_btn.connect("clicked", lambda _b, iid=item.id: self._delete_followup(iid))
-                controls.pack_start(del_btn, False, False, 0)
-                item_row.delete_button = del_btn
-
-            outer.pack_end(controls, False, False, 0)
-            tip = f"{kind_label} ({trig_label}, {mode_label})\nStatus: {item.status}\n\n{item.text}"
-            if item.detail:
-                tip += f"\n\nDetail: {item.detail}"
-            item_row.set_tooltip_text(tip)
-            item_row.add(outer)
-            item_row.show_all()
+            item_row = build_followup_item_row(
+                item,
+                target=target,
+                queued_ids=queued_ids,
+                editable=editable,
+                colors=colors,
+                wrapped_fn=wrapped,
+                on_move=self._move_followup,
+                on_push=self._push_followup_now,
+                on_retry=self._retry_followup,
+                on_edit=self._edit_followup,
+                on_stop_tracking=self._stop_tracking_followup,
+                on_delete=self._delete_followup,
+            )
             self.followup_list.add(item_row)
             self.followup_item_rows[item.id] = item_row
 
@@ -1858,7 +1629,7 @@ class RecipientPanel(Gtk.Box):
         prev_updating = self.updating
         self.updating = True
         try:
-            wanted_kinds = [("message", "Message"), ("goal", "Goal")] if cap.supports_goal else [("message", "Message")]
+            wanted_kinds, wanted_triggers = followup_composer_options(cap.supports_goal)
             current_kind = self.followup_kind.get_active_id() or "message"
             existing_kinds = [row[1] for row in self.followup_kind.get_model()]
             if existing_kinds != [k for k, _ in wanted_kinds]:
@@ -1867,10 +1638,6 @@ class RecipientPanel(Gtk.Box):
                     self.followup_kind.append(k_id, k_label)
             self.followup_kind.set_active_id(current_kind if any(k == current_kind for k, _ in wanted_kinds) else "message")
 
-            wanted_triggers = (
-                [("after_turn", "After current turn"), ("after_goal", "After current goal")]
-                if cap.supports_goal else [("after_turn", "After current turn")]
-            )
             current_trigger = self.followup_trigger.get_active_id() or "after_turn"
             existing_triggers = [row[1] for row in self.followup_trigger.get_model()]
             if existing_triggers != [t_id for t_id, _ in wanted_triggers]:
@@ -2034,11 +1801,7 @@ class RecipientPanel(Gtk.Box):
                 if self.editing_followup_id == item_id:
                     self.editing_followup_id = None
                     self.followup_text_buffer.set_text("")
-                msg = (
-                    "Stopped tracking locally. Codex does not support remote cancellation, so this item may still run."
-                    if item.status == "native_queued"
-                    else "Stopped tracking locally. Inspect the chat before re-sending."
-                )
+                msg = stop_tracking_feedback_message(item.status)
                 self._set_followup_feedback(msg, "warning")
                 self.picker._followups_changed()
                 return
@@ -2085,10 +1848,7 @@ class RecipientPanel(Gtk.Box):
             return push_codex_native_queue(target, item, source="manual", require_active=True)
 
         def done(outcome):
-            level = (
-                "error" if outcome.status in {"failed", "uncertain"} else
-                "warning" if outcome.status in {"skipped", "fallback"} else "success"
-            )
+            level = followup_outcome_level(outcome.status)
             self._set_followup_feedback(outcome.detail, level)
             self.picker._message(f"{target.title}: {outcome.detail}", level, provider=target.provider)
             self.picker._followups_changed()

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
 
 import threading
 import subprocess
@@ -24,9 +23,9 @@ from .recipient_ui import RecipientPanel
 from .provider_ui import ProviderButtons
 from .provider_monitor import provider_status
 from .provider_monitor_ui import ProviderMonitor, update_selectable_markup
-from .delivery_policy import invalid_messages, clear_consumed_custom_prompts, effective_limit
+from .delivery_policy import invalid_messages, clear_consumed_custom_prompts
 from .config import AppConfig, config_path, PROVIDER_LABELS, PROVIDERS, TERMINAL_PROVIDERS
-from .quota import discover_codex, fetch_quota, quota_from_snapshot, quota_windows
+from .quota import discover_codex, fetch_quota, quota_from_snapshot
 from .claude import fetch_claude_quota
 from .muse import fetch_muse_quota
 from .antigravity import fetch_antigravity_quota
@@ -34,12 +33,33 @@ from . import tray_control
 from .target_delivery import open_target, send_signals
 from .targets import Target
 from .providers import discover_all_targets as discover_targets, check_providers, installation_details
-from .status_display import BORDER_COLORS, COLORS, message_status_label, overview_status_level, status_colors, status_level, status_tooltip, watch_check_summary, send_schedule_summary
+from .status_display import overview_status_level, status_colors, status_tooltip, watch_check_summary, send_schedule_summary
 from .status_log import StatusLog
 from .status_help import StatusInfoButton, status_markup
 from .status_display import draw_target_border
 from .activity import target_label
 from .branding import asset_path, set_window_icon
+from .target_ui_helpers import (
+    build_monitoring_css,
+    evaluate_custom_message_status,
+    followup_outcome_level,
+    format_inventory_status,
+    format_quota_summary_markup,
+    format_runtime_status,
+    format_selection_summary,
+    format_target_row_values,
+    format_target_tooltip,
+    goal_row_available,
+    provider_display_name,
+    set_overview_label,
+    status_cell_presentation,
+    summarize_followups,
+    target_goal_toggle_allowed,
+    target_matches_filter,
+    target_signature,
+    target_title_markup,
+    wrap_button_label,
+)
 
 
 class TargetPicker(Gtk.Window):
@@ -502,16 +522,7 @@ class TargetPicker(Gtk.Window):
 
     @staticmethod
     def _wrap_button_label(button):
-        def labels(widget):
-            if isinstance(widget, Gtk.Label):
-                widget.set_line_wrap(True)
-                widget.set_line_wrap_mode(Pango.WrapMode.WORD)
-                widget.set_max_width_chars(24)
-                widget.set_justify(Gtk.Justification.CENTER)
-            elif isinstance(widget, Gtk.Container):
-                for child in widget.get_children():
-                    labels(child)
-        labels(button)
+        wrap_button_label(button)
 
     def _resize_default_message(self, editor):
         # Consume spare log space first; enlarge the lower panel when necessary.
@@ -561,30 +572,18 @@ class TargetPicker(Gtk.Window):
                 tooltip.set_text(status_tooltip(row[index],goal=index == 11))
             table.set_tooltip_cell(tooltip, path, column, None)
             return True
-        membership = ("Passive target — Goal and Message are off." if row[18] and not (row[0] or row[12]) else
-                      "Target — actions are enabled." if row[18] else "Not in Targets & actions.")
-        kind_desc = {
-            "window": "Desktop window (targets whichever chat is active in this window; cannot verify goal or follow-up completion)",
-            "new_chat": "Queued new chat (creates a fresh chat when monitoring and quota are ready)",
-        }.get(row[2], f"Chat ID ({row[2]})")
-        fu_count = self._followup_counts.get(row[17], 0)
-        fu_line = f"\nQueued follow-ups: {fu_count} item(s) waiting to send after current work" if fu_count else ""
-        tooltip.set_text(f"{row[1]}\nType: {kind_desc}\n{membership}{fu_line}\nMessage status: {message_status_label(row[10])}\nGoal: {row[11]}\nLast active: {row[14]}\nID: {row[4]}\nPID: {row[5] or '—'}\nInstance: {row[6]}\n{row[7]}\nProject: {row[13] or '—'}\nProject path: {row[8]}\nDesktop client: {row[9]}\nDouble-click or Enter to add or remove this item in Targets & actions. Removing turns its actions off.")
+        tooltip.set_text(format_target_tooltip(row, followup_count=self._followup_counts.get(row[17], 0)))
         table.set_tooltip_row(tooltip, path)
         return True
 
     @staticmethod
     def _status_cell(_column, renderer, model, iterator, index):
         colors = status_colors(_column.get_tree_view())
-        text = model[iterator][index]
-        level = status_level(text, goal=index == 11)
         # Reset all reusable renderer state, including after a colored row.
         renderer.set_property("foreground-set", False)
-        markup = GLib.markup_escape_text(message_status_label(text) if index == 10 else text)
-        if index == 11 and text == "Complete":
-            markup = f"<span foreground='{colors['success']}'>✓</span> " + markup
-        elif level != "normal":
-            renderer.set_property("foreground", colors[level])
+        markup, foreground = status_cell_presentation(model[iterator][index], is_goal=(index == 11), colors=colors)
+        if foreground is not None:
+            renderer.set_property("foreground", foreground)
         renderer.set_property("markup", markup)
 
     def _passive_cell(self, renderer, row):
@@ -601,17 +600,11 @@ class TargetPicker(Gtk.Window):
 
     def _refresh_followup_cache(self):
         from .followup_queue import list_followups
-        counts = {}
-        issues = {}
         try:
             items = list_followups()
         except Exception:
             items = []
-        for item in items:
-            if item.status in {"queued", "dispatching", "native_queued"}:
-                counts[item.target_key] = counts.get(item.target_key, 0) + 1
-            if item.status in {"failed", "uncertain"} and issues.get(item.target_key) != "uncertain":
-                issues[item.target_key] = item.status
+        counts, issues = summarize_followups(items)
         changed = (counts != self._followup_counts) or (issues != self._followup_issues)
         self._followup_counts = counts
         self._followup_issues = issues
@@ -633,31 +626,19 @@ class TargetPicker(Gtk.Window):
         renderer.set_property("foreground-set", False)
         text = row[index]
         if index == 1:
-            kind = row[2]
             key = row[17]
-            count = self._followup_counts.get(key, 0)
-            issue = self._followup_issues.get(key, "")
-            if kind in ("window", "new_chat") or count or issue:
-                colors = status_colors(self.table)
-                dark = colors["success"] != "#137333"
-                accent = "#64b5f6" if dark else "#0b57d0"
-                parts = []
-                if kind == "window":
-                    parts.append(f"<span foreground='{colors['warning']}' weight='bold'>[Window]</span> ")
-                elif kind == "new_chat":
-                    parts.append(f"<span foreground='{accent}' weight='bold'>[New chat]</span> ")
-                parts.append(GLib.markup_escape_text(str(text)))
-                if count or issue:
-                    badge_color = colors["error"] if issue in {"failed", "uncertain"} else accent
-                    if count:
-                        suffix = f"  ↳ {count} queued" + (" ⚠" if issue in {"failed", "uncertain"} else "")
-                    else:
-                        suffix = "  ↳ Queue needs attention ⚠"
-                    parts.append(f"<span foreground='{badge_color}' weight='bold'>{GLib.markup_escape_text(suffix)}</span>")
-                renderer.set_property("markup", "".join(parts))
+            markup = target_title_markup(
+                text,
+                row[2],
+                self._followup_counts.get(key, 0),
+                self._followup_issues.get(key, ""),
+                status_colors(self.table),
+            )
+            if markup is not None:
+                renderer.set_property("markup", markup)
                 return
         if index == 16:
-            text = {"codex": "Codex", "claude": "Claude", "muse": "Muse Code", "antigravity": "Antigravity"}.get(text, text)
+            text = provider_display_name(text)
         renderer.set_property("text", text)
 
     def _draw_target_borders(self, table, cr):
@@ -737,12 +718,7 @@ class TargetPicker(Gtk.Window):
         return False
 
     def _visible(self, model, iterator, _data):
-        provider = self.provider_filter.get_active_id()
-        if provider != "all" and model[iterator][16] != provider:
-            return False
-        query = self.search.get_text().casefold()
-        return (not query or query in message_status_label(model[iterator][10]).casefold()
-                or query in " ".join(str(model[iterator][i]) for i in (*range(1, 12), 13, 14, 16)).casefold())
+        return target_matches_filter(self.provider_filter.get_active_id(), self.search.get_text(), model[iterator])
 
     def _provider_filter_changed(self, *_):
         self.filtered.refilter()
@@ -767,10 +743,7 @@ class TargetPicker(Gtk.Window):
 
     @staticmethod
     def _goal_row_available(kind, provider):
-        return (
-            (provider == "codex" and kind in ("thread", "new_chat"))
-            or (provider == "antigravity" and kind in ("session", "new_chat"))
-        )
+        return goal_row_available(kind, provider)
 
     @staticmethod
     def _goal_cell(_column, renderer, model, iterator, _data):
@@ -794,12 +767,7 @@ class TargetPicker(Gtk.Window):
             return
         row = self.filtered[path]
         target = self.targets[row[17]]
-        goal_ok = (
-            (target.provider == "codex" and target.kind == "thread")
-            or (target.provider == "antigravity" and target.kind == "session")
-            or (target.kind == "new_chat" and target.provider in ("codex", "antigravity") and bool((target.new_chat or {}).get("goal")))
-        )
-        if action == "send_goal" and not goal_ok:
+        if action == "send_goal" and not target_goal_toggle_allowed(target):
             self._message("Resume goal needs a Codex or Antigravity chat ID. Window targets support Send message only.", "warning")
             return
         prompt, goal = row[0], row[12]
@@ -844,7 +812,7 @@ class TargetPicker(Gtk.Window):
 
     @staticmethod
     def _signature(targets, text):
-        return (frozenset((t.key, *t.signal_actions(), t.custom_prompt, t.prompt_limit, t.goal_limit, t.custom_prompt_once) for t in targets), text)
+        return target_signature(targets, text)
 
     def dirty(self):
         return self._signature(self.selected.values(), self._prompt_text()) != self.saved_signature
@@ -872,16 +840,8 @@ class TargetPicker(Gtk.Window):
             self.saved_signature = self._signature(consumed_settings.chosen_targets(), consumed_settings.continue_prompt)
         if self._refresh_followup_cache() and hasattr(self, "table"):
             self.table.queue_draw()
-        prompts = sum(t.signal_actions()[0] for t in self.selected.values())
-        goals = sum(t.signal_actions()[1] for t in self.selected.values())
-        queued_next = sum(self._followup_counts.get(t.key, 0) for t in self.selected.values())
-        count = len(self.selected)
-        recipients = f"{count} " + ("target" if count == 1 else "targets")
-        summary_text = f"{recipients} · Send message: {prompts} · Resume goal: {goals}"
-        if queued_next:
-            summary_text += f" · Queued next: {queued_next}"
-        self.summary.set_text(summary_text + ".")
-        send_label = f"Send now\n({goals} goals, {prompts} messages)"
+        summary_text, send_label = format_selection_summary(self.selected.values(), self._followup_counts)
+        self.summary.set_text(summary_text)
         if self.send_button.get_label() != send_label:
             self.send_button.set_label(send_label)
             self._wrap_button_label(self.send_button)
@@ -994,21 +954,12 @@ class TargetPicker(Gtk.Window):
                 saved if saved is not None else AppConfig.load()))
         except Exception:
             pass
-        state = ("Error" if runtime.get("watch_error") else "Stopping" if stopping and not restarting else
-                 "Reloading" if restarting or pending_settings else "Waiting" if runtime.get("watch_pause_reason") else
-                 "CLI" if runtime.get("cli_running") else "On" if alive else "Off")
-        details = ("The tray is not running or is unavailable." if self.runtime is None else
-                   runtime.get("watch_error") or runtime.get("watch_pause_reason") or
-                   ("Applying saved monitoring settings." if restarting or pending_settings else
-                    "Stopping Desktop watch." if stopping else
-                    "Quota recovery is managed by the CLI service." if runtime.get("cli_running") else
-                    "Desktop watch is on." if alive else "Desktop watch is off."))
-        self._overview_label(self.watch_label, state, "error" if state in {"Off", "Error", "Waiting"} else "success" if state == "On" else "warning")
+        state, details, label_level, watch_style = format_runtime_status(self.runtime, pending_settings=pending_settings)
+        self._overview_label(self.watch_label, state, label_level)
         self.watch_label.set_tooltip_text(details)
         self.monitoring_card.set_tooltip_text(details)
         self._render_overview()
         context = self.monitoring_card.get_style_context()
-        watch_style = "watch-off" if state in {"Off", "Error", "Waiting"} else "watch-on" if state == "On" else "watch-stopping"
         if not context.has_class(watch_style):
             for name in ("watch-off", "watch-on", "watch-stopping"):
                 context.remove_class(name)
@@ -1040,18 +991,7 @@ class TargetPicker(Gtk.Window):
         if palette == self.monitoring_palette:
             return
         self.monitoring_palette = palette
-        self.monitoring_css.load_from_data(f"""
-            frame.target-watch-frame > border {{ border: none; box-shadow: none; }}
-            frame.monitoring-card > border {{ border: 2px solid; border-radius: 4px; }}
-            frame.monitoring-card.watch-on > border {{ border-color: {BORDER_COLORS['success']}; }}
-            frame.monitoring-card.watch-off > border {{ border-color: {BORDER_COLORS['error']}; }}
-            frame.monitoring-card.watch-stopping > border {{ border-color: {BORDER_COLORS['warning']}; }}
-            .overview-success {{ color: {colors['success']}; }}
-            .overview-warning {{ color: {colors['warning']}; }}
-            .overview-error {{ color: {colors['error']}; }}
-            .overview-compact {{ font-size: .9em; }}
-            .list-toolbar button {{ padding-left: 6px; padding-right: 6px; }}
-        """.encode())
+        self.monitoring_css.load_from_data(build_monitoring_css(colors))
 
     @staticmethod
     def _overview_divider_tooltip(pane, _x, y, keyboard, tooltip):
@@ -1065,16 +1005,7 @@ class TargetPicker(Gtk.Window):
 
     @staticmethod
     def _overview_label(label, text, level, *, bold=False):
-        context = label.get_style_context()
-        for old in ("success", "warning", "error"):
-            if old != level:
-                context.remove_class("overview-" + old)
-        if level != "normal":
-            context.add_class("overview-" + level)
-        markup = ("<b>" if bold else "") + GLib.markup_escape_text(text) + ("</b>" if bold else "")
-        if label.get_label() != markup:
-            label.set_markup(markup)
-        label.set_tooltip_text(text)
+        set_overview_label(label, text, level, bold=bold)
 
     def _render_overview(self):
         value, detail = watch_check_summary(self.runtime, time.time())
@@ -1314,57 +1245,16 @@ class TargetPicker(Gtk.Window):
         return True
 
     def _render_quota_summary(self):
-        from .quota import disabled_window_reason
-        colors = status_colors(self.quota_label)
-        def window_text(quota, window):
-            label = window.label or ("5-hour" if window.window_duration_mins == 300 else "Weekly" if window.window_duration_mins == 10080 else f"{window.window_duration_mins}-minute")
-            if getattr(window, "disabled", False):
-                reason = disabled_window_reason(quota, window)
-                text = GLib.markup_escape_text(f"{label}: disabled")
-                suffix = GLib.markup_escape_text(f" · {reason}") if reason else ""
-                return f'<span foreground="{colors["warning"]}">{text}</span>' + suffix
-            if not window.resets_at:
-                return GLib.markup_escape_text(f"{label}: {window.remaining_percent:g}% left · window not started")
-            remaining = max(0, int(window.resets_at - time.time()))
-            days, remainder = divmod(remaining, 86400)
-            hours, remainder = divmod(remainder, 3600)
-            minutes, seconds = divmod(remainder, 60)
-            countdown = (f"{days}d " if days else "") + f"{hours:02}:{minutes:02}:{seconds:02}"
-            reset = time.strftime("%a %d %b %H:%M:%S", time.localtime(window.resets_at))
-            text = GLib.markup_escape_text(f"{label}: {window.remaining_percent:g}% left")
-            suffix = GLib.markup_escape_text(f" · resets {reset} ({countdown})")
-            level = "error" if window.remaining_percent <= 0 else "warning" if window.remaining_percent <= 15 else None
-            return (f'<span foreground="{colors[level]}">{text}</span>' if level else text) + suffix
-        lines = []
-        for provider in PROVIDERS:
-            title = '• <b>' + GLib.markup_escape_text(PROVIDER_LABELS.get(provider, provider)) + '</b>'
-            if not self.inventory_seen:
-                lines.append(title + ': checking installation…')
-                continue
-            if provider not in self.installed_providers:
-                lines.append(title + ': not detected · see provider tab')
-                continue
-            if provider in TERMINAL_PROVIDERS:
-                lines.append(title + ': wrapped terminal · see provider tab')
-                continue
-            if provider == 'opencode':
-                lines.append(title + ': local chats · quota per model provider · see provider tab')
-                continue
-            if provider == 'gemini':
-                lines.append(title + ': local chats · no shared quota check · see provider tab')
-                continue
-            quota = self.quotas.get(provider)
-            if quota is None:
-                lines.append(title + ': quota unavailable · see provider tab')
-                continue
-            stale = (f' · <span foreground="{colors["error"]}">last known quota · refresh failed</span>'
-                     if self.quota_errors.get(provider) else "")
-            lines.append(title + stale + " · " +
-                         " · ".join(window_text(quota, w) for w in quota_windows(quota)))
-            if quota.has_credits or quota.unlimited_credits:
-                lines[-1] += " · Additional credits are available" + (" · backend still reports a limit" if quota.rate_limit_reached or quota.spend_control_reached else " · usable without waiting for the included window reset")
-        lines.append(f"Quota checked per provider · automatic refresh every {self.quota_interval}s" + (" · Latest refresh failed · see provider tabs" if self.quota_error else ""))
-        update_selectable_markup(self.quota_label, "\n".join(lines))
+        markup = format_quota_summary_markup(
+            inventory_seen=self.inventory_seen,
+            installed_providers=self.installed_providers,
+            quotas=self.quotas,
+            quota_errors=self.quota_errors,
+            quota_interval=self.quota_interval,
+            quota_error=self.quota_error,
+            colors=status_colors(self.quota_label),
+        )
+        update_selectable_markup(self.quota_label, markup)
 
     def _apply_provider_config(self, config):
         self.config = config
@@ -1459,12 +1349,12 @@ class TargetPicker(Gtk.Window):
                 rows[key] = row.iter
         for key, target in targets.items():
             choice = self.selected.get(key)
-            values = [choice.send_prompt if choice else False, target.title, target.kind,
-                target.status if key in live or target.new_chat is not None else "Unavailable — saved selection",
-                target.id, str(target.pid or ""), target.instance, target.deeplink, target.cwd,
-                target.owner_id, target.task_status, target.goal_status, choice.send_goal if choice else False, target.project_name,
-                datetime.fromtimestamp(target.last_active_at).astimezone().strftime("%Y-%m-%d, %H:%M:%S") if target.last_active_at else "Unknown",
-                target.last_active_at or 0.0, target.provider, target.key, key in self.selected]
+            values = format_target_row_values(
+                target,
+                choice=choice,
+                is_live=(key in live),
+                is_selected=(key in self.selected),
+            )
             iterator = rows.get(key)
             if iterator is None:
                 self.store.append(values)
@@ -1476,8 +1366,9 @@ class TargetPicker(Gtk.Window):
         if warnings and warnings != self._inventory_notice:
             self._message(warnings, "warning")
         self._inventory_notice = warnings
-        self.inventory_status.set_text(f"{len(inventory.targets)} targets · Status refreshed {time.strftime('%H:%M:%S')} · Every 15 seconds"
-            + (f" · {len(inventory.warnings)} warning(s); see provider tabs or program log" if inventory.warnings else ""))
+        self.inventory_status.set_text(
+            format_inventory_status(len(inventory.targets), len(inventory.warnings), timestamp=time.strftime("%H:%M:%S"))
+        )
         self._summary()
 
     def refresh_installation_details(self):
@@ -1778,47 +1669,16 @@ class TargetPicker(Gtk.Window):
         self._background(lambda: tray_control.request("reload"), applied)
 
     def custom_message_status(self, target, *, saved_config=None):
-        if target is not None:
-            reason = "Send messages is Off for this target." if not target.signal_actions()[0] else ""
-            try:
-                limit = effective_limit(target, "prompt", self.config if saved_config is None else saved_config)
-                if not reason and limit == 0:
-                    reason = "The effective message limit is 0."
-            except ValueError:
-                return "error", "The message limit is invalid."
-            if reason:
-                extra = (" Could not save changes: " + self.autosave_error if self.autosave_error else
-                         " Saved changes could not be applied: " + self.apply_error if self.apply_error else
-                         " The custom text is retained for when messages are enabled.")
-                return "paused", "Message sending is paused. " + reason + extra
-        if self.autosave_error:
-            return "error", "Could not save changes: " + self.autosave_error
-        if target is None or target.custom_prompt is None:
-            return "default", "Default message is in use; no custom message is enabled."
-        try:
-            config = AppConfig.load() if saved_config is None else saved_config
-            saved = next((t for t in config.all_targets() if t.key == target.key), None)
-        except Exception as exc:
-            return "error", "Could not verify the saved custom message: " + str(exc)
-        if saved is None or (saved.custom_prompt, saved.custom_prompt_once) != (target.custom_prompt, target.custom_prompt_once):
-            return "error", "This custom message differs from saved settings; its save has not been confirmed."
-        if self.apply_error:
-            return "error", "Saved, but changes could not be applied: " + self.apply_error
-        runtime = self.runtime
-        if runtime is None:
-            return "unknown", "Saved. The tray is unavailable, so application by an active watch cannot be verified."
-        if target.custom_prompt_once and runtime.get("desktop_watch") and not runtime.get("one_use_messages"):
-            return "error", "Saved, but the running tray must be restarted to support Send only once messages."
-        error = runtime.get("watch_error") or runtime.get("watch_pause_reason")
-        if error:
-            return "error", "Saved, but Desktop watch needs attention: " + error
-        if runtime.get("restarting") or runtime.get("desktop_watch") and tray_control.watch_restart_settings(runtime.get("watch_settings")) != tray_control.watch_restart_settings(tray_control.watch_settings(config)):
-            return "pending", "Saved; waiting for Desktop watch to apply these settings."
-        if runtime.get("desktop_watch") and not runtime.get("live_messages") and runtime.get("watch_settings") != tray_control.watch_settings(config):
-            return "pending", "Saved. Restart the running Recharge tray to apply default and custom message edits without reloading monitoring."
-        return "saved", (("Saved. Desktop watch reads the latest message when delivery starts." if runtime.get("live_messages") else
-                          "Saved and applied by Desktop watch.") if runtime.get("desktop_watch") else
-                         "Saved. Desktop watch is off; the custom message is ready for Send now or the next watch start.")
+        return evaluate_custom_message_status(
+            target,
+            limit_config=self.config if saved_config is None else saved_config,
+            load_saved_config=AppConfig.load if saved_config is None else (lambda: saved_config),
+            autosave_error=self.autosave_error,
+            apply_error=self.apply_error,
+            runtime=self.runtime,
+            watch_settings_fn=tray_control.watch_settings,
+            watch_restart_settings_fn=tray_control.watch_restart_settings,
+        )
 
     def _messages_ready(self):
         try:
@@ -1863,7 +1723,7 @@ class TargetPicker(Gtk.Window):
                 self._message(f"{result.target.title} [{result.target.id}]: {append_status(result.detail, result.target)}",
                               "error" if not result.success else "warning" if result.skipped else "success", provider=result.target.provider)
             for target_item, outcome in native_notes:
-                level = "error" if outcome.status in {"failed", "uncertain"} else "warning" if outcome.status in {"skipped", "fallback"} else "success"
+                level = followup_outcome_level(outcome.status)
                 self._message(f"{target_item.title} [{target_item.id}]: {outcome.detail}", level, provider=target_item.provider)
             self._message(f"Signals: {accepted} accepted, {skipped} skipped, {failed} failed.",
                           "error" if failed else "warning" if skipped else "success")
