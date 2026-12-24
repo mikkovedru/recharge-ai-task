@@ -59,7 +59,7 @@ class DeliveryUncertain(RechargeError):
         super().__init__(message, retryable=retryable)
 
 
-class UnsupportedCapability(RechargeError):
+class UnsupportedCapability(RechargeError, ValueError):
     """Operation is not supported by this provider or target kind."""
 
     default_outcome = DeliveryOutcome.PERMANENTLY_REJECTED
