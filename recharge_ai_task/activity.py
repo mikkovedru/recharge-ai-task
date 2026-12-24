@@ -18,6 +18,7 @@ from . import __version__
 from .config import AppConfig, LOG_PRIVACY_LEVELS, PROVIDERS, config_dir, normalize_log_privacy_level
 from .fs_security import ensure_private_file, ensure_private_sqlite
 from .storage.database import is_unified_db_initialized, open_recharge_db, recharge_db_path
+from .storage.revisions import bump_revision
 
 _log = logging.getLogger("recharge-ai-task.activity")
 
@@ -259,6 +260,8 @@ class ActivityLog:
                 (time.time(), safe_title, source, action, status, safe_detail, safe_message, safe_project, target.provider),
             )
             db.execute("DELETE FROM activity WHERE id <= (SELECT MAX(id)-? FROM activity)", (resolved_max_rows,))
+            if self._unified:
+                bump_revision("activity", conn=db)
 
     def read(self, after=0, limit=200):
         with closing(self._connect()) as db:

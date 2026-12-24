@@ -21,6 +21,9 @@ from .targets import Target, Inventory
 _CACHE_MAX_ENTRIES = 10000
 _cache: OrderedDict = OrderedDict()
 _cache_lock = threading.Lock()
+_INVENTORY_FP_MAX = 64
+_inventory_fingerprints: dict[tuple[str, str], tuple] = {}
+_inventory_fp_lock = threading.Lock()
 _CLAUDE_WRAPPER_PREFIXES = (
     "<command-name>",
     "<command-message>",
@@ -856,7 +859,54 @@ def _read_gemini_sessions(home, *, session_id=None):
     return sorted(found.values(), key=lambda t: t.last_active_at or 0, reverse=True)
 
 
+def _inventory_root(root: Path | None) -> Path:
+    if root is not None:
+        return Path(root)
+    from ._migration import environment_value
+    explicit = environment_value("CONFIG_DIR")
+    return Path(explicit).expanduser() if explicit else Path.home() / ".recharge-ai-task"
+
+
+def _inventory_fingerprint(targets) -> tuple:
+    return tuple(
+        sorted(
+            (t.key, t.title, t.task_status, t.goal_status, t.status, t.last_active_at, t.cwd)
+            for t in targets
+        )
+    )
+
+
+def record_inventory_refresh(targets, *, scope: str = "all", root: Path | None = None) -> int | None:
+    """Bump the ``inventory`` revision when fresh target metadata differs from the last snapshot.
+
+    Uses ``persist_if_exists=True`` so read-only calls and tests without an
+    initialized ``recharge.sqlite`` never force database creation.
+    """
+    from .storage.revisions import bump_revision
+
+    resolved_root = _inventory_root(root)
+    key = (str(resolved_root.resolve(strict=False)), str(scope))
+    fp = _inventory_fingerprint(targets)
+    with _inventory_fp_lock:
+        if _inventory_fingerprints.get(key) == fp:
+            return None
+        _inventory_fingerprints[key] = fp
+        while len(_inventory_fingerprints) > _INVENTORY_FP_MAX:
+            _inventory_fingerprints.pop(next(iter(_inventory_fingerprints)))
+    try:
+        return bump_revision("inventory", root=resolved_root, persist_if_exists=True)
+    except Exception:
+        return None
+
+
 def discover_sessions(provider):
+    result = _discover_sessions_impl(provider)
+    if result.targets or not result.warnings:
+        record_inventory_refresh(result.targets, scope=provider)
+    return result
+
+
+def _discover_sessions_impl(provider):
     if provider == "opencode":
         from .opencode import opencode_data_home
         result = Inventory()

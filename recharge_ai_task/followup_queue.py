@@ -22,6 +22,7 @@ from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import GOAL_STOPPED_STATUSES, TaskStatus, parse_task_status
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
 from .storage.database import has_store_or_legacy_file, open_recharge_db, recharge_db_path
+from .storage.revisions import bump_revision
 
 _NATIVE_QUEUE_BLOCKED_GOAL_STATUSES = GOAL_STOPPED_STATUSES | frozenset({TaskStatus.ERROR})
 
@@ -171,6 +172,7 @@ def _recover_dead_claims(db: sqlite3.Connection) -> None:
         return
     from .delivery_policy import UsageLedger
     now = time.time()
+    recovered = False
     for row in rows:
         pid = row["owner_pid"]
         created_at = row["owner_created_at"]
@@ -180,6 +182,9 @@ def _recover_dead_claims(db: sqlite3.Connection) -> None:
                 "detail='Worker stopped while sending this queued item; inspect the chat before retrying' WHERE id=?",
                 (now, row["id"]),
             )
+            recovered = True
+    if recovered:
+        bump_revision("queue", conn=db)
 
 
 def _normalize_fields(target, *, kind: str, text: str, trigger: str, delivery_mode: str):
@@ -303,6 +308,7 @@ def add_followup(
                VALUES (?,?,?,?,?,?,?,?,?,'','',?,?,NULL,NULL,NULL)""",
             (item_id, target.key, target.provider, kind, trigger, text, mode, pos, "queued", now, now),
         )
+        bump_revision("queue", conn=db)
         row = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         return _row_to_item(row)
 
@@ -337,6 +343,7 @@ def update_followup(
             "UPDATE followups SET kind=?, text=?, trigger=?, delivery_mode=?, updated_at=? WHERE id=?",
             (new_kind, new_text, new_trigger, new_mode, now, item_id),
         )
+        bump_revision("queue", conn=db)
         updated = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         return _row_to_item(updated)
 
@@ -356,6 +363,7 @@ def requeue_followup(item_id: str) -> FollowUpItem:
             "UPDATE followups SET status='queued', detail='', owner_pid=NULL, owner_created_at=NULL, updated_at=? WHERE id=?",
             (now, item_id),
         )
+        bump_revision("queue", conn=db)
         updated = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         return _row_to_item(updated)
 
@@ -390,6 +398,7 @@ def move_followup(item_id: str, delta: int) -> bool:
         now = time.time()
         db.execute("UPDATE followups SET position=?, updated_at=? WHERE id=?", (pos_b, now, siblings[idx]["id"]))
         db.execute("UPDATE followups SET position=?, updated_at=? WHERE id=?", (pos_a, now, siblings[swap_idx]["id"]))
+        bump_revision("queue", conn=db)
         return True
 
 
@@ -416,6 +425,7 @@ def _remove_followup(
         elif status in STOP_TRACKING_STATUSES and not allow_stop_tracking:
             return False
         db.execute("DELETE FROM followups WHERE id=?", (item_id,))
+        bump_revision("queue", conn=db)
         return True
 
 
@@ -438,6 +448,8 @@ def clear_finished(target_key: str) -> int:
             "DELETE FROM followups WHERE target_key=? AND status IN ('sent', 'failed')",
             (target_key,),
         )
+        if cursor.rowcount > 0:
+            bump_revision("queue", conn=db)
         return cursor.rowcount
 
 
@@ -487,6 +499,7 @@ def _claim_item(item_id: str) -> FollowUpItem | None:
             "idempotency_key=?, updated_at=? WHERE id=?",
             (identity.pid, identity.created_at, idem_key, now, item_id),
         )
+        bump_revision("queue", conn=db)
         claimed = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         item = _row_to_item(claimed)
 
@@ -504,6 +517,7 @@ def _claim_item(item_id: str) -> FollowUpItem | None:
                 "WHERE id=? AND owner_pid=?",
                 (time.time(), item_id, identity.pid),
             )
+            bump_revision("queue", conn=db)
         return None
     return item
 
@@ -535,6 +549,7 @@ def _finish_item(
             values.append(now)
         values.append(item_id)
         db.execute(f"UPDATE followups SET {', '.join(fields)} WHERE id=?", values)
+        bump_revision("queue", conn=db)
         row = db.execute("SELECT * FROM followups WHERE id=?", (item_id,)).fetchone()
         item = _row_to_item(row)
 

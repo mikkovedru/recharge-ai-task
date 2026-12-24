@@ -28,6 +28,14 @@ from .retry_records import (
     classify_failure,
     make_failure_id,
 )
+from .revisions import (
+    REVISION_DOMAINS,
+    RevisionSnapshot,
+    RevisionTracker,
+    bump_revision,
+    clear_revision_cache,
+    current_revisions,
+)
 
 __all__ = [
     "FailureCategory",
@@ -36,14 +44,20 @@ __all__ = [
     "IdempotencyStore",
     "LEGACY_DB_TABLES",
     "OperationKey",
+    "REVISION_DOMAINS",
     "RetentionPolicy",
     "RetentionReport",
     "RetryRecord",
     "RetryStore",
+    "RevisionSnapshot",
+    "RevisionTracker",
     "SCHEMA_VERSION",
     "StorageUsageSummary",
     "apply_retention",
+    "bump_revision",
     "classify_failure",
+    "clear_revision_cache",
+    "current_revisions",
     "inspect_storage",
     "make_failure_id",
     "make_operation_key",

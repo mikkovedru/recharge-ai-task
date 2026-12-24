@@ -298,6 +298,12 @@ class AppConfig:
             finally:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
+            try:
+                from .storage.revisions import bump_revision
+
+                bump_revision("config", root=path.parent)
+            except Exception:
+                pass
 
     def effective_retention_policy(self):
         from .storage.retention import RetentionPolicy

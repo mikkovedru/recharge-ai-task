@@ -14,6 +14,7 @@ from .domain.statuses import TaskStatus, status_label
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
 from .storage.database import open_recharge_db, recharge_db_path, unified_transaction
 from .storage.idempotency import make_operation_key
+from .storage.revisions import bump_revision
 from .targets import Target
 
 _SCHEMA_VERSION = 2
@@ -71,6 +72,7 @@ def _update(key, *, phase, actual=None, completed=(), detail="", owner=None, own
     with closing(_db()) as db, db:
         db.execute("UPDATE tasks SET phase=?,actual=COALESCE(?,actual),completed=?,detail=?,owner=?,owner_created_at=? WHERE key=?",
                    (phase, json.dumps(actual.to_dict()) if actual else None, json.dumps(sorted(completed)), detail, owner, owner_created_at, key))
+        bump_revision("queue", conn=db)
 
 
 def queue_chat(request):
@@ -120,6 +122,7 @@ def queue_chat(request):
             "INSERT INTO tasks(key,phase,queued_at,idempotency_key) VALUES (?,'queued',?,?)",
             (target.key, now, op_key.idempotency_key),
         )
+        bump_revision("queue", conn=db)
     def _add_target(config: AppConfig) -> None:
         keys = [t.key for t in config.chosen_targets()]
         config.desktop_targets = [*(config.desktop_targets or []), target.to_dict()]
@@ -196,6 +199,7 @@ def hydrate_many(targets):
                     ("uncertain", json.dumps(actual.to_dict()) if actual else None,
                      json.dumps(sorted(row["completed"])), detail, None, None, key),
                 )
+            bump_revision("queue", conn=db)
             unique_dead = list(dead_updates)
             placeholders = ",".join("?" for _ in unique_dead)
             refreshed = db.execute(
@@ -253,8 +257,10 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
                     "UPDATE tasks SET phase='uncertain',owner=NULL,owner_created_at=NULL,detail='Worker stopped during startup; inspect before retrying' WHERE key=?",
                     (target.key,),
                 )
+                bump_revision("queue", conn=db)
             return DeliveryResult(target, False, "Another startup is in progress or stopped without confirmation; inspect this task", retryable=False, uncertain=True)
         db.execute("UPDATE tasks SET owner=?,owner_created_at=? WHERE key=?", (identity.pid, identity.created_at, target.key))
+        bump_revision("queue", conn=db)
     completed = set(row["completed"])
     actual = Target.from_dict(row["actual"]) if row["actual"] else None
     phase = "created" if actual else "queued"
@@ -349,7 +355,9 @@ def execute(target, default_message, *, still_enabled=lambda: True, startup_only
         return DeliveryResult(target, detail=str(exc), outcome=outcome)
     finally:
         with closing(_db()) as db, db:
-            db.execute(
+            cursor = db.execute(
                 "UPDATE tasks SET owner=NULL,owner_created_at=NULL WHERE key=? AND owner=? AND owner_created_at IS ?",
                 (target.key, identity.pid, identity.created_at),
             )
+            if cursor.rowcount > 0:
+                bump_revision("queue", conn=db)

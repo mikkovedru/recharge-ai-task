@@ -12,7 +12,8 @@ import threading
 from pathlib import Path
 
 from .autostart import is_autostart_enabled, sync_autostart, set_autostart
-from .config import AppConfig, config_dir, DEFAULT_CONTINUE_PROMPT
+from .config import AppConfig, config_dir, config_path, DEFAULT_CONTINUE_PROMPT
+from .storage.revisions import RevisionTracker, current_revisions
 from .delivery_policy import invalid_messages
 from .fs_security import ensure_private_dir, ensure_private_file
 from .i18n import t, terminal_start_label
@@ -95,6 +96,8 @@ class TrayApp:
         self._restart_revision = 0
         self._queued_watch_settings = None
         self._watch_pause_reason = ""
+        self._revision_tracker = RevisionTracker()
+        self._last_config_stat = None
         self._icon: pystray.Icon | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._watch_stop = StopEvent()
@@ -548,13 +551,34 @@ class TrayApp:
         elif command != "status":
             raise ValueError("Unknown tray command")
         # Polling also applies settings saved by another GUI or CLI process.
+        revs = current_revisions()
+        tracker = getattr(self, "_revision_tracker", None)
+        if tracker is None:
+            tracker = RevisionTracker()
+            self._revision_tracker = tracker
         try:
-            self._sync_saved_watch(AppConfig.load())
-        except Exception as exc:
-            self._watch_error = f"Could not read saved watch settings: {exc}"
+            st = os.stat(config_path())
+            cfg_stat = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            cfg_stat = None
+        needs_sync = (
+            command == "reload"
+            or tracker.has_changed("config", "queue", "allowance", snapshot=revs)
+            or cfg_stat != getattr(self, "_last_config_stat", None)
+        )
+        if needs_sync:
+            try:
+                self._sync_saved_watch(AppConfig.load())
+                tracker.mark_seen(revs)
+                self._last_config_stat = cfg_stat
+            except Exception as exc:
+                self._watch_error = f"Could not read saved watch settings: {exc}"
         thread = self._watch_thread
         alive = thread is not None and thread.is_alive()
+        from .tray_control import status_revision_metadata
+        rev_meta = status_revision_metadata(snapshot=revs)
         return {"pid": os.getpid(), "desktop_watch": alive, "native_goal_recovery": True, "gui_control": True, "per_target_signals": True, "recipient_policies": True, "one_use_messages": True, "live_messages": True, "manual_quota_check": True, "auto_watch_restart": True, "delivery_history": True, "watch_progress_version": 3, "shared_quota": True, "claude_support": True, "muse_support": True, "antigravity_support": True, "opencode_support": True, "opencode_terminal_support": True, "gemini_support": True, "google_terminal_support": True, "unified_providers": True, "quota_blocked_start": True, "followup_queue": True,
+                **rev_meta,
                 "restarting": self._restart_pending, "watch_requested": self._watch_requested,
                 "watch_pause_reason": self._watch_pause_reason,
                 "stopping": alive and self._watch_stop.is_set(),

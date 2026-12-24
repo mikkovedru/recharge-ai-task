@@ -18,6 +18,7 @@ from .fs_security import (
     read_sqlite_user_version,
 )
 from .storage.database import is_unified_db_initialized, open_recharge_db, recharge_db_path
+from .storage.revisions import bump_revision
 
 _SCHEMA_VERSION = 2
 _LEDGER_STORE_TAG = "delivery_ledger"
@@ -214,11 +215,13 @@ class UsageLedger:
             if limit is not None and self._usage(db, key, action).used >= limit:
                 raise LimitReached(f"{action.title()} limit reached")
             if self._unified:
-                return db.execute(
+                attempt = db.execute(
                     "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at,idempotency_key) "
                     "VALUES (?,?, 'pending', ?,?,?,?)",
                     (key, action, time.time(), identity.pid, identity.created_at, idempotency_key),
                 ).lastrowid
+                bump_revision("allowance", conn=db)
+                return attempt
             return db.execute(
                 "INSERT INTO attempts(target,action,state,created,owner_pid,owner_created_at) "
                 "VALUES (?,?, 'pending', ?,?,?)",
@@ -229,6 +232,8 @@ class UsageLedger:
         with self.connection() as db:
             db.execute("UPDATE attempts SET state=?,detail=? WHERE id=?", (state, detail, attempt))
             db.execute("UPDATE custom_once SET state=? WHERE attempt=? AND state='pending'", (state, attempt))
+            if self._unified:
+                bump_revision("allowance", conn=db)
 
     def once_state(self, key, token):
         with self.connection() as db:
@@ -294,17 +299,22 @@ class UsageLedger:
                     "INSERT OR REPLACE INTO custom_once(target,token,attempt,state,owner_pid,owner_created_at) VALUES (?,?,?,'pending',?,?)",
                     (target.key, token, attempt, identity.pid, identity.created_at),
                 )
+            if self._unified:
+                bump_revision("allowance", conn=db)
             return attempt, text
 
     def reset(self, keys):
+        key_list = list(keys)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            for key in keys:
+            for key in key_list:
                 owners = db.execute("SELECT owner_pid,owner_created_at FROM attempts WHERE target=? AND state='pending'", (key,)).fetchall()
                 if any(self._owner_alive(pid, created_at) for pid, created_at in owners):
                     raise ValueError("A delivery is still in progress. Wait for it to finish before resetting counts.")
                 db.execute("UPDATE custom_once SET state='uncertain' WHERE target=? AND state='pending'", (key,))
                 db.execute("DELETE FROM attempts WHERE target=?", (key,))
+            if self._unified and key_list:
+                bump_revision("allowance", conn=db)
 
     @staticmethod
     def _pid_exists_fallback(pid):

@@ -14,6 +14,19 @@ from .config import config_dir
 from .domain.timeouts import CODEX_IPC_TIMEOUTS
 
 MAX_MESSAGE = 65536
+PROTOCOL_VERSION = 2
+
+
+def status_revision_metadata(*, root=None, snapshot=None) -> dict[str, object]:
+    """Return compact protocol and monotonic store revision metadata for IPC status."""
+    from .storage.revisions import current_revisions
+
+    revs = snapshot if snapshot is not None else current_revisions(root)
+    return {
+        "protocol_version": PROTOCOL_VERSION,
+        "settings_revision": revs.config,
+        "revisions": revs.to_dict(),
+    }
 
 
 def prompt_digest(text):
