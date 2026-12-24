@@ -255,6 +255,12 @@ class TargetPicker(Gtk.Window):
         self.history_button.set_tooltip_text("Show global execution history (Ctrl+Shift+H)")
         self.history_button.connect("clicked", self.open_history)
         self.history_button.set_halign(Gtk.Align.FILL)
+        self.compatibility_button = Gtk.Button(label="Providers")
+        self.compatibility_button.set_image(Gtk.Image.new_from_icon_name("dialog-information-symbolic", Gtk.IconSize.BUTTON))
+        self.compatibility_button.set_always_show_image(True)
+        self.compatibility_button.set_tooltip_text("Show provider compatibility matrix (Ctrl+Shift+D)")
+        self.compatibility_button.connect("clicked", self.open_compatibility)
+        self.compatibility_button.set_halign(Gtk.Align.FILL)
         self.monitoring_column.pack_start(self.quota_button, False, False, 0)
         dashboard_row = Gtk.Box(spacing=12)
         dashboard_row.pack_start(overview, True, True, 0)
@@ -267,10 +273,15 @@ class TargetPicker(Gtk.Window):
         self.brand_area.set_valign(Gtk.Align.START)
         self.brand_area.pack_start(self.logo_link, False, False, 0)
         self.brand_area.pack_start(self.settings_button, False, False, 0)
-        self.brand_area.pack_start(self.timeline_button, False, False, 0)
-        self.brand_area.pack_start(self.history_button, False, False, 0)
+        views_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        views_column.set_valign(Gtk.Align.START)
+        views_column.pack_start(self.timeline_button, False, False, 0)
+        views_column.pack_start(self.history_button, False, False, 0)
+        views_column.pack_start(self.compatibility_button, False, False, 0)
+        self.views_column = views_column
 
         dashboard_row.pack_end(self.brand_area, False, False, 0)
+        dashboard_row.pack_end(views_column, False, False, 0)
         self.selection_help = Gtk.Label(xalign=0)
         self.selection_help.set_markup("<small><b>Automatic quota recovery</b> · Choose Send message, Resume goal, or both for each target. "
             "Choices and message text save automatically for future quota recovery. Editing them sends nothing now.</small>")
@@ -563,6 +574,8 @@ class TargetPicker(Gtk.Window):
         self.timeline_button.add_accelerator("clicked", group, Gdk.KEY_t,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
         self.history_button.add_accelerator("clicked", group, Gdk.KEY_h,
+            Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
+        self.compatibility_button.add_accelerator("clicked", group, Gdk.KEY_d,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
         for button,key,modifiers,tip in (
             (self.refresh_button,Gdk.KEY_r,Gdk.ModifierType.CONTROL_MASK,"Check chats and statuses (Ctrl+R)"),
@@ -1901,6 +1914,17 @@ class TargetPicker(Gtk.Window):
         from .history_ui import show_global_history_dialog
 
         return show_global_history_dialog(self, storage_worker=self.storage_worker)
+
+    def open_compatibility(self, *_):
+        from .compatibility_ui import show_provider_compatibility_dialog
+
+        return show_provider_compatibility_dialog(
+            self,
+            provider_details_loader=lambda: dict(self.provider_details),
+            installed_loader=lambda: self.installed_providers if self.inventory_seen else None,
+            paused_loader=lambda: list(self.config.paused_providers),
+            storage_worker=self.storage_worker,
+        )
 
     def copy_row(self, *_):
         try:
