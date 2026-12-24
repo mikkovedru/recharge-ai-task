@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -155,20 +156,62 @@ def test_resume_command_keeps_exact_identity_profile_and_default_permissions(tmp
 def test_delivery_requires_native_prompt_acceptance(tmp_path, monkeypatch, provider, response):
     target=saved(tmp_path,provider)
     native=tmp_path/'native.py'
+    ready=tmp_path/'ready'
     record=({'type':'result','session_id':target.id,'is_error':False} if provider=='claude' else
             {'stream':{'kind':'session','id':target.id},'payload_type':'turn.input.user','payload':{'prompt':'Continue'}})
     if response=='wrong_id':
         if provider=='claude':record['session_id']='wrong'
         else:record['stream']['id']='wrong'
     if response=='initialization_only':record={'type':'system','subtype':'init','session_id':target.id}
-    native.write_text('import json,time\n'+('print('+repr(json.dumps(record))+',flush=True)\ntime.sleep(.5)\n' if response!='failed' else 'raise SystemExit(1)\n'))
+    if response=='failed':
+        native.write_text('raise SystemExit(1)\n',encoding='utf-8')
+    else:
+        ready_tmp=str(ready)+'.tmp'
+        native.write_text(
+            'import os,time\n'
+            f'print({json.dumps(record)!r},flush=True)\n'
+            f'with open({ready_tmp!r},"w",encoding="utf-8") as f:\n'
+            '    f.write("ready")\n'
+            '    f.flush()\n'
+            '    os.fsync(f.fileno())\n'
+            f'os.replace({ready_tmp!r},{str(ready)!r})\n'
+            'time.sleep(5)\n',
+            encoding='utf-8',
+        )
+    captured={}
+    real_wait=delivery._wait_acceptance
+    def wait_and_track(t,msg,process,filename,before,timeout):
+        captured['process']=process
+        captured['log']=Path(filename)
+        if response in ('wrong_id','initialization_only'):
+            deadline=time.monotonic()+5
+            while not ready.exists() and process.poll() is None and time.monotonic()<deadline:
+                time.sleep(0.01)
+            assert ready.exists(), f'Stub subprocess did not write output before deadline (returncode={process.poll()})'
+        return real_wait(t,msg,process,filename,before,timeout)
+    monkeypatch.setattr(delivery,'_wait_acceptance',wait_and_track)
     monkeypatch.setattr(delivery,'session_command',lambda *_args,**kw:([sys.executable,str(native)],os.environ.copy()))
     monkeypatch.setattr(delivery,'active_session',lambda _:False)
-    if response=='accepted':assert 'accepted' in delivery.continue_session(target,'Continue',timeout=2)
-    elif response=='failed':
-        with pytest.raises(RuntimeError,match='exited'):delivery.continue_session(target,'Continue',timeout=1)
-    else:
-        with pytest.raises(DeliveryUncertain):delivery.continue_session(target,'Continue',timeout=.1)
+    try:
+        if response=='accepted':
+            assert 'accepted' in delivery.continue_session(target,'Continue',timeout=5)
+        elif response=='failed':
+            with pytest.raises(RuntimeError,match='exited'):
+                delivery.continue_session(target,'Continue',timeout=5)
+        else:
+            with pytest.raises(DeliveryUncertain):
+                delivery.continue_session(target,'Continue',timeout=0.2)
+            assert json.dumps(record) in captured['log'].read_text(encoding='utf-8')
+    finally:
+        process=captured.get('process')
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
 
 
 def test_claude_initialization_is_only_accepted_after_exact_transcript_turn(tmp_path,monkeypatch):

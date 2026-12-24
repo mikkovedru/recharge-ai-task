@@ -965,6 +965,7 @@ def _wait_acceptance(target, message, process, filename, before, timeout):
             if last_error:
                 raise RuntimeError(f"{target.provider.title()} rejected the continuation: {last_error}. See {filename}")
             raise RuntimeError(f"The native continuation exited before prompt acceptance. See {filename}")
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise DeliveryUncertain(f"Native continuation started but acceptance is unconfirmed. Check {filename} before retrying.")
-        time.sleep(.05)
+        time.sleep(min(0.02, remaining))

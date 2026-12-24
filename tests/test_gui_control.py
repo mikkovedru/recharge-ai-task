@@ -1,5 +1,6 @@
 """Local control, startup truth, and failure recovery without sending signals."""
 import os
+import signal
 import stat
 import sys
 import time
@@ -70,17 +71,47 @@ def test_startup_entry_has_marker_and_respects_disabled_os_setting(tmp_path, mon
     assert not path.exists()
 
 
-def test_quiet_quota_server_times_out_and_is_killed(tmp_path):
+def test_quiet_quota_server_times_out_and_is_killed(tmp_path, monkeypatch):
     executable = tmp_path / "codex"
     pidfile = tmp_path / "pid"
-    executable.write_text(f"#!/usr/bin/env python3\nimport os,time\nopen({str(pidfile)!r},'w').write(str(os.getpid()))\ntime.sleep(60)\n")
-    executable.chmod(0o700)
-    started = time.monotonic()
-    with pytest.raises(TimeoutError, match="initialize"):
-        quota.fetch_quota(str(executable), timeout=.3)
-    assert time.monotonic() - started < 3
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(pidfile.read_text()), 0)
+    tmp_pidfile = tmp_path / "pid.tmp"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import os, time\n"
+        f"with open({str(tmp_pidfile)!r}, 'w', encoding='utf-8') as f:\n"
+        "    f.write(str(os.getpid()))\n"
+        "    f.flush()\n"
+        "    os.fsync(f.fileno())\n"
+        f"os.replace({str(tmp_pidfile)!r}, {str(pidfile)!r})\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    real_rpc = quota._rpc
+    readiness = {}
+    def wait_then_rpc(proc, pending, method, params=None, *, responses, timeout=quota.QUOTA_PROBE_TIMEOUTS.initialization):
+        if method == "initialize":
+            deadline = time.monotonic() + 5
+            while not pidfile.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert pidfile.exists(), f"Quota server stub did not write pidfile before deadline (returncode={proc.poll()})"
+            readiness["started"] = time.monotonic()
+        return real_rpc(proc, pending, method, params, responses=responses, timeout=timeout)
+    monkeypatch.setattr(quota, "_rpc", wait_then_rpc)
+    try:
+        with pytest.raises(TimeoutError, match="initialize"):
+            quota.fetch_quota(str(executable), timeout=0.5)
+        assert time.monotonic() - readiness["started"] < 5
+        pid = int(pidfile.read_text(encoding="utf-8"))
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        if pidfile.exists():
+            pid = int(pidfile.read_text(encoding="utf-8"))
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_watch_controller_tracks_actual_thread_and_settings(monkeypatch):

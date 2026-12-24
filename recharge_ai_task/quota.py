@@ -371,11 +371,19 @@ def fetch_quota(
 
         return parse_quota(limits)
     finally:
-        proc.kill()
-        proc.wait(timeout=max(1, timeout))
-        reader.join(timeout=QUOTA_PROBE_TIMEOUTS.shutdown)
-        proc.stdin.close()
-        proc.stdout.close()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=max(QUOTA_PROBE_TIMEOUTS.shutdown, timeout))
+        finally:
+            reader.join(timeout=QUOTA_PROBE_TIMEOUTS.shutdown)
+            for stream in (proc.stdin, proc.stdout):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def _window_label(duration_mins: int) -> str:
