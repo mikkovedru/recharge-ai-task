@@ -38,6 +38,22 @@ def status_summary(target, *, snapshot=None):
     return f"Message status: {message_part}; Goal status: {goal_text}"
 
 
+def format_delivery_outcome(result):
+    """Format a ``DeliveryResult`` outcome and any per-action outcomes."""
+    from .domain.outcomes import derive_delivery_outcome
+    outcome = getattr(result, "outcome", None)
+    if outcome is None:
+        outcome = derive_delivery_outcome(
+            success=bool(getattr(result, "success", False)),
+            retryable=bool(getattr(result, "retryable", True)),
+            skipped=bool(getattr(result, "skipped", False)),
+            uncertain=bool(getattr(result, "uncertain", False)),
+            terminal_state=str(getattr(result, "terminal_state", "") or ""),
+        )
+    parts = [f"{item.action}: {item.outcome.value}" for item in getattr(result, "action_outcomes", ())]
+    return f"{outcome.value} ({', '.join(parts)})" if parts else outcome.value
+
+
 def append_status(detail, target, *, snapshot=None):
     summary = status_summary(target, snapshot=snapshot)
     text = str(detail or "").strip()

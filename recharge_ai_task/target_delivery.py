@@ -11,6 +11,12 @@ from dataclasses import dataclass, replace
 from contextlib import contextmanager
 
 from .codex_ipc import DesktopIPC, DeliveryUncertain
+from .domain.outcomes import (
+    ActionOutcome,
+    DeliveryOutcome,
+    derive_delivery_outcome,
+    outcome_to_flags,
+)
 from .domain.statuses import (
     GOAL_PROTECTED_STATUSES,
     TaskStatus,
@@ -24,16 +30,46 @@ from .delivery_policy import ActionBudget, LimitReached, UsageLedger, effective_
 _log = logging.getLogger("recharge-ai-task.delivery")
 
 
+_ACTIVITY_STATUS_BY_OUTCOME = {
+    DeliveryOutcome.ACCEPTED: "verified",
+    DeliveryOutcome.ALREADY_SATISFIED: "skipped",
+    DeliveryOutcome.TEMPORARILY_WITHHELD: "failed",
+    DeliveryOutcome.PERMANENTLY_REJECTED: "failed",
+    DeliveryOutcome.UNCERTAIN: "uncertain",
+    DeliveryOutcome.CANCELLED: "skipped",
+}
+
+
 @dataclass(frozen=True)
 class DeliveryResult:
     target: Target
-    success: bool
-    detail: str
+    success: bool = False
+    detail: str = ""
     retryable: bool = True
     skipped: bool = False
     completed_actions: tuple[str, ...] = ()
     uncertain: bool = False
     terminal_state: str = ""
+    outcome: DeliveryOutcome | None = None
+    action_outcomes: tuple[ActionOutcome, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.outcome is None:
+            derived = derive_delivery_outcome(
+                success=self.success,
+                retryable=self.retryable,
+                skipped=self.skipped,
+                uncertain=self.uncertain,
+                terminal_state=self.terminal_state,
+            )
+            object.__setattr__(self, "outcome", derived)
+        else:
+            normalized = DeliveryOutcome(self.outcome)
+            object.__setattr__(self, "outcome", normalized)
+            for name, value in outcome_to_flags(normalized).items():
+                object.__setattr__(self, name, value)
+        if not isinstance(self.action_outcomes, tuple):
+            object.__setattr__(self, "action_outcomes", tuple(self.action_outcomes))
 
 
 class DeliverySkipped(RuntimeError):
@@ -174,24 +210,50 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
         goal_state = parse_task_status(fresh.goal_status)
         task_state = parse_task_status(fresh.task_status)
         if goal_state == TaskStatus.COMPLETED:
-            return DeliveryResult(fresh, True, "Skipped — goal is complete", skipped=True, terminal_state="complete")
+            detail = "Skipped — goal is complete"
+            return DeliveryResult(
+                fresh, True, detail, skipped=True, terminal_state="complete",
+                action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+            )
         if goal_state == TaskStatus.NO_GOAL and require_goal:
-            return DeliveryResult(fresh, True, "Skipped — chat has no goal", skipped=True)
+            detail = "Skipped — chat has no goal"
+            return DeliveryResult(
+                fresh, True, detail, skipped=True,
+                action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+            )
         if goal_state == TaskStatus.UNAVAILABLE:
             raise RuntimeError("Current Antigravity goal status is unavailable; no signal sent")
         if goal_state == TaskStatus.PAUSED and not manual:
-            return DeliveryResult(fresh, True, "Skipped — goal is paused", skipped=True)
+            detail = "Skipped — goal is paused"
+            return DeliveryResult(
+                fresh, True, detail, skipped=True,
+                action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+            )
         if task_state in {TaskStatus.RUNNING, TaskStatus.STOPPING} and not manual:
-            return DeliveryResult(fresh, True, "Skipped — task is already running", skipped=True)
+            detail = "Skipped — task is already running"
+            return DeliveryResult(
+                fresh, True, detail, skipped=True,
+                action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+            )
         if goal_state == TaskStatus.ACTIVE:
             if not send_prompt:
-                return DeliveryResult(fresh, True, "Goal already active — no activation sent", skipped=True)
+                detail = "Goal already active — no activation sent"
+                return DeliveryResult(
+                    fresh, True, detail, skipped=True,
+                    action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+                )
             detail = perform("prompt", lambda: _call_continue_session(
                 fresh, actions.message if actions is not None else text,
                 manual=manual, enter_presses=enter_presses, key_delay=key_delay))
             if actions is not None:
                 actions.confirm_goal()
-            return DeliveryResult(fresh, True, f"Goal already active; {detail}")
+            return DeliveryResult(
+                fresh, True, f"Goal already active; {detail}",
+                action_outcomes=(
+                    ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, "Goal already active"),
+                    ActionOutcome("prompt", DeliveryOutcome.ACCEPTED, detail),
+                ),
+            )
         if goal_state in {TaskStatus.STOPPED_BY_QUOTA, TaskStatus.ERROR, TaskStatus.PAUSED}:
             if send_prompt:
                 # Continuing an Antigravity chat with an unfinished /goal re-enters its
@@ -202,14 +264,27 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
                 if actions is not None:
                     perform("goal", lambda: "Antigravity goal resumed with continuation message")
                     actions.confirm_goal()
-                return DeliveryResult(fresh, True, f"Antigravity goal resumed; {detail}")
+                return DeliveryResult(
+                    fresh, True, f"Antigravity goal resumed; {detail}",
+                    action_outcomes=(
+                        ActionOutcome("goal", DeliveryOutcome.ACCEPTED, "Antigravity goal resumed"),
+                        ActionOutcome("prompt", DeliveryOutcome.ACCEPTED, detail),
+                    ),
+                )
             detail = perform("goal", lambda: _call_continue_session(
                 fresh, ANTIGRAVITY_GOAL_RESUME_PROMPT,
                 manual=manual, enter_presses=enter_presses, key_delay=key_delay))
             if actions is not None:
                 actions.confirm_goal()
-            return DeliveryResult(fresh, True, f"Antigravity goal resumed; {detail}")
-        return DeliveryResult(fresh, True, f"Skipped — goal is {fresh.goal_status}", skipped=True)
+            return DeliveryResult(
+                fresh, True, f"Antigravity goal resumed; {detail}",
+                action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ACCEPTED, detail),),
+            )
+        detail = f"Skipped — goal is {fresh.goal_status}"
+        return DeliveryResult(
+            fresh, True, detail, skipped=True,
+            action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+        )
     except DeliverySkipped as exc:
         return DeliveryResult(exc.target or target, True, "Skipped — live status: " + str(exc), skipped=True, terminal_state=exc.terminal_state)
     except (DeliveryUncertain, LimitReached) as exc:
@@ -317,8 +392,12 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                     if parse_task_status(snapshot.get("goal")) == TaskStatus.COMPLETED:
                         if actions is not None:
                             actions.confirm_goal()
+                        detail = "Goal completed during recovery; no further automatic message sent"
                         log_decision(target, snapshot, "Goal completed during recovery; do not send another automatic message", source=source, status="skipped")
-                        return DeliveryResult(target, True, "Goal completed during recovery; no further automatic message sent", terminal_state="complete")
+                        return DeliveryResult(
+                            target, True, detail, terminal_state="complete",
+                            action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+                        )
                     if not activation_verified(snapshot.get("goal")):
                         raise DeliveryUncertain("Native Goal activation was not visible in the desktop; no prompt sent")
                     task = snapshot.get("task")
@@ -344,14 +423,36 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                         raise DeliveryUncertain("Continuation accepted, but the resulting goal state was not confirmed; check this chat") from exc
                 if not send_prompt:
                     if not resumed:
+                        detail = "Goal already active — no activation sent"
                         log_decision(target, snapshot, "skip Goal: already active, no activation sent", source=source, status="skipped")
-                        return DeliveryResult(target, True, "Goal already active — no activation sent", skipped=True)
-                    return DeliveryResult(target, True,
+                        return DeliveryResult(
+                            target, True, detail, skipped=True,
+                            action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),),
+                        )
+                    detail = (
                         "Native goal activation verified; current turn continues, no prompt sent" if is_active_task else
-                        "Native goal activation verified in the desktop; no prompt sent")
-                return DeliveryResult(target, True,
-                    "Native goal activation verified; continuation accepted" if resumed else
-                    "No goal; continuation accepted" if goal is None else "Goal already active; continuation accepted")
+                        "Native goal activation verified in the desktop; no prompt sent"
+                    )
+                    return DeliveryResult(
+                        target, True, detail,
+                        action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ACCEPTED, detail),),
+                    )
+                if goal is None:
+                    detail = "No goal; continuation accepted"
+                    action_outcomes = (ActionOutcome("prompt", DeliveryOutcome.ACCEPTED, detail),)
+                elif resumed:
+                    detail = "Native goal activation verified; continuation accepted"
+                    action_outcomes = (
+                        ActionOutcome("goal", DeliveryOutcome.ACCEPTED, "Native goal activation verified"),
+                        ActionOutcome("prompt", DeliveryOutcome.ACCEPTED, "continuation accepted"),
+                    )
+                else:
+                    detail = "Goal already active; continuation accepted"
+                    action_outcomes = (
+                        ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, "Goal already active"),
+                        ActionOutcome("prompt", DeliveryOutcome.ACCEPTED, "continuation accepted"),
+                    )
+                return DeliveryResult(target, True, detail, action_outcomes=action_outcomes)
     except (DeliveryUncertain, LimitReached) as exc:
         return DeliveryResult(target, False, str(exc), retryable=False, uncertain=isinstance(exc, DeliveryUncertain))
     except Exception as exc:
@@ -568,11 +669,18 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
             if withheld:
                 prompt = False
             if not prompt and not goal:
-                result = DeliveryResult(target, True, "Skipped — message limit reached" if withheld else "Skipped — no signals selected", skipped=True)
+                detail = "Skipped — message limit reached" if withheld else "Skipped — no signals selected"
+                prompt_outcomes = (ActionOutcome("prompt", DeliveryOutcome.ALREADY_SATISFIED, detail),) if withheld else ()
+                result = DeliveryResult(target, detail=detail, outcome=DeliveryOutcome.ALREADY_SATISFIED,
+                                        action_outcomes=prompt_outcomes)
             elif goal and not budget.available("goal"):
-                result = DeliveryResult(target, True, "Skipped — Goal limit reached", skipped=True)
+                detail = "Skipped — Goal limit reached"
+                result = DeliveryResult(target, detail=detail, outcome=DeliveryOutcome.ALREADY_SATISFIED,
+                                        action_outcomes=(ActionOutcome("goal", DeliveryOutcome.ALREADY_SATISFIED, detail),))
             elif prompt and not message.strip():
-                result = DeliveryResult(target, False, "Prompt message cannot be empty", retryable=True)
+                detail = "Prompt message cannot be empty"
+                result = DeliveryResult(target, detail=detail, outcome=DeliveryOutcome.TEMPORARILY_WITHHELD,
+                                        action_outcomes=(ActionOutcome("prompt", DeliveryOutcome.TEMPORARILY_WITHHELD, detail),))
             elif goal:
                 try:
                     result = recover_target(target, message, manual=manual or initial_goal, send_prompt=prompt,
@@ -580,13 +688,17 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                 except Exception as exc:
                     result = DeliveryResult(target, False, str(exc), uncertain=isinstance(exc, DeliveryUncertain),
                         retryable=not isinstance(exc, DeliveryUncertain))
+                if not result.action_outcomes and "prompt" not in budget.attempted:
+                    result = replace(result, action_outcomes=(ActionOutcome("goal", result.outcome, result.detail),))
                 # Save Goal uncertainty before the independent message attempt.
                 # A later message rejection must not change its own allowance to uncertain.
-                if result.uncertain and "goal" in budget.attempted - budget.completed:
+                if result.outcome == DeliveryOutcome.UNCERTAIN and "goal" in budget.attempted - budget.completed:
                     budget.mark_uncertain("goal", result.detail)
             else:
                 result = budget.perform("prompt", lambda: deliver_targets([target], budget.message,
                     enter_presses=enter_presses, key_delay=key_delay, manual=manual, initial_goal=initial_goal)[0])
+                if not result.action_outcomes:
+                    result = replace(result, action_outcomes=(ActionOutcome("prompt", result.outcome, result.detail),))
             if goal and prompt and "prompt" not in budget.attempted:
                 # Goal handling has finished, including skips, failures and unknown
                 # acknowledgements. Never repeat a message already attempted there.
@@ -596,19 +708,32 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                         enter_presses=enter_presses, key_delay=key_delay, manual=manual, initial_goal=initial_goal)[0])
                 except Exception as exc:
                     sent = DeliveryResult(current_target, False, str(exc), retryable=isinstance(exc, EmptyMessageDraft), uncertain=isinstance(exc, DeliveryUncertain))
-                result = DeliveryResult(sent.target, result.success and sent.success,
+                goal_outcomes = result.action_outcomes or (ActionOutcome("goal", result.outcome, result.detail),)
+                prompt_outcomes = sent.action_outcomes or (ActionOutcome("prompt", sent.outcome, sent.detail),)
+                result = DeliveryResult(
+                    sent.target,
+                    result.success and sent.success,
                     f"Goal: {result.detail}; Message: {sent.detail}",
-                    result.retryable and sent.retryable, result.skipped and sent.skipped,
-                    uncertain=result.uncertain or sent.uncertain, terminal_state=sent.terminal_state or result.terminal_state)
+                    result.retryable and sent.retryable,
+                    result.skipped and sent.skipped,
+                    uncertain=result.uncertain or sent.uncertain,
+                    terminal_state=sent.terminal_state or result.terminal_state,
+                    action_outcomes=goal_outcomes + prompt_outcomes,
+                )
             if withheld:
-                result = replace(result, detail=result.detail + "; message limit reached")
+                existing_outcomes = result.action_outcomes or ((ActionOutcome("goal", result.outcome, result.detail),) if goal else ())
+                result = replace(
+                    result,
+                    detail=result.detail + "; message limit reached",
+                    action_outcomes=existing_outcomes + (ActionOutcome("prompt", DeliveryOutcome.ALREADY_SATISFIED, "message limit reached"),),
+                )
         except Exception as exc:
             result = DeliveryResult(target, False, str(exc), retryable=isinstance(exc, EmptyMessageDraft), uncertain=isinstance(exc, DeliveryUncertain))
         reported_target = result.target
         if budget is not None:
             budget.target = reported_target
             result = replace(result, completed_actions=tuple(sorted(budget.completed)))
-            if result.uncertain:
+            if result.outcome == DeliveryOutcome.UNCERTAIN:
                 for action in budget.attempted - budget.completed:
                     if budget.outcomes.get(action) not in {"uncertain", "failed", "skipped"}:
                         budget.mark_uncertain(action, result.detail)
@@ -616,6 +741,6 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                 if enabled and action not in budget.attempted and action not in budget.completed:
                     record(reported_target, source, action, "skipped", append_status(result.detail, reported_target),
                            message if action == "prompt" else "")
-        record(reported_target, source, "signals", "skipped" if result.skipped else "verified" if result.success else "uncertain" if result.uncertain else "failed", append_status(result.detail, reported_target))
+        record(reported_target, source, "signals", _ACTIVITY_STATUS_BY_OUTCOME[result.outcome], append_status(result.detail, reported_target))
         results.append(result)
     return results

@@ -11,6 +11,11 @@ from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
 from .desktop_input import DEFAULT_WINDOW_TITLES
+from .domain.outcomes import (
+    FINAL_DELIVERY_OUTCOMES,
+    RETRYABLE_DELIVERY_OUTCOMES,
+    DeliveryOutcome,
+)
 from .domain.statuses import TaskStatus, parse_task_status
 from .targets import Target, codex_home
 from .activity import target_label
@@ -252,7 +257,7 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             result = send_signals([delivery_target], message,
                                   enter_presses=config.enter_presses, key_delay=config.key_delay)[0]
             status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
-            if not result.success and result.retryable:
+            if result.outcome in RETRYABLE_DELIVERY_OUTCOMES:
                 delivered.pop(target.key, None)
             pending_since.pop(target.key, None)
         state.progress = observation(live, "monitoring", time.time() + interval)
@@ -554,7 +559,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                         from .delivery_status import append_status
                         detail = "Skipped — target is no longer enabled"
                         record(target, "automatic", "signals", "skipped", append_status(detail, target))
-                        result = DeliveryResult(target, True, detail, skipped=True)
+                        result = DeliveryResult(target, detail=detail, outcome=DeliveryOutcome.ALREADY_SATISFIED)
                         state.delivered.add(target.key)
                         state.in_flight = None
                         checkpoint()
@@ -583,7 +588,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     from .delivery_status import append_status
                     detail = "This saved chat belongs to another provider profile; its quota was not checked. Restore that profile or choose a currently discovered chat."
                     record(target, "automatic", "signals", "failed", append_status(detail, target))
-                    result = DeliveryResult(target, False, detail, retryable=False)
+                    result = DeliveryResult(target, detail=detail, outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
                 elif target.new_chat is not None:
                     from .queued_chats import execute
                     result = execute(remaining_target(delivery_target), message, still_enabled=lambda: not stop.is_set(),
@@ -601,16 +606,16 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 from .activity import record
                 from .delivery_status import append_status
                 record(target, "automatic", "signals", "failed", append_status(str(exc), target))
-                result = DeliveryResult(target, False, str(exc))
+                result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
             completed = set(state.completed_actions.get(target.key, [])) | set(result.completed_actions)
             state.completed_actions[target.key] = sorted(completed)
-            if result.success or not result.retryable:
+            if result.outcome in FINAL_DELIVERY_OUTCOMES:
                 state.delivered.add(target.key)
             state.in_flight = None
             checkpoint()
             from .delivery_status import append_status
             status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
-            if (result.success and not result.skipped and result.target.provider == "codex"
+            if (result.outcome == DeliveryOutcome.ACCEPTED and result.target.provider == "codex"
                     and "goal" not in result.completed_actions and parse_task_status(result.target.goal_status) != TaskStatus.ACTIVE):
                 for outcome in push_ready_native_followups(result.target, source="automatic", require_active=False):
                     status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")

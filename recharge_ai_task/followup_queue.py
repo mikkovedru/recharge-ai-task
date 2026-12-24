@@ -13,6 +13,7 @@ from .activity import record as record_activity
 from .codex_ipc import DeliveryUncertain
 from .config import TERMINAL_PROVIDERS, config_dir
 from .delivery_status import append_status
+from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import GOAL_STOPPED_STATUSES, TaskStatus, parse_task_status
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
 
@@ -737,8 +738,8 @@ def _dispatch_codex_watched(live, item: FollowUpItem, *, source: str = "automati
                     or parse_task_status(saved_goal.get("status")) != TaskStatus.PAUSED):
                 raise DeliveryUncertain("Codex did not confirm the queued goal before activation; inspect this chat")
         result = recover_target(live, "", manual=True, require_goal=True, send_prompt=False)
-        if not result.success or result.skipped:
-            if result.uncertain:
+        if result.outcome != DeliveryOutcome.ACCEPTED:
+            if result.outcome == DeliveryOutcome.UNCERTAIN:
                 raise DeliveryUncertain(result.detail)
             raise RuntimeError(result.detail)
         detail = f"Queued goal activated; {result.detail}"
