@@ -13,6 +13,13 @@ from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from .config import DEFAULT_CONTINUE_PROMPT, AppConfig, TERMINAL_PROVIDERS
+from .scheduler.budgets import (
+    BudgetPolicy,
+    evaluate_budget,
+    quota_remaining_percent,
+    record_budget_event,
+    sort_targets_by_priority,
+)
 from .scheduler.concurrency import ConcurrencyPolicy, DeliveryCoordinator
 from .desktop_input import DEFAULT_WINDOW_TITLES
 from .domain.errors import DeliveryUncertain, RechargeError, UnsupportedCapability, classify_execution_error
@@ -87,6 +94,7 @@ class WatchConfig:
     profile: str | None = None
     scope_checkpoint: Callable[[WatchConfig, WatchState], None] | None = None
     concurrency_policy: ConcurrencyPolicy | None = None
+    budget_policy: BudgetPolicy | None = None
 
 
 def _codex_worker_profile(target: Target) -> str:
@@ -217,8 +225,12 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
             status(f"Follow-up ({outcome.item.kind}) [{outcome.status}]: {outcome.detail}")
         now = time.time()
         noquota_max_concurrent: int | None = None
+        noquota_budget: BudgetPolicy = config.budget_policy if config.budget_policy is not None else BudgetPolicy()
+        ordered_live = sort_targets_by_priority(live, noquota_budget) if noquota_budget.target_priorities else live
+        admitted_nq_total = 0
+        admitted_nq_by_project: dict[str, int] = {}
         ready_recoveries: list[tuple[Target, Target, str, object, str]] = []
-        for target in live:
+        for target in ordered_live:
             if stop.is_set():
                 break
             if target.new_chat is not None:
@@ -265,22 +277,6 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                     or limit_state(fresh) != "quota":
                 pending_since.pop(target.key, None)
                 continue
-            from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
-            gate = evaluate_execution_gate(
-                ExecutionContext(
-                    target=fresh,
-                    action="prompt",
-                    expected_cwd=target.cwd,
-                    active_retry_backoff=not eligible,
-                    retry_detail=retry_reason,
-                )
-            )
-            if not gate.allowed:
-                pending_since.pop(target.key, None)
-                continue
-            since = pending_since.setdefault(target.key, now)
-            if now - since < config.grace_seconds:
-                continue
             message = config.continue_prompt
             refreshed = replace(
                 fresh.snapshot,
@@ -288,12 +284,16 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                 new_chat=target.new_chat,
             )
             delivery_target = target.with_snapshot(refreshed)
+            target_budget = noquota_budget
             if config.settings_provider is not None:
                 try:
                     saved = config.settings_provider()
                     raw_limit = getattr(saved, "max_concurrent_deliveries", None)
                     if raw_limit is not None:
                         noquota_max_concurrent = raw_limit
+                    if config.budget_policy is None and callable(getattr(saved, "effective_budget_policy", None)):
+                        target_budget = saved.effective_budget_policy()
+                        noquota_budget = target_budget
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
                     if latest is None or stop.is_set():
                         continue
@@ -302,16 +302,57 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
                 except (OSError, ValueError, RuntimeError) as exc:
                     _log.warning("Could not load live settings for %s delivery: %s", config.provider, exc)
                     continue
+            budget_decision = None
+            project_key = str(fresh.project_name or target.project_name or "").strip()
+            if not target_budget.is_default:
+                attempt_count = 0
+                if target_budget.max_retries is not None:
+                    existing_rec = retry_store.get(target.key)
+                    if existing_rec is not None and existing_rec.failure_id == failure_id:
+                        attempt_count = existing_rec.attempt_count
+                budget_decision = evaluate_budget(
+                    target_budget,
+                    target=delivery_target,
+                    attempt_count=attempt_count,
+                    now=now,
+                    pending_daily=admitted_nq_total,
+                    pending_weekly=admitted_nq_total,
+                    pending_project_daily=admitted_nq_by_project.get(project_key, 0),
+                )
+            from .scheduler.execution_gate import ExecutionContext, evaluate_execution_gate
+            gate = evaluate_execution_gate(
+                ExecutionContext(
+                    target=fresh,
+                    action="prompt",
+                    expected_cwd=target.cwd,
+                    active_retry_backoff=not eligible,
+                    retry_detail=retry_reason,
+                    budget_decision=budget_decision,
+                )
+            )
+            if not gate.allowed:
+                pending_since.pop(target.key, None)
+                continue
+            since = pending_since.setdefault(target.key, now)
+            if now - since < config.grace_seconds:
+                continue
+            admitted_nq_total += 1
+            if project_key:
+                admitted_nq_by_project[project_key] = admitted_nq_by_project.get(project_key, 0) + 1
             delivered[target.key] = fingerprint
             ready_recoveries.append((target, delivery_target, message, fresh, failure_id))
         if ready_recoveries:
             if config.checkpoint:
                 config.checkpoint(state)
-            policy = config.concurrency_policy or (
-                ConcurrencyPolicy.from_max_concurrent(noquota_max_concurrent)
-                if noquota_max_concurrent is not None
-                else ConcurrencyPolicy()
-            )
+            budget_concurrency = noquota_budget.max_concurrency
+            if config.concurrency_policy is not None:
+                policy = config.concurrency_policy
+            elif budget_concurrency is not None:
+                policy = ConcurrencyPolicy.from_max_concurrent(budget_concurrency)
+            elif noquota_max_concurrent is not None:
+                policy = ConcurrencyPolicy.from_max_concurrent(noquota_max_concurrent)
+            else:
+                policy = ConcurrencyPolicy()
             coordinator = DeliveryCoordinator(policy)
             meta_by_key = {
                 delivery_target.key: (orig, delivery_target, msg, fresh, failure_id)
@@ -330,6 +371,15 @@ def _run_noquota_watch(config: WatchConfig, stop) -> int:
 
             def _record_noquota_result(delivery_target: Target, result: DeliveryResult) -> None:
                 orig, _dt, _msg, fresh, failure_id = meta_by_key[delivery_target.key]
+                if result.outcome in (DeliveryOutcome.ACCEPTED, DeliveryOutcome.UNCERTAIN):
+                    try:
+                        record_budget_event(
+                            target=result.target,
+                            action="prompt",
+                            reset_cycle=f"{config.provider}:noquota:{failure_id}",
+                        )
+                    except (OSError, sqlite3.Error):
+                        pass
                 record = retry_store.record_attempt(
                     orig.key,
                     provider=config.provider,
@@ -638,15 +688,31 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
 
         state.progress = observation("delivering")
         live_max_concurrent: int | None = None
+        active_budget: BudgetPolicy = config.budget_policy if config.budget_policy is not None else BudgetPolicy()
+        remaining_pct = quota_remaining_percent(last_quota)
+        if state.seen_resets:
+            latest_reset = max(state.seen_resets, key=lambda pair: (pair[1], pair[0]))
+            reset_cycle = f"{config.provider}:{active_codex_profile}:{latest_reset[0]}:{latest_reset[1]}"
+        else:
+            reset_cycle = f"{config.provider}:{active_codex_profile}:{last_quota.primary.resets_at}"
+        deliver_now = time.time()
+        ordered_signal_targets = (
+            sort_targets_by_priority(signal_targets, active_budget)
+            if active_budget.target_priorities
+            else signal_targets
+        )
+        admitted_total = 0
+        admitted_by_project: dict[str, int] = {}
         prepared_deliveries: dict[str, tuple[Target, Target, str]] = {}
         ready_targets: list[Target] = []
-        for target in signal_targets:
+        for target in ordered_signal_targets:
             if stop.is_set():
                 break
             if target.key in state.delivered:
                 continue
             message = config.continue_prompt
             delivery_target = target
+            target_budget = active_budget
             if config.settings_provider is not None:
                 # One atomic settings read supplies both inherited text and
                 # the matching target override/token. Routing, actions and
@@ -656,6 +722,9 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     raw_limit = getattr(saved, "max_concurrent_deliveries", None)
                     if raw_limit is not None:
                         live_max_concurrent = raw_limit
+                    if config.budget_policy is None and callable(getattr(saved, "effective_budget_policy", None)):
+                        target_budget = saved.effective_budget_policy()
+                        active_budget = target_budget
                     monitored_keys = {t.key for t in saved.monitored_targets(config.provider)}
                     latest = next((t for t in saved.targets() if t.key == target.key), None)
                 except (OSError, ValueError, RuntimeError) as exc:
@@ -686,6 +755,20 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     state.in_flight = None
                     checkpoint()
                     continue
+            budget_decision = None
+            project_key = str(target.project_name or "").strip()
+            if not target_budget.is_default:
+                budget_decision = evaluate_budget(
+                    target_budget,
+                    target=target,
+                    quota_remaining_percent=remaining_pct,
+                    reset_cycle=reset_cycle,
+                    now=deliver_now,
+                    pending_reset=admitted_total,
+                    pending_daily=admitted_total,
+                    pending_weekly=admitted_total,
+                    pending_project_daily=admitted_by_project.get(project_key, 0),
+                )
             from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
             gate = evaluate_execution_gate(
                 ExecutionContext(
@@ -693,6 +776,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     action="goal" if target.send_goal and not target.send_prompt else "prompt",
                     quota_known=True,
                     current_profile=config.profile if active_codex_profile else "",
+                    budget_decision=budget_decision,
                 )
             )
             if not gate.allowed:
@@ -717,15 +801,23 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 status(f"{target_label(result.target)} [{result.target.id}]: {append_status(result.detail, result.target)}")
                 state.progress = observation("delivering")
                 continue
+            admitted_total += 1
+            if project_key:
+                admitted_by_project[project_key] = admitted_by_project.get(project_key, 0) + 1
             prepared_deliveries[target.key] = (target, delivery_target, message)
             ready_targets.append(target)
 
         if ready_targets:
-            policy = config.concurrency_policy or (
-                ConcurrencyPolicy.from_max_concurrent(live_max_concurrent)
-                if live_max_concurrent is not None
-                else ConcurrencyPolicy()
-            )
+            if active_budget.target_priorities:
+                ready_targets = sort_targets_by_priority(ready_targets, active_budget)
+            if config.concurrency_policy is not None:
+                policy = config.concurrency_policy
+            elif active_budget.max_concurrency is not None:
+                policy = ConcurrencyPolicy.from_max_concurrent(active_budget.max_concurrency)
+            elif live_max_concurrent is not None:
+                policy = ConcurrencyPolicy.from_max_concurrent(live_max_concurrent)
+            else:
+                policy = ConcurrencyPolicy()
             coordinator = DeliveryCoordinator(policy)
             state_lock = threading.Lock()
             active_in_flight: dict[str, tuple[str, str, str]] = {}
@@ -790,6 +882,15 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     return DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
 
             def _record_ready_result(target: Target, result: DeliveryResult) -> None:
+                if result.outcome in (DeliveryOutcome.ACCEPTED, DeliveryOutcome.UNCERTAIN):
+                    try:
+                        record_budget_event(
+                            target=result.target,
+                            action="goal" if target.send_goal and not target.send_prompt else "prompt",
+                            reset_cycle=reset_cycle,
+                        )
+                    except (OSError, sqlite3.Error):
+                        pass
                 with state_lock:
                     completed = set(state.completed_actions.get(target.key, [])) | set(result.completed_actions)
                     state.completed_actions[target.key] = sorted(completed)

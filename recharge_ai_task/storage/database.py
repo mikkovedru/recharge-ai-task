@@ -23,7 +23,7 @@ from ..fs_security import (
 
 _log = logging.getLogger("recharge-ai-task.storage")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _UNIFIED_STORE_TAG = "recharge_unified"
 _UNIFIED_SCHEMA_TAG = "recharge_unified_schema"
 _MIGRATION_BASE_SCHEMA = "0001_unified_schema"
@@ -31,6 +31,7 @@ _MIGRATION_LEGACY_IMPORT = "0002_legacy_import"
 _MIGRATION_IDEMPOTENCY = "0003_idempotency_keys"
 _MIGRATION_RETRY_RECORDS = "0004_retry_records"
 _MIGRATION_STORE_REVISIONS = "0005_store_revisions"
+_MIGRATION_BUDGET_EVENTS = "0006_budget_events"
 
 _SCOPED_WATCH_STATE_RE = re.compile(
     r"^watch-state-([a-z0-9_]+)-([a-z0-9_]+)-([0-9a-f]{16})\.json$",
@@ -248,6 +249,18 @@ _SCHEMA_DDL: tuple[str, ...] = (
         revision INTEGER NOT NULL DEFAULT 0,
         updated_at REAL NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS budget_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at REAL NOT NULL,
+        provider TEXT NOT NULL DEFAULT '',
+        profile TEXT NOT NULL DEFAULT '',
+        project_name TEXT NOT NULL DEFAULT '',
+        target_key TEXT NOT NULL,
+        action TEXT NOT NULL DEFAULT 'prompt',
+        reset_cycle TEXT NOT NULL DEFAULT ''
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_budget_events_time ON budget_events(created_at, provider, project_name)",
+    "CREATE INDEX IF NOT EXISTS idx_budget_events_cycle ON budget_events(reset_cycle, created_at)",
 )
 
 _REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
@@ -279,6 +292,7 @@ _REQUIRED_TABLES = frozenset({
     "idempotency_keys",
     "retry_records",
     "store_revisions",
+    "budget_events",
 })
 
 
@@ -346,6 +360,10 @@ def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
         (_MIGRATION_STORE_REVISIONS, time.time()),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES (?, ?)",
+        (_MIGRATION_BUDGET_EVENTS, time.time()),
     )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

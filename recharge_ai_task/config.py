@@ -189,6 +189,7 @@ class AppConfig:
     log_privacy_level: str = "standard"
     retention_policy: dict | None = None
     max_concurrent_deliveries: int = 2
+    budget_policy: dict | None = None
 
     @classmethod
     def _from_dict(cls, data: dict) -> AppConfig:
@@ -230,6 +231,7 @@ class AppConfig:
             log_privacy_level=normalize_log_privacy_level(data.get("log_privacy_level")),
             retention_policy=data.get("retention_policy") if isinstance(data.get("retention_policy"), dict) else None,
             max_concurrent_deliveries=normalize_max_concurrent_deliveries(data.get("max_concurrent_deliveries", 2)),
+            budget_policy=data.get("budget_policy") if isinstance(data.get("budget_policy"), dict) else None,
         )
 
     @classmethod
@@ -328,6 +330,10 @@ class AppConfig:
     def effective_retention_policy(self):
         from .storage.retention import RetentionPolicy
         return RetentionPolicy.from_dict(self.retention_policy)
+
+    def effective_budget_policy(self):
+        from .scheduler.budgets import BudgetPolicy
+        return BudgetPolicy.from_dict(self.budget_policy)
 
     def window_titles(self) -> tuple[str, ...]:
         if self.desktop_window_titles:

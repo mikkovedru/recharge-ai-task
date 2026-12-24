@@ -7,6 +7,7 @@ from enum import Enum
 import os
 
 from .. import session_catalog
+from .budgets import BudgetDecision
 from ..domain.errors import UnsupportedCapability
 from ..domain.statuses import TaskStatus, parse_task_status
 from ..provider_registry import provider_capabilities
@@ -28,6 +29,9 @@ class BlockReason(str, Enum):
     CHANGED_PROJECT_PATH = "changed_project_path"
     APPROVAL_REQUIRED = "approval_required"
     SESSION_BUSY = "session_busy"
+    BUDGET_EXCEEDED = "budget_exceeded"
+    QUIET_HOURS = "quiet_hours"
+    QUOTA_RESERVE = "quota_reserve"
 
     def __str__(self) -> str:
         return self.value
@@ -63,6 +67,7 @@ class ExecutionContext:
     active_retry_backoff: bool = False
     retry_detail: str = ""
     require_live_status: bool = False
+    budget_decision: BudgetDecision | None = None
 
 
 _APPROVAL_STATUSES = frozenset({
@@ -175,6 +180,18 @@ def evaluate_execution_gate(ctx: ExecutionContext) -> GateDecision:
     if not ctx.manual and task_state in _BUSY_STATUSES:
         reasons.append(BlockReason.SESSION_BUSY)
         notes.append(f"Chat is busy ({target.task_status}).")
+
+    if not ctx.manual and ctx.budget_decision is not None and not ctx.budget_decision.allowed:
+        if ctx.budget_decision.reason == "quiet_hours":
+            reasons.append(BlockReason.QUIET_HOURS)
+        elif ctx.budget_decision.reason == "quota_reserve":
+            reasons.append(BlockReason.QUOTA_RESERVE)
+        else:
+            reasons.append(BlockReason.BUDGET_EXCEEDED)
+        notes.append(
+            ctx.budget_decision.detail
+            or f"Delivery budget withheld ({ctx.budget_decision.reason})."
+        )
 
     return GateDecision(
         allowed=not reasons,

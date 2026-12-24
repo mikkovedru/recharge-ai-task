@@ -71,7 +71,7 @@ def test_schema_v4_creates_store_revisions_and_upgrades_v3(tmp_path: Path, monke
 
     with closing(open_recharge_db()) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert SCHEMA_VERSION == 4
+        assert SCHEMA_VERSION >= 4
         migrations = {row[0] for row in conn.execute("SELECT name FROM schema_migrations").fetchall()}
         assert "0005_store_revisions" in migrations
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
