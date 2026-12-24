@@ -12,6 +12,7 @@ from .domain.errors import DeliveryUncertain, RechargeError, classify_execution_
 from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import TaskStatus, status_label
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
+from .storage.database import open_recharge_db, recharge_db_path, unified_transaction
 from .targets import Target
 
 _SCHEMA_VERSION = 2
@@ -19,36 +20,7 @@ _QUEUED_CHATS_STORE_TAG = "queued_chats"
 
 
 def _db():
-    db_path = config_dir() / "new-chats.sqlite"
-    if is_sqlite_initialized(_QUEUED_CHATS_STORE_TAG, db_path):
-        return sqlite3.connect(db_path, timeout=5)
-    ensure_private_sqlite(db_path)
-    db = sqlite3.connect(db_path, timeout=5)
-    try:
-        if db.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                if db.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
-                    db.execute("CREATE TABLE IF NOT EXISTS tasks (key TEXT PRIMARY KEY, phase TEXT NOT NULL, actual TEXT, completed TEXT NOT NULL DEFAULT '[]', detail TEXT NOT NULL DEFAULT '', owner INTEGER, owner_created_at REAL, queued_at REAL)")
-                    existing_columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
-                    for column, column_type in (("owner_created_at", "REAL"), ("queued_at", "REAL")):
-                        if column not in existing_columns:
-                            try:
-                                db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {column_type}")
-                            except sqlite3.OperationalError as exc:
-                                if "duplicate column" not in str(exc).lower():
-                                    raise
-                    db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
-    except BaseException:
-        db.close()
-        raise
-    ensure_private_sqlite(db_path)
-    mark_sqlite_initialized(_QUEUED_CHATS_STORE_TAG, db_path)
-    return db
+    return open_recharge_db(recharge_db_path(), timeout=5.0)
 
 
 def _row_to_snapshot(row):
@@ -130,7 +102,7 @@ def queue_chat(request):
         goal_status=status_label(TaskStatus.QUEUED if request.goal else TaskStatus.NO_GOAL),
         last_active_at=now,
         status="Queued — waiting for monitoring and available quota")
-    with closing(_db()) as db, db:
+    with unified_transaction() as db:
         db.execute("INSERT INTO tasks(key,phase,queued_at) VALUES (?,'queued',?)", (target.key, now))
     def _add_target(config: AppConfig) -> None:
         keys = [t.key for t in config.chosen_targets()]

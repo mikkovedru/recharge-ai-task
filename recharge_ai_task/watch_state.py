@@ -1,8 +1,10 @@
 """Atomic recovery checkpoints scoped independently per (mode, provider, profile)."""
+from contextlib import closing
 import hashlib
 import json
 import os
 import tempfile
+import time
 from dataclasses import fields
 from copy import deepcopy
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 from .config import config_dir
 from .fs_security import ensure_private_dir, ensure_private_file
 from .quota import codex_target_profile, normalize_profile_path
+from .storage.database import open_recharge_db, recharge_db_path
 
 
 def codex_profile_worker_key(profile: str) -> str:
@@ -152,11 +155,39 @@ def _read_json_file(path: Path) -> dict:
         raise RuntimeError(f"Cannot read recovery checkpoint {path.name}: {exc}") from exc
 
 
+def _save_scope_db(mode: str, provider: str, canonical_profile: str, data: dict) -> Path:
+    db_path = recharge_db_path()
+    with closing(open_recharge_db(db_path)) as db, db:
+        db.execute(
+            "INSERT OR REPLACE INTO watch_state(mode, provider, profile, payload_json, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (mode, provider, canonical_profile, json.dumps(data), time.time()),
+        )
+    return db_path
+
+
+def _load_scope_db(mode: str, provider: str, canonical_profile: str) -> dict | None:
+    db_path = recharge_db_path()
+    with closing(open_recharge_db(db_path)) as db:
+        row = db.execute(
+            "SELECT payload_json FROM watch_state WHERE mode=? AND provider=? AND profile=?",
+            (mode, provider, canonical_profile),
+        ).fetchone()
+    if row is None:
+        return None
+    try:
+        parsed = json.loads(row[0])
+        return parsed if isinstance(parsed, dict) else None
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError(f"Cannot read recovery checkpoint {mode}/{provider}: {exc}") from exc
+
+
 def save_scope(provider: str, state, profile: str | None = None, *, mode: str = "desktop") -> Path:
-    """Atomically save one (mode, provider, profile) WatchState with 0600 permissions."""
-    path = scope_state_path(provider, profile, mode=mode)
-    _atomic_write_json(path, to_dict(state))
-    return path
+    """Persist one (mode, provider, profile) WatchState in unified ``recharge.sqlite``."""
+    canonical_mode = (mode or "desktop").strip().lower()
+    canonical_provider = (provider or "codex").strip().lower()
+    canonical_profile = scope_profile(canonical_provider, profile)
+    return _save_scope_db(canonical_mode, canonical_provider, canonical_profile, to_dict(state))
 
 
 def load_scope(
@@ -167,9 +198,15 @@ def load_scope(
     legacy_state=None,
     legacy_key: str | None = None,
 ):
-    """Load one (mode, provider, profile) WatchState, optionally migrating from legacy_state."""
+    """Load one (mode, provider, profile) WatchState from ``recharge.sqlite`` or legacy JSON."""
     from .watch import WatchState
-    path = scope_state_path(provider, profile, mode=mode)
+    canonical_mode = (mode or "desktop").strip().lower()
+    canonical_provider = (provider or "codex").strip().lower()
+    canonical_profile = scope_profile(canonical_provider, profile)
+    stored = _load_scope_db(canonical_mode, canonical_provider, canonical_profile)
+    if stored is not None:
+        return from_dict(stored)
+    path = scope_state_path(canonical_provider, canonical_profile, mode=canonical_mode)
     if path.exists():
         return from_dict(_read_json_file(path))
     if legacy_state is not None:
@@ -191,7 +228,7 @@ def load_scope(
 
 
 def save(path_or_config, state):
-    """Save WatchState to an explicit file path or independently per config scope."""
+    """Save WatchState to an explicit file path or independently per config scope in ``recharge.sqlite``."""
     if isinstance(path_or_config, (str, os.PathLike)):
         _atomic_write_json(Path(path_or_config), to_dict(state))
         return
@@ -205,12 +242,19 @@ def save(path_or_config, state):
         return
     if len(scopes) == 1:
         _worker_key, provider, profile = scopes[0]
-        _atomic_write_json(scope_state_path(provider, profile, mode=mode), to_dict(state))
+        _save_scope_db(mode, provider, profile, to_dict(state))
         return
-    for worker_key, provider, profile in scopes:
-        raw = state.provider_states.get(worker_key)
-        if isinstance(raw, dict):
-            _atomic_write_json(scope_state_path(provider, profile, mode=mode), raw)
+    db_path = recharge_db_path()
+    now = time.time()
+    with closing(open_recharge_db(db_path)) as db, db:
+        for worker_key, provider, profile in scopes:
+            raw = state.provider_states.get(worker_key)
+            if isinstance(raw, dict):
+                db.execute(
+                    "INSERT OR REPLACE INTO watch_state(mode, provider, profile, payload_json, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (mode, provider, profile, json.dumps(raw), now),
+                )
 
 
 def from_dict(data):
@@ -248,7 +292,8 @@ def load(path_or_config):
     if not scopes:
         return WatchState()
     missing = any(
-        not scope_state_path(provider, profile, mode=mode).exists()
+        _load_scope_db(mode, provider, profile) is None
+        and not scope_state_path(provider, profile, mode=mode).exists()
         for _worker_key, provider, profile in scopes
     )
     legacy_raw = None

@@ -30,10 +30,11 @@ def test_codex_checkpoint_survives_adding_and_removing_other_providers(tmp_path,
         seen_resets={(300, 1111)},
         expected_reset_at=2222,
     )
-    codex_file = watch_state.scope_state_path("codex", codex_dir, mode="desktop")
+    db_path = watch_state.recharge_db_path()
     watch_state.save(cfg_codex, initial)
-    assert codex_file.exists()
-    assert stat.S_IMODE(codex_file.stat().st_mode) == 0o600
+    assert db_path.exists()
+    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+    assert watch_state.load_scope("codex", codex_dir, mode="desktop").expected_reset_at == 2222
 
     # Adding Claude preserves Codex's checkpoint intact and initializes Claude independently.
     cfg_two = AppConfig(desktop_targets=[codex_target.to_dict(), claude_target.to_dict()])
@@ -82,7 +83,9 @@ def test_codex_profile_a_checkpoint_survives_adding_codex_profile_b(tmp_path, mo
     watch_state.save(cfg_a, state_a)
     path_a = watch_state.scope_state_path("codex", profile_a, mode="desktop")
     path_b = watch_state.scope_state_path("codex", profile_b, mode="desktop")
-    assert path_a != path_b and path_a.exists() and not path_b.exists()
+    assert path_a != path_b
+    assert watch_state.load_scope("codex", profile_a).delivered == {target_a.key}
+    assert watch_state.load_scope("codex", profile_b).delivered == set()
 
     cfg_ab = AppConfig(desktop_targets=[target_a.to_dict(), target_b.to_dict()])
     restored = watch_state.load(cfg_ab)
@@ -98,13 +101,13 @@ def test_codex_profile_a_checkpoint_survives_adding_codex_profile_b(tmp_path, mo
     assert child_a.expected_reset_at == 6000
     assert child_b.pending is False and child_b.delivered == set()
 
-    # Saving child B via WatchConfig writes only profile B's file and leaves profile A intact.
+    # Saving child B via WatchConfig updates only profile B's row and leaves profile A intact.
     child_b.seen_resets.add((10080, 9000))
     child_b_cfg = watch.WatchConfig(provider="codex", profile=str(profile_b), desktop_targets=(target_b,))
-    before_a = path_a.read_bytes()
+    before_a = watch_state.load_scope("codex", profile_a)
     watch_state.save(child_b_cfg, child_b)
-    assert path_b.exists()
-    assert path_a.read_bytes() == before_a
+    assert watch_state.load_scope("codex", profile_a).seen_resets == before_a.seen_resets
+    assert watch_state.load_scope("codex", profile_a).expected_reset_at == before_a.expected_reset_at
     assert watch_state.load_scope("codex", profile_b).seen_resets == {(10080, 9000)}
 
 
@@ -147,14 +150,14 @@ def test_legacy_combined_checkpoint_migrates_to_per_scope_files(tmp_path, monkey
     assert watch_state.from_dict(restored.provider_states["claude"]).seen_resets == {(10080, 999)}
     assert watch_state.from_dict(restored.provider_states["claude"]).delivered == {claude_target.key}
 
-    # Saving persists independent per-scope files with 0600 permissions.
+    # Saving persists independent per-scope rows in private (0600) recharge.sqlite.
     watch_state.save(cfg, restored)
-    assert codex_scope_path.exists() and claude_scope_path.exists()
-    assert stat.S_IMODE(codex_scope_path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(claude_scope_path.stat().st_mode) == 0o600
+    db_path = watch_state.recharge_db_path()
+    assert db_path.exists()
+    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
     assert legacy_path.exists()
 
-    # Removing Claude still loads Codex directly from its own per-scope file.
+    # Removing Claude still loads Codex directly from its own per-scope row.
     cfg_codex = AppConfig(desktop_targets=[codex_target.to_dict()])
     only_codex = watch_state.load(cfg_codex)
     assert only_codex.pending is True

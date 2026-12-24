@@ -1,5 +1,5 @@
 """Per-target policies and durable, process-safe continuation allowances."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 import sqlite3
@@ -17,6 +17,7 @@ from .fs_security import (
     mark_sqlite_initialized,
     read_sqlite_user_version,
 )
+from .storage.database import is_unified_db_initialized, open_recharge_db, recharge_db_path
 
 _SCHEMA_VERSION = 2
 _LEDGER_STORE_TAG = "delivery_ledger"
@@ -118,7 +119,14 @@ class Usage:
 
 class UsageLedger:
     def __init__(self, path=None):
-        self.path = Path(path) if path is not None else config_dir() / "delivery.sqlite"
+        self.path = Path(path) if path is not None else recharge_db_path()
+        self._unified = path is None or self.path.name == "recharge.sqlite"
+        if self._unified:
+            if is_unified_db_initialized(self.path):
+                return
+            with closing(open_recharge_db(self.path, timeout=5.0, verify_schema=True)):
+                pass
+            return
         if is_sqlite_initialized(_LEDGER_STORE_TAG, self.path):
             return
         ensure_private_sqlite(self.path)
@@ -173,9 +181,12 @@ class UsageLedger:
 
     @contextmanager
     def connection(self, timeout=2):
-        if not is_sqlite_initialized(_LEDGER_STORE_TAG, self.path):
-            ensure_private_sqlite(self.path)
-        db = sqlite3.connect(self.path, timeout=timeout)
+        if self._unified:
+            db = open_recharge_db(self.path, timeout=timeout)
+        else:
+            if not is_sqlite_initialized(_LEDGER_STORE_TAG, self.path):
+                ensure_private_sqlite(self.path)
+            db = sqlite3.connect(self.path, timeout=timeout)
         try:
             with db:
                 yield db

@@ -70,24 +70,27 @@ def test_new_config_and_state_paths_are_private_under_022_umask():
 
         target = Target("thread", "t1", "Chat", provider="codex", instance="/tmp/codex")
         followup_queue.add_followup(target, text="Follow up")
-        assert _mode(cfg_dir / "followups.sqlite") == 0o600
+        assert _mode(cfg_dir / "recharge.sqlite") == 0o600
 
         queued_chats.snapshot("missing")
-        assert _mode(cfg_dir / "new-chats.sqlite") == 0o600
+        assert _mode(cfg_dir / "recharge.sqlite") == 0o600
 
         store = pings.PingStore()
         with closing(store._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("SELECT 1").fetchone()
             assert _mode(store.path) == 0o600
             for suffix in ("-wal", "-shm"):
                 sidecar = Path(f"{store.path}{suffix}")
                 assert sidecar.exists()
                 assert _mode(sidecar) == 0o600
+            conn.rollback()
         store.save(pings.PingConfig(id="p1", provider="codex", mode="auto_weekly"))
         assert _mode(store.path) == 0o600
 
         with closing(projects._database()):
             pass
-        assert _mode(cfg_dir / "projects.sqlite") == 0o600
+        assert _mode(cfg_dir / "recharge.sqlite") == 0o600
 
         state_file = cfg_dir / "watch-state" / "state.json"
         watch_state.save(state_file, WatchState())
@@ -152,27 +155,21 @@ def test_existing_loose_sqlite_dbs_and_sidecars_are_tightened_on_access(tmp_path
     assert _mode(custom_delivery.parent) == 0o700
     assert _mode(custom_delivery) == 0o600
 
-    shared_delivery = cfg_dir / "delivery.sqlite"
-    _create_empty_sqlite(shared_delivery)
-    os.chmod(shared_delivery, 0o644)
+    unified_db = cfg_dir / "recharge.sqlite"
     activity.ActivityLog()
-    assert _mode(shared_delivery) == 0o600
+    assert _mode(unified_db) == 0o600
 
-    followups_db = cfg_dir / "followups.sqlite"
-    _create_empty_sqlite(followups_db)
-    os.chmod(followups_db, 0o644)
+    os.chmod(unified_db, 0o644)
     with closing(followup_queue._db()):
         pass
-    assert _mode(followups_db) == 0o600
-    os.chmod(followups_db, 0o644)
+    assert _mode(unified_db) == 0o600
+    os.chmod(unified_db, 0o644)
     assert followup_queue.list_followups() == []
-    assert _mode(followups_db) == 0o600
+    assert _mode(unified_db) == 0o600
 
-    new_chats_db = cfg_dir / "new-chats.sqlite"
-    _create_empty_sqlite(new_chats_db)
-    os.chmod(new_chats_db, 0o644)
+    os.chmod(unified_db, 0o644)
     assert queued_chats.snapshot("missing") is None
-    assert _mode(new_chats_db) == 0o600
+    assert _mode(unified_db) == 0o600
 
     pings_db = cfg_dir / "pings.sqlite"
     store = pings.PingStore(pings_db)
@@ -187,12 +184,10 @@ def test_existing_loose_sqlite_dbs_and_sidecars_are_tightened_on_access(tmp_path
         assert _mode(wal) == 0o600
         assert _mode(shm) == 0o600
 
-    projects_db = cfg_dir / "projects.sqlite"
-    _create_empty_sqlite(projects_db)
-    os.chmod(projects_db, 0o644)
+    os.chmod(unified_db, 0o644)
     with closing(projects._database()):
         pass
-    assert _mode(projects_db) == 0o600
+    assert _mode(unified_db) == 0o600
 
 
 def test_existing_loose_watch_state_and_tray_log_are_tightened_on_access():

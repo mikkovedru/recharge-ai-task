@@ -8,6 +8,7 @@ import uuid
 
 from .config import PROVIDERS, config_dir
 from .fs_security import ensure_private_sqlite
+from .storage.database import open_recharge_db, recharge_db_path
 from .goal_control import NativeGoals
 from .targets import codex_home
 
@@ -33,13 +34,7 @@ def profile_home(profile):
 
 
 def _database():
-    db_path = config_dir() / "projects.sqlite"
-    ensure_private_sqlite(db_path)
-    db = sqlite3.connect(db_path, timeout=5)
-    db.execute("CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, provider TEXT, name TEXT, cwd TEXT)")
-    db.execute("CREATE TABLE IF NOT EXISTS aliases (profile TEXT, legacy TEXT, native TEXT, PRIMARY KEY(profile,legacy))")
-    ensure_private_sqlite(db_path)
-    return db
+    return open_recharge_db(recharge_db_path(), timeout=5.0)
 
 
 def _native(record, home):

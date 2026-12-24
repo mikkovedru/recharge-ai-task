@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .config import PROVIDER_SHORT_NAMES, PROVIDERS, config_dir
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
+from .storage.database import has_store_or_legacy_file, open_recharge_db, recharge_db_path
 
 _SCHEMA_VERSION = 1
 _PINGS_STORE_TAG = "pings"
@@ -388,10 +389,12 @@ class PingStore:
     def path(self) -> Path:
         if self._explicit_path is not None:
             return self._explicit_path
-        return config_dir() / "pings.sqlite"
+        return recharge_db_path()
 
     def _connect(self) -> sqlite3.Connection:
         db_path = self.path
+        if self._explicit_path is None or db_path.name == "recharge.sqlite":
+            return open_recharge_db(db_path, timeout=5.0)
         if is_sqlite_initialized(_PINGS_STORE_TAG, db_path):
             conn = sqlite3.connect(db_path, timeout=5.0)
             conn.row_factory = sqlite3.Row
@@ -423,8 +426,13 @@ class PingStore:
         mark_sqlite_initialized(_PINGS_STORE_TAG, db_path)
         return conn
 
+    def _store_exists(self) -> bool:
+        if self._explicit_path is None or self.path.name == "recharge.sqlite":
+            return has_store_or_legacy_file(self.path, legacy_names=("pings.sqlite",))
+        return self.path.exists()
+
     def list_pings(self, provider: str | None = None, enabled_only: bool = False) -> list[PingConfig]:
-        if not self.path.exists():
+        if not self._store_exists():
             return []
         clauses: list[str] = []
         params: list[object] = []
@@ -439,7 +447,7 @@ class PingStore:
             return [_row_to_ping(row) for row in rows]
 
     def get(self, ping_id: str) -> PingConfig | None:
-        if not self.path.exists():
+        if not self._store_exists():
             return None
         with closing(self._connect()) as db:
             row = db.execute("SELECT * FROM pings WHERE id=?", (ping_id,)).fetchone()

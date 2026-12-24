@@ -178,12 +178,7 @@ class AppConfig:
     log_privacy_level: str = "standard"
 
     @classmethod
-    def load(cls) -> AppConfig:
-        path = config_path()
-        if not path.exists():
-            return cls()
-        ensure_private_file(path)
-        data = json.loads(path.read_text(encoding="utf-8"))
+    def _from_dict(cls, data: dict) -> AppConfig:
         prompt = str(data.get("continue_prompt", DEFAULT_CONTINUE_PROMPT))
         if prompt == LEGACY_CONTINUE_PROMPT or prompt == "Continue" and not data.get("continue_prompt_version"):
             prompt = DEFAULT_CONTINUE_PROMPT
@@ -221,6 +216,51 @@ class AppConfig:
             chat_provider_filter=data.get("chat_provider_filter") if data.get("chat_provider_filter") in ("all", *PROVIDERS) else "all",
             log_privacy_level=normalize_log_privacy_level(data.get("log_privacy_level")),
         )
+
+    @classmethod
+    def load(cls) -> AppConfig:
+        path = config_path()
+        if not path.exists():
+            return cls()
+        ensure_private_file(path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return cls._from_dict(data if isinstance(data, dict) else {})
+
+    def export_json(self, path: str | Path) -> Path:
+        """Atomically export this configuration to a private JSON file (``0600``)."""
+        target = Path(path)
+        ensure_private_dir(target.parent)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=target.parent,
+                prefix="config-export-",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                json.dump(asdict(self), stream, ensure_ascii=False, indent=2)
+            ensure_private_file(temporary)
+            os.replace(temporary, target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return target
+
+    @classmethod
+    def import_json(cls, path: str | Path, *, save: bool = True) -> AppConfig:
+        """Load configuration from a JSON export file and optionally persist it."""
+        source = Path(path)
+        ensure_private_file(source)
+        data = json.loads(source.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Configuration import file must contain a JSON object")
+        config = cls._from_dict(data)
+        if save:
+            config.save()
+        return config
 
     @classmethod
     def update(cls, mutator: Callable[[AppConfig], None] | None = None, **fields) -> AppConfig:

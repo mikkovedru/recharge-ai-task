@@ -330,8 +330,8 @@ def bench_sqlite_repeated_init_and_read(iterations: int, scale: Scale) -> Benchm
         cfg_dir = Path(tmp) / "config"
         cfg_dir.mkdir(parents=True, exist_ok=True)
         codex_home = Path(tmp) / "codex"
-        delivery_db = cfg_dir / "delivery.sqlite"
-        pings_db = cfg_dir / "pings.sqlite"
+        delivery_db = cfg_dir / "recharge.sqlite"
+        pings_db = cfg_dir / "recharge.sqlite"
 
         with _isolated_env({"RECHARGE_AI_TASK_CONFIG_DIR": str(cfg_dir)}):
             targets = [_make_codex_target(codex_home, i) for i in range(scale.sqlite_targets)]
@@ -411,7 +411,7 @@ def bench_target_normalization_200(iterations: int, scale: Scale) -> BenchmarkRe
         cfg_dir = Path(tmp) / "config"
         cfg_dir.mkdir(parents=True, exist_ok=True)
         codex_home = Path(tmp) / "codex"
-        delivery_db = cfg_dir / "delivery.sqlite"
+        delivery_db = cfg_dir / "recharge.sqlite"
 
         with _isolated_env({"RECHARGE_AI_TASK_CONFIG_DIR": str(cfg_dir)}):
             ledger = delivery_policy.UsageLedger(delivery_db)

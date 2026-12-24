@@ -21,6 +21,7 @@ from .domain.errors import (
 from .domain.outcomes import DeliveryOutcome
 from .domain.statuses import GOAL_STOPPED_STATUSES, TaskStatus, parse_task_status
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
+from .storage.database import has_store_or_legacy_file, open_recharge_db, recharge_db_path
 
 _NATIVE_QUEUE_BLOCKED_GOAL_STATUSES = GOAL_STOPPED_STATUSES | frozenset({TaskStatus.ERROR})
 
@@ -130,59 +131,15 @@ def provider_queue_capability(target) -> QueueCapability:
 
 
 def _db_path() -> Path:
-    return config_dir() / "followups.sqlite"
+    return recharge_db_path()
+
+
+def _store_exists() -> bool:
+    return has_store_or_legacy_file(_db_path(), legacy_names=("followups.sqlite",))
 
 
 def _db() -> sqlite3.Connection:
-    db_path = _db_path()
-    if is_sqlite_initialized(_FOLLOWUPS_STORE_TAG, db_path):
-        db = sqlite3.connect(db_path, timeout=5)
-        db.row_factory = sqlite3.Row
-        return db
-    ensure_private_sqlite(db_path)
-    db = sqlite3.connect(db_path, timeout=5)
-    try:
-        db.row_factory = sqlite3.Row
-        if db.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                if db.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION:
-                    db.execute("""CREATE TABLE IF NOT EXISTS followups (
-                        id TEXT PRIMARY KEY,
-                        target_key TEXT NOT NULL,
-                        provider TEXT NOT NULL,
-                        kind TEXT NOT NULL,
-                        trigger TEXT NOT NULL,
-                        text TEXT NOT NULL,
-                        delivery_mode TEXT NOT NULL,
-                        position INTEGER NOT NULL,
-                        status TEXT NOT NULL,
-                        native_id TEXT NOT NULL DEFAULT '',
-                        detail TEXT NOT NULL DEFAULT '',
-                        created_at REAL NOT NULL,
-                        updated_at REAL NOT NULL,
-                        dispatched_at REAL,
-                        owner_pid INTEGER,
-                        owner_created_at REAL
-                    )""")
-                    if "owner_created_at" not in {row[1] for row in db.execute("PRAGMA table_info(followups)")}:
-                        try:
-                            db.execute("ALTER TABLE followups ADD COLUMN owner_created_at REAL")
-                        except sqlite3.OperationalError as exc:
-                            if "duplicate column" not in str(exc).lower():
-                                raise
-                    db.execute("CREATE INDEX IF NOT EXISTS idx_followups_target_pos ON followups(target_key, position, created_at)")
-                    db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
-    except BaseException:
-        db.close()
-        raise
-    ensure_private_sqlite(db_path)
-    mark_sqlite_initialized(_FOLLOWUPS_STORE_TAG, db_path)
-    return db
+    return open_recharge_db(_db_path(), timeout=5.0)
 
 
 def _row_to_item(row: sqlite3.Row) -> FollowUpItem:
@@ -252,7 +209,7 @@ def _normalize_fields(target, *, kind: str, text: str, trigger: str, delivery_mo
 
 
 def list_followups(target_key: str | None = None, *, pending_only: bool = False) -> list[FollowUpItem]:
-    if not _db_path().exists():
+    if not _store_exists():
         return []
     with closing(_db()) as db, db:
         _recover_dead_claims(db)
@@ -272,7 +229,7 @@ def list_followups(target_key: str | None = None, *, pending_only: bool = False)
 
 
 def get_followup(item_id: str) -> FollowUpItem | None:
-    if not _db_path().exists():
+    if not _store_exists():
         return None
     with closing(_db()) as db, db:
         _recover_dead_claims(db)
@@ -282,7 +239,7 @@ def get_followup(item_id: str) -> FollowUpItem | None:
 
 def pending_counts() -> dict[str, int]:
     """Return count of active (queued / dispatching / native_queued) items per target_key."""
-    if not _db_path().exists():
+    if not _store_exists():
         return {}
     with closing(_db()) as db, db:
         _recover_dead_claims(db)
@@ -295,7 +252,7 @@ def pending_counts() -> dict[str, int]:
 
 def pending_target_keys() -> set[str]:
     """Return target keys that have at least one queued item still needing monitoring."""
-    if not _db_path().exists():
+    if not _store_exists():
         return set()
     with closing(_db()) as db, db:
         _recover_dead_claims(db)
@@ -306,7 +263,7 @@ def pending_target_keys() -> set[str]:
 
 
 def has_pending_followups(target_key: str) -> bool:
-    if not _db_path().exists():
+    if not _store_exists():
         return False
     with closing(_db()) as db, db:
         _recover_dead_claims(db)
@@ -471,7 +428,7 @@ def stop_tracking_followup(item_id: str) -> bool:
 
 def clear_finished(target_key: str) -> int:
     """Remove completed or failed follow-up history rows for one target."""
-    if not _db_path().exists():
+    if not _store_exists():
         return 0
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -530,7 +487,7 @@ def _finish_item(
 
 
 def _last_dispatched_at(target_key: str) -> float | None:
-    if not _db_path().exists():
+    if not _store_exists():
         return None
     with closing(_db()) as db:
         row = db.execute(
@@ -951,7 +908,7 @@ def process_followups(
     """Check monitored targets with queued follow-ups and dispatch at most one ready item per chat."""
     from .session_catalog import quota_profile_matches
 
-    if not _db_path().exists():
+    if not _store_exists():
         return []
     outcomes: list[DispatchOutcome] = []
     now = time.time()

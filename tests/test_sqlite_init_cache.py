@@ -10,6 +10,7 @@ import stat
 import pytest
 
 from recharge_ai_task import delivery_policy, followup_queue, fs_security, pings, queued_chats
+from recharge_ai_task.storage import database as unified_db
 
 
 _FORBIDDEN_INIT_TOKENS = (
@@ -84,11 +85,11 @@ def test_followups_fast_path_skips_ddl_and_reads_under_write_lock(monkeypatch, t
     assert followup_queue.list_followups() == []
     with closing(followup_queue._db()):
         pass
-    assert _user_version(db_path) == followup_queue._SCHEMA_VERSION
+    assert _user_version(db_path) == unified_db.SCHEMA_VERSION
 
     real_connect = sqlite3.connect
     statements: list[str] = []
-    _trace_connect(monkeypatch, followup_queue, statements)
+    _trace_connect(monkeypatch, unified_db, statements)
 
     with closing(real_connect(db_path, timeout=0.2, isolation_level=None)) as writer:
         writer.execute("BEGIN IMMEDIATE")
@@ -127,13 +128,13 @@ def test_pings_fast_path_skips_wal_pragma_and_ddl_under_write_lock(monkeypatch, 
 def test_queued_chats_fast_path_skips_ddl_and_reads_under_write_lock(monkeypatch, tmp_path):
     cfg_dir = tmp_path / "cfg"
     monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(cfg_dir))
-    db_path = cfg_dir / "new-chats.sqlite"
+    db_path = cfg_dir / "recharge.sqlite"
     assert queued_chats.snapshot("missing") is None
-    assert _user_version(db_path) == queued_chats._SCHEMA_VERSION
+    assert _user_version(db_path) == unified_db.SCHEMA_VERSION
 
     real_connect = sqlite3.connect
     statements: list[str] = []
-    _trace_connect(monkeypatch, queued_chats, statements)
+    _trace_connect(monkeypatch, unified_db, statements)
 
     with closing(real_connect(db_path, timeout=0.2, isolation_level=None)) as writer:
         writer.execute("BEGIN IMMEDIATE")
@@ -150,9 +151,8 @@ def test_cold_cache_on_initialized_dbs_skips_ddl_and_write_locks(monkeypatch, tm
     cfg_dir = tmp_path / "cfg"
     monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(cfg_dir))
     delivery_db = cfg_dir / "delivery.sqlite"
-    followups_db = cfg_dir / "followups.sqlite"
     pings_db = cfg_dir / "pings.sqlite"
-    chats_db = cfg_dir / "new-chats.sqlite"
+    recharge_db = cfg_dir / "recharge.sqlite"
 
     delivery_policy.UsageLedger(delivery_db)
     with closing(followup_queue._db()):
@@ -185,8 +185,8 @@ def test_cold_cache_on_initialized_dbs_skips_ddl_and_write_locks(monkeypatch, tm
             assert token not in upper, f"Unexpected write/DDL statement on cold ledger init: {stmt!r}"
 
     followup_stmts: list[str] = []
-    monkeypatch.setattr(followup_queue.sqlite3, "connect", traced_for(followup_stmts))
-    with closing(real_connect(followups_db, timeout=0.2, isolation_level=None)) as writer:
+    monkeypatch.setattr(unified_db.sqlite3, "connect", traced_for(followup_stmts))
+    with closing(real_connect(recharge_db, timeout=0.2, isolation_level=None)) as writer:
         writer.execute("BEGIN IMMEDIATE")
         try:
             assert followup_queue.list_followups() == []
@@ -205,8 +205,8 @@ def test_cold_cache_on_initialized_dbs_skips_ddl_and_write_locks(monkeypatch, tm
     _assert_no_init_ddl(ping_stmts)
 
     chat_stmts: list[str] = []
-    monkeypatch.setattr(queued_chats.sqlite3, "connect", traced_for(chat_stmts))
-    with closing(real_connect(chats_db, timeout=0.2, isolation_level=None)) as writer:
+    monkeypatch.setattr(unified_db.sqlite3, "connect", traced_for(chat_stmts))
+    with closing(real_connect(recharge_db, timeout=0.2, isolation_level=None)) as writer:
         writer.execute("BEGIN IMMEDIATE")
         try:
             assert queued_chats.snapshot("missing") is None
@@ -250,9 +250,8 @@ def test_replaced_inode_invalidates_cache_and_reinitializes(monkeypatch, tmp_pat
     cfg_dir = tmp_path / "cfg"
     monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(cfg_dir))
     delivery_db = cfg_dir / "delivery.sqlite"
-    followups_db = cfg_dir / "followups.sqlite"
     pings_db = cfg_dir / "pings.sqlite"
-    chats_db = cfg_dir / "new-chats.sqlite"
+    recharge_db = cfg_dir / "recharge.sqlite"
 
     delivery_policy.UsageLedger(delivery_db)
     with closing(followup_queue._db()):
@@ -261,7 +260,7 @@ def test_replaced_inode_invalidates_cache_and_reinitializes(monkeypatch, tmp_pat
         pass
     assert queued_chats.snapshot("missing") is None
 
-    for path in (delivery_db, followups_db, pings_db, chats_db):
+    for path in (delivery_db, pings_db, recharge_db):
         _replace_with_fresh_sqlite_inode(path)
 
     ledger = delivery_policy.UsageLedger(delivery_db)
@@ -269,7 +268,7 @@ def test_replaced_inode_invalidates_cache_and_reinitializes(monkeypatch, tmp_pat
     assert _user_version(delivery_db) == delivery_policy._SCHEMA_VERSION
 
     assert followup_queue.list_followups() == []
-    assert _user_version(followups_db) == followup_queue._SCHEMA_VERSION
+    assert _user_version(recharge_db) == unified_db.SCHEMA_VERSION
 
     assert pings.PingStore(pings_db).list_pings() == []
     assert _user_version(pings_db) == pings._SCHEMA_VERSION
@@ -277,7 +276,7 @@ def test_replaced_inode_invalidates_cache_and_reinitializes(monkeypatch, tmp_pat
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
 
     assert queued_chats.snapshot("missing") is None
-    assert _user_version(chats_db) == queued_chats._SCHEMA_VERSION
+    assert _user_version(recharge_db) == unified_db.SCHEMA_VERSION
 
 
 def test_legacy_user_version_zero_migrates_and_sets_version(monkeypatch, tmp_path):
@@ -312,8 +311,9 @@ def test_legacy_user_version_zero_migrates_and_sets_version(monkeypatch, tmp_pat
         conn.commit()
     assert _user_version(followups_db) == 0
     assert followup_queue.list_followups() == []
-    assert _user_version(followups_db) == followup_queue._SCHEMA_VERSION
-    with closing(sqlite3.connect(followups_db)) as conn:
+    recharge_db = cfg_dir / "recharge.sqlite"
+    assert _user_version(recharge_db) == unified_db.SCHEMA_VERSION
+    with closing(sqlite3.connect(recharge_db)) as conn:
         assert "owner_created_at" in {r[1] for r in conn.execute("PRAGMA table_info(followups)")}
 
     pings_db = cfg_dir / "pings.sqlite"
@@ -335,8 +335,8 @@ def test_legacy_user_version_zero_migrates_and_sets_version(monkeypatch, tmp_pat
         conn.commit()
     assert _user_version(chats_db) == 0
     assert queued_chats.snapshot("missing") is None
-    assert _user_version(chats_db) == queued_chats._SCHEMA_VERSION
-    with closing(sqlite3.connect(chats_db)) as conn:
+    assert _user_version(recharge_db) == unified_db.SCHEMA_VERSION
+    with closing(sqlite3.connect(recharge_db)) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         assert {"owner_created_at", "queued_at"}.issubset(cols)
 

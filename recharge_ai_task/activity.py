@@ -1,6 +1,7 @@
 """Shared, bounded delivery history with privacy controls, redaction, rotation, and diagnostics."""
 from __future__ import annotations
 
+from contextlib import closing
 import datetime as dt
 from enum import Enum
 import hashlib
@@ -16,6 +17,7 @@ import time
 from . import __version__
 from .config import AppConfig, LOG_PRIVACY_LEVELS, PROVIDERS, config_dir, normalize_log_privacy_level
 from .fs_security import ensure_private_file, ensure_private_sqlite
+from .storage.database import is_unified_db_initialized, open_recharge_db, recharge_db_path
 
 _log = logging.getLogger("recharge-ai-task.activity")
 
@@ -200,10 +202,17 @@ def rotate_log_file(path: Path, *, max_bytes: int = 2_000_000, backups: int = 3)
 
 
 class ActivityLog:
-    def __init__(self):
-        self.path = config_dir() / "delivery.sqlite"
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path is not None else recharge_db_path()
+        self._unified = path is None or self.path.name == "recharge.sqlite"
+        if self._unified:
+            if is_unified_db_initialized(self.path):
+                return
+            with closing(open_recharge_db(self.path, timeout=2)):
+                pass
+            return
         ensure_private_sqlite(self.path)
-        with sqlite3.connect(self.path, timeout=2) as db:
+        with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS activity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL NOT NULL,
                 title TEXT NOT NULL, source TEXT NOT NULL, action TEXT NOT NULL,
@@ -224,13 +233,20 @@ class ActivityLog:
                         raise
         ensure_private_sqlite(self.path)
 
+    def _connect(self) -> sqlite3.Connection:
+        if self._unified:
+            return open_recharge_db(self.path, timeout=2)
+        conn = sqlite3.connect(self.path, timeout=2)
+        conn.row_factory = sqlite3.Row
+        return conn
+
     def record(self, target, source, action, status, detail="", message="", *, privacy_level=None):
         level = _resolve_privacy_level(privacy_level)
         safe_title = redact_secrets(target.title or "")
         safe_project = redact_secrets(target.project_name or "")
         safe_detail = sanitize_detail(detail)
         safe_message = sanitize_message(message, level)
-        with sqlite3.connect(self.path, timeout=2) as db:
+        with closing(self._connect()) as db, db:
             db.execute(
                 "INSERT INTO activity(created,title,source,action,status,detail,message,project_name,provider) VALUES (?,?,?,?,?,?,?,?,?)",
                 (time.time(), safe_title, source, action, status, safe_detail, safe_message, safe_project, target.provider),
@@ -238,8 +254,7 @@ class ActivityLog:
             db.execute("DELETE FROM activity WHERE id <= (SELECT MAX(id)-1000 FROM activity)")
 
     def read(self, after=0, limit=200):
-        with sqlite3.connect(self.path, timeout=2) as db:
-            db.row_factory = sqlite3.Row
+        with closing(self._connect()) as db:
             if not after:
                 rows = db.execute("SELECT * FROM (SELECT * FROM activity ORDER BY id DESC LIMIT ?) ORDER BY id", (limit,))
             else:
@@ -270,12 +285,15 @@ def _load_config_dict(root: Path) -> dict:
 
 
 def _read_activity_rows(root: Path, limit: int) -> list[dict]:
-    db_path = root / "delivery.sqlite"
-    if limit <= 0 or not db_path.is_file():
+    if limit <= 0:
+        return []
+    candidates = (root / "recharge.sqlite", root / "delivery.sqlite")
+    db_path = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if db_path is None:
         return []
     ensure_private_sqlite(db_path)
     try:
-        with sqlite3.connect(db_path, timeout=2) as db:
+        with closing(sqlite3.connect(db_path, timeout=2)) as db:
             db.row_factory = sqlite3.Row
             exists = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity'"

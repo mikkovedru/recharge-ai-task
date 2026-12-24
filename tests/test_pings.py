@@ -268,7 +268,7 @@ def test_ping_store_uses_config_dir_by_default(tmp_path, monkeypatch):
     cfg = tmp_path / "custom-config"
     monkeypatch.setenv("RECHARGE_AI_TASK_CONFIG_DIR", str(cfg))
     store = PingStore()
-    assert store.path == cfg / "pings.sqlite"
+    assert store.path == cfg / "recharge.sqlite"
     saved = store.save(PingConfig(id="", provider="claude"))
     assert store.get(saved.id) == saved
 
