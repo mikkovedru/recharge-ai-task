@@ -7,9 +7,14 @@ from dataclasses import dataclass, replace
 from enum import Enum
 import time
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from ..config import AppConfig
 from ..domain.outcomes import DeliveryOutcome
+
+if TYPE_CHECKING:
+    from ..storage.retry_records import RetryRecord
+    from ..targets import Target
 
 
 class TaskOperationKind(str, Enum):
@@ -154,7 +159,7 @@ class ScheduledTask:
 
 
 def _resolve_new_chat_task(
-    target,
+    target: Target,
     snap: dict | None,
     *,
     grace_seconds: int,
@@ -206,7 +211,7 @@ def _resolve_new_chat_task(
 
 
 def _resolve_recovery_state(
-    retry,
+    retry: RetryRecord | None,
     *,
     reset_at: float | None,
     grace_seconds: int,

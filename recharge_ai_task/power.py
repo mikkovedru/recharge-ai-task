@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import TracebackType
 from typing import Any
 
 import psutil
@@ -324,7 +325,12 @@ class SuspendInhibitor:
             self._proc = None
         return self
 
-    def __exit__(self, _exc_type, _exc, _tb) -> None:
+    def __exit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        _exc: BaseException | None,
+        _tb: TracebackType | None,
+    ) -> None:
         proc = self._proc
         self._proc = None
         if proc is None:

@@ -36,6 +36,9 @@ jobs:
             pip install -e ".[tray,dev]"
           fi
 
+      - name: Run static quality checks
+        run: python scripts/check_quality.py
+
       - name: Run tests
         env:
           PYSTRAY_BACKEND: dummy

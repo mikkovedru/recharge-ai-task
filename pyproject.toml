@@ -22,6 +22,17 @@ dependencies = ["websocket-client>=1.8", "psutil>=6.0", "python-xlib>=0.33; sys_
 windows = ["pywinpty>=2.0.15; sys_platform == 'win32'"]
 tray = ["pystray>=0.19.5", "Pillow>=10.0.0"]
 dev = ["pytest>=8.0", "pyinstaller>=6.0", "markdown-it-py>=3.0", "PyYAML>=6.0"]
+quality = [
+  "ruff>=0.8",
+  "pyright>=1.1.380",
+  "mypy>=1.13",
+  "coverage[toml]>=7.6",
+  "hypothesis>=6.98",
+  "bandit>=1.7",
+  "pip-audit>=2.7",
+  "radon>=6.0",
+  "pytest-xdist>=3.6",
+]
 all = ["recharge-ai-task[windows,tray]"]
 
 [project.urls]
@@ -41,3 +52,75 @@ recharge_ai_task = ["locales/*.json", "assets/*.png", "assets/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "S"]
+ignore = [
+  "E501",  # Managed separately during progressive adoption.
+  "S101",  # Assertions are used in tests and internal invariants.
+  "S603",  # Subprocess calls use explicit argv lists (no shell=True).
+  "S607",  # Known local CLI executables are resolved on PATH when configured.
+  "S608",  # SQLite queries use parameterized values; dynamic names are internal constants.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B011", "E701", "E702", "E731"]
+"scripts/**" = ["S603", "S607"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_unused_ignores = true
+check_untyped_defs = true
+ignore_missing_imports = true
+warn_redundant_casts = true
+pretty = true
+
+[[tool.mypy.overrides]]
+module = [
+  "recharge_ai_task.domain.*",
+  "recharge_ai_task.storage.*",
+  "recharge_ai_task.scheduler.*",
+  "recharge_ai_task.provider_registry",
+  "recharge_ai_task.power",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+warn_return_any = true
+
+[tool.pyright]
+pythonVersion = "3.10"
+typeCheckingMode = "basic"
+include = ["recharge_ai_task"]
+exclude = ["**/__pycache__", ".venv", "build", "dist"]
+strict = [
+  "recharge_ai_task/domain",
+  "recharge_ai_task/storage",
+  "recharge_ai_task/scheduler",
+  "recharge_ai_task/provider_registry.py",
+  "recharge_ai_task/power.py",
+]
+
+[tool.coverage.run]
+source = ["recharge_ai_task"]
+branch = true
+omit = ["tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+
+[tool.bandit]
+exclude_dirs = ["tests", "scripts"]
+skips = [
+  "B101",  # Assertions for internal invariants.
+  "B404",  # subprocess import is required for local CLI/quota integration.
+  "B603",  # Explicit argv subprocess execution (shell=True is forbidden).
+  "B607",  # Local CLI executables resolved via PATH/configured locations.
+  "B608",  # Parameterized SQLite statements with fixed internal table/column names.
+]
