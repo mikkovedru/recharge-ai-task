@@ -271,6 +271,45 @@ class ActivityLog:
                 rows = db.execute("SELECT * FROM activity WHERE id>? ORDER BY id LIMIT ?", (after, limit))
             return [dict(row) for row in rows]
 
+    def query(
+        self,
+        *,
+        provider: str = "",
+        project_name: str = "",
+        session: str = "",
+        action: str = "",
+        status: str = "",
+        limit: int = 500,
+    ) -> list[dict]:
+        """Return newest-first activity rows matching optional parameterized filters."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if provider and provider.strip().lower() != "all":
+            clauses.append("LOWER(provider) = ?")
+            params.append(provider.strip().lower())
+        if project_name and project_name.strip().lower() != "all":
+            clauses.append("project_name = ?")
+            params.append(project_name)
+        if session and session.strip():
+            escaped = session.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("LOWER(title) LIKE ? ESCAPE '\\'")
+            params.append(f"%{escaped}%")
+        if action and action.strip().lower() != "all":
+            clauses.append("LOWER(action) = ?")
+            params.append(action.strip().lower())
+        if status and status.strip().lower() != "all":
+            clauses.append("LOWER(status) = ?")
+            params.append(status.strip().lower())
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        safe_limit = max(1, min(5000, int(limit)))
+        params.append(safe_limit)
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                f"SELECT * FROM activity{where} ORDER BY id DESC LIMIT ?",
+                params,
+            )
+            return [dict(row) for row in rows]
+
 
 def record(target, source, action, status, detail="", message="", *, privacy_level=None):
     # Logging trouble must not replace the actual delivery result.

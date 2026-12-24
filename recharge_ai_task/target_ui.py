@@ -248,11 +248,14 @@ class TargetPicker(Gtk.Window):
         self.timeline_button.set_always_show_image(True)
         self.timeline_button.set_tooltip_text("Show upcoming operations timeline (Ctrl+Shift+T)")
         self.timeline_button.connect("clicked", self.open_timeline)
-        self.timeline_button.set_halign(Gtk.Align.START)
-        quota_actions_row = Gtk.Box(spacing=6)
-        quota_actions_row.pack_start(self.quota_button, False, False, 0)
-        quota_actions_row.pack_start(self.timeline_button, False, False, 0)
-        self.monitoring_column.pack_start(quota_actions_row, False, False, 0)
+        self.timeline_button.set_halign(Gtk.Align.FILL)
+        self.history_button = Gtk.Button(label="History")
+        self.history_button.set_image(Gtk.Image.new_from_icon_name("view-list-symbolic", Gtk.IconSize.BUTTON))
+        self.history_button.set_always_show_image(True)
+        self.history_button.set_tooltip_text("Show global execution history (Ctrl+Shift+H)")
+        self.history_button.connect("clicked", self.open_history)
+        self.history_button.set_halign(Gtk.Align.FILL)
+        self.monitoring_column.pack_start(self.quota_button, False, False, 0)
         dashboard_row = Gtk.Box(spacing=12)
         dashboard_row.pack_start(overview, True, True, 0)
         self.logo = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(
@@ -264,6 +267,8 @@ class TargetPicker(Gtk.Window):
         self.brand_area.set_valign(Gtk.Align.START)
         self.brand_area.pack_start(self.logo_link, False, False, 0)
         self.brand_area.pack_start(self.settings_button, False, False, 0)
+        self.brand_area.pack_start(self.timeline_button, False, False, 0)
+        self.brand_area.pack_start(self.history_button, False, False, 0)
 
         dashboard_row.pack_end(self.brand_area, False, False, 0)
         self.selection_help = Gtk.Label(xalign=0)
@@ -556,6 +561,8 @@ class TargetPicker(Gtk.Window):
         self.pause_all_button.add_accelerator("clicked", group, Gdk.KEY_p,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
         self.timeline_button.add_accelerator("clicked", group, Gdk.KEY_t,
+            Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
+        self.history_button.add_accelerator("clicked", group, Gdk.KEY_h,
             Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, Gtk.AccelFlags.VISIBLE)
         for button,key,modifiers,tip in (
             (self.refresh_button,Gdk.KEY_r,Gdk.ModifierType.CONTROL_MASK,"Check chats and statuses (Ctrl+R)"),
@@ -1889,6 +1896,11 @@ class TargetPicker(Gtk.Window):
             quota_resets_provider=self._quota_resets_map,
             storage_worker=self.storage_worker,
         )
+
+    def open_history(self, *_):
+        from .history_ui import show_global_history_dialog
+
+        return show_global_history_dialog(self, storage_worker=self.storage_worker)
 
     def copy_row(self, *_):
         try:
