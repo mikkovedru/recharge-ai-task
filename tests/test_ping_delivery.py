@@ -17,6 +17,7 @@ from recharge_ai_task import ping_delivery as pd
 from recharge_ai_task import tray, tray_control
 from recharge_ai_task.activity import ActivityLog, display_event
 from recharge_ai_task.config import AppConfig, config_dir
+from recharge_ai_task.model_options import ModelCatalog, ModelChoice
 from recharge_ai_task.pings import PingConfig, PingStore
 from recharge_ai_task.quota import Quota, RateWindow, quota_to_snapshot
 from recharge_ai_task.watch import WatchState
@@ -111,6 +112,7 @@ def test_build_ping_command_all_providers_and_missing_exe(monkeypatch):
 def test_send_ping_quota_verification_fallback_and_errors(monkeypatch):
     monkeypatch.setattr(pd, "discover_codex", lambda explicit=None: "/bin/codex")
     monkeypatch.setattr("recharge_ai_task.google_ai.discover_google_cli", lambda provider, explicit=None: f"/bin/{provider}")
+    monkeypatch.setattr(pd, "discover_models", lambda provider, **kw: ModelCatalog(provider, (), "unavailable"))
 
     calls = []
 
@@ -452,6 +454,7 @@ def test_codex_ping_quota_fetch_forwards_profile(tmp_path, monkeypatch):
 
     calls.clear()
     monkeypatch.setattr(pd, "_discover_executable", lambda _prov, _cfg: "/fake/codex")
+    monkeypatch.setattr(pd, "discover_models", lambda provider, **kw: ModelCatalog(provider, (), "unavailable"))
     ping_b = PingConfig(id="pb", provider="codex", mode="auto_5h", profile=str(profile_b))
     res = pd.send_ping(
         ping_b,
@@ -476,3 +479,352 @@ def test_codex_ping_quota_fetch_forwards_profile(tmp_path, monkeypatch):
     )
     sched.run_once()
     assert calls == [(AppConfig().codex_path, str(profile_b))]
+
+
+def test_build_ping_command_defaults_and_effort_encoded_antigravity(monkeypatch):
+    monkeypatch.setattr("recharge_ai_task.claude.discover_claude", lambda explicit=None: "/bin/claude")
+    monkeypatch.setattr("recharge_ai_task.google_ai.discover_google_cli", lambda provider, explicit=None: f"/bin/{provider}")
+    cfg = AppConfig()
+
+    claude_default, _, _ = pd.build_ping_command(PingConfig(id="c1", provider="claude"), cfg)
+    assert "--model" in claude_default and claude_default[claude_default.index("--model") + 1] == "haiku"
+    assert "--effort" in claude_default and claude_default[claude_default.index("--effort") + 1] == "low"
+
+    claude_override, _, _ = pd.build_ping_command(
+        PingConfig(id="c2", provider="claude", model="sonnet"),
+        cfg,
+        resolved_model="haiku",
+    )
+    assert claude_override[claude_override.index("--model") + 1] == "sonnet"
+
+    gemini_default, gemini_fb, _ = pd.build_ping_command(PingConfig(id="g1", provider="gemini"), cfg)
+    assert gemini_default == [
+        "/bin/gemini", "--output-format", "stream-json", "--model", "flash-lite", "-p", "Reply with only: ok",
+    ]
+    assert gemini_fb is None
+
+    agy_encoded, _, _ = pd.build_ping_command(
+        PingConfig(id="a1", provider="antigravity", quota_group="Gemini"),
+        cfg,
+        resolved_model="gemini-4-hydrogen-low",
+    )
+    assert "--model" in agy_encoded and agy_encoded[agy_encoded.index("--model") + 1] == "gemini-4-hydrogen-low"
+    assert "--effort" not in agy_encoded
+
+    agy_explicit_effort, _, _ = pd.build_ping_command(
+        PingConfig(id="a2", provider="antigravity", model="claude-sonnet-5-5-low", effort="medium"),
+        cfg,
+    )
+    assert agy_explicit_effort[agy_explicit_effort.index("--model") + 1] == "claude-sonnet-5-5-low"
+    assert agy_explicit_effort[agy_explicit_effort.index("--effort") + 1] == "medium"
+
+
+def test_send_ping_claude_effort_and_model_rejection_fallbacks(monkeypatch):
+    monkeypatch.setattr("recharge_ai_task.claude.discover_claude", lambda explicit=None: "/bin/claude")
+    cfg = AppConfig()
+    ping = PingConfig(id="c1", provider="claude")
+
+    # Unsupported effort on non-zero exit triggers fallback command without --effort.
+    cmds_nonzero = []
+
+    def effort_fail_nonzero(cmd, *, env, cwd, timeout):
+        cmds_nonzero.append(cmd)
+        if "--effort" in cmd:
+            return _cp(1, stderr="Unsupported effort level: low")
+        return _cp(0, stdout='{"result":"ok"}')
+
+    res = pd.send_ping(ping, cfg, runner=effort_fail_nonzero, verify_quota=False, record_log=False)
+    assert res.ok and len(cmds_nonzero) == 2
+    assert "--effort" in cmds_nonzero[0] and "--effort" not in cmds_nonzero[1]
+
+    # Unsupported effort on exit-0 JSON is_error also triggers fallback command.
+    cmds_json = []
+
+    def effort_fail_json(cmd, *, env, cwd, timeout):
+        cmds_json.append(cmd)
+        if "--effort" in cmd:
+            return _cp(0, stdout='{"is_error": true, "result": "This model does not support thinking"}')
+        return _cp(0, stdout='{"result":"ok"}')
+
+    res_json = pd.send_ping(ping, cfg, runner=effort_fail_json, verify_quota=False, record_log=False)
+    assert res_json.ok and len(cmds_json) == 2
+    assert "--effort" in cmds_json[0] and "--effort" not in cmds_json[1]
+
+    # Auto-selected haiku rejected as unknown model retries without --model.
+    cmds_model = []
+
+    def model_reject_runner(cmd, *, env, cwd, timeout):
+        cmds_model.append(cmd)
+        if "--model" in cmd:
+            return _cp(1, stderr="Error: model 'haiku' not found")
+        return _cp(0, stdout='{"result":"ok"}')
+
+    res_model = pd.send_ping(ping, cfg, runner=model_reject_runner, verify_quota=False, record_log=False)
+    assert res_model.ok and len(cmds_model) == 2
+    assert "--model" in cmds_model[0] and "--model" not in cmds_model[1]
+
+    # Explicit user model is NOT stripped on rejection.
+    cmds_explicit = []
+
+    def explicit_reject(cmd, *, env, cwd, timeout):
+        cmds_explicit.append(cmd)
+        return _cp(1, stderr="Error: model 'haiku' not found")
+
+    res_explicit = pd.send_ping(
+        PingConfig(id="c2", provider="claude", model="haiku"),
+        cfg,
+        runner=explicit_reject,
+        verify_quota=False,
+        record_log=False,
+    )
+    assert not res_explicit.ok and len(cmds_explicit) == 1
+
+
+def test_send_ping_codex_auto_selects_cheapest_model_and_effort_with_fallbacks(monkeypatch):
+    monkeypatch.setattr(pd, "discover_codex", lambda explicit=None: "/bin/codex")
+    cfg = AppConfig()
+    ping = PingConfig(id="cx1", provider="codex")
+    catalog = ModelCatalog(
+        "codex",
+        (
+            ModelChoice("gpt-6.1-terra", "GPT-6.1 Terra (default)", ("medium", "high"), "medium"),
+            ModelChoice("gpt-6-luna", "GPT-6 Luna", ("medium", "minimal", "high"), "medium"),
+        ),
+        "live",
+    )
+
+    seen_cmds = []
+
+    def ok_runner(cmd, *, env, cwd, timeout):
+        seen_cmds.append(cmd)
+        return _cp(0, stdout="ok")
+
+    res = pd.send_ping(ping, cfg, runner=ok_runner, model_catalog=catalog, verify_quota=False, record_log=False)
+    assert res.ok and len(seen_cmds) == 1
+    assert seen_cmds[0][seen_cmds[0].index("-m") + 1] == "gpt-6-luna"
+    assert 'model_reasoning_effort="minimal"' in seen_cmds[0]
+
+    # Discovery failure gracefully omits -m.
+    seen_fail = []
+
+    def fail_discover(provider, **kw):
+        raise RuntimeError("discovery offline")
+
+    res_disc = pd.send_ping(
+        ping,
+        cfg,
+        runner=lambda cmd, **kw: (seen_fail.append(cmd), _cp(0, stdout="ok"))[1],
+        model_discoverer=fail_discover,
+        verify_quota=False,
+        record_log=False,
+    )
+    assert res_disc.ok and "-m" not in seen_fail[0]
+
+    # Auto-selected model rejected retries without -m.
+    seen_reject = []
+
+    def reject_model(cmd, **kw):
+        seen_reject.append(cmd)
+        if "-m" in cmd:
+            return _cp(1, stderr="model_not_found: gpt-6-luna does not exist")
+        return _cp(0, stdout="ok")
+
+    res_rej = pd.send_ping(
+        ping,
+        cfg,
+        runner=reject_model,
+        model_catalog=catalog,
+        verify_quota=False,
+        record_log=False,
+    )
+    assert res_rej.ok and len(seen_reject) == 2
+    assert "-m" in seen_reject[0] and "-m" not in seen_reject[1]
+
+
+def test_send_ping_antigravity_routes_each_quota_pool_to_cheapest_model(monkeypatch):
+    monkeypatch.setattr("recharge_ai_task.google_ai.discover_google_cli", lambda provider, explicit=None: "/bin/agy")
+    cfg = AppConfig()
+    catalog = ModelCatalog(
+        "antigravity",
+        (
+            ModelChoice("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+            ModelChoice("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+            ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+            ModelChoice("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+            ModelChoice("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+        ),
+        "live",
+    )
+    now = int(time.time())
+    multi_quota = Quota(
+        plan_type="agy",
+        primary=RateWindow(10, 10080, now + 86400, label="Gemini Weekly", group="Gemini"),
+        secondary=None,
+        rate_limit_reached=False,
+        additional=(
+            RateWindow(5, 10080, now + 172800, label="Claude/GPT Weekly", group="Claude/GPT"),
+        ),
+    )
+
+    cmds = []
+
+    def ok_runner(cmd, **kw):
+        cmds.append(cmd)
+        return _cp(0, stdout='{"result":"ok"}')
+
+    res_gem = pd.send_ping(
+        PingConfig(id="ag1", provider="antigravity", mode="auto_weekly", quota_group="Gemini"),
+        cfg,
+        runner=ok_runner,
+        quota_fetcher=lambda prov, c: multi_quota,
+        model_catalog=catalog,
+        record_log=False,
+    )
+    assert res_gem.ok and res_gem.status == "started" and res_gem.quota_resets_at == now + 86400
+    assert cmds[-1][cmds[-1].index("--model") + 1] == "gemini-4-hydrogen-low"
+    assert "--effort" not in cmds[-1]
+
+    res_cl = pd.send_ping(
+        PingConfig(id="ag2", provider="antigravity", mode="auto_weekly", quota_group="Claude/GPT"),
+        cfg,
+        runner=ok_runner,
+        quota_fetcher=lambda prov, c: multi_quota,
+        model_catalog=catalog,
+        record_log=False,
+    )
+    assert res_cl.ok and res_cl.status == "started" and res_cl.quota_resets_at == now + 172800
+    assert cmds[-1][cmds[-1].index("--model") + 1] == "claude-sonnet-5-5-low"
+    assert "--effort" not in cmds[-1]
+
+
+def test_send_ping_antigravity_explicit_pool_fails_closed(monkeypatch):
+    monkeypatch.setattr("recharge_ai_task.google_ai.discover_google_cli", lambda provider, explicit=None: "/bin/agy")
+    cfg = AppConfig()
+    ping = PingConfig(id="ag-fail", provider="antigravity", mode="auto_weekly", quota_group="Claude/GPT")
+
+    def fail_runner(*args, **kwargs):
+        pytest.fail("agy must not run when explicit quota pool cannot be resolved")
+
+    gemini_only = ModelCatalog(
+        "antigravity",
+        (ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),),
+        "live",
+    )
+    res_mismatch = pd.send_ping(
+        ping,
+        cfg,
+        runner=fail_runner,
+        model_catalog=gemini_only,
+        verify_quota=False,
+        record_log=False,
+    )
+    assert not res_mismatch.ok and res_mismatch.status == "error"
+    assert "Claude/GPT quota pool" in res_mismatch.detail
+
+    def broken_discover(provider, **kw):
+        raise RuntimeError("agy models down")
+
+    res_disc_fail = pd.send_ping(
+        ping,
+        cfg,
+        runner=fail_runner,
+        model_discoverer=broken_discover,
+        verify_quota=False,
+        record_log=False,
+    )
+    assert not res_disc_fail.ok and res_disc_fail.status == "error"
+    assert "Claude/GPT quota pool" in res_disc_fail.detail
+
+
+def test_send_ping_gemini_default_and_model_rejection_fallback(monkeypatch):
+    monkeypatch.setattr("recharge_ai_task.google_ai.discover_google_cli", lambda provider, explicit=None: "/bin/gemini")
+    cfg = AppConfig()
+    ping = PingConfig(id="g-auto", provider="gemini")
+    cmds = []
+
+    def reject_flash_lite(cmd, **kw):
+        cmds.append(cmd)
+        if "--model" in cmd:
+            return _cp(1, stderr="Unknown model: flash-lite")
+        return _cp(0, stdout='{"result":"ok"}')
+
+    res = pd.send_ping(ping, cfg, runner=reject_flash_lite, verify_quota=False, record_log=False)
+    assert res.ok and len(cmds) == 2
+    assert cmds[0][cmds[0].index("--model") + 1] == "flash-lite"
+    assert "--model" not in cmds[1]
+
+
+def test_scheduler_caches_antigravity_model_catalog_across_pools(tmp_path, monkeypatch):
+    store = PingStore(tmp_path / "pings.sqlite")
+    store.save(PingConfig(id="ag-gem", provider="antigravity", mode="auto_weekly", quota_group="Gemini"))
+    store.save(PingConfig(id="ag-cl", provider="antigravity", mode="auto_weekly", quota_group="Claude/GPT"))
+
+    discover_calls = []
+    catalog = ModelCatalog(
+        "antigravity",
+        (
+            ModelChoice("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+            ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+            ModelChoice("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+            ModelChoice("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+        ),
+        "live",
+    )
+
+    def fake_discover(provider, **kw):
+        discover_calls.append(provider)
+        return catalog
+
+    monkeypatch.setattr("recharge_ai_task.google_ai.discover_google_cli", lambda provider, explicit=None: "/bin/agy")
+    seen_cmds = []
+    monkeypatch.setattr(
+        pd,
+        "_default_runner",
+        lambda cmd, **kw: (seen_cmds.append(cmd), _cp(0, stdout='{"result":"ok"}'))[1],
+    )
+
+    now = [50_000.0]
+    unstarted = Quota(
+        plan_type="agy",
+        primary=RateWindow(0, 10080, 0, label="Gemini Weekly", group="Gemini"),
+        secondary=None,
+        rate_limit_reached=False,
+        additional=(RateWindow(0, 10080, 0, label="Claude/GPT Weekly", group="Claude/GPT"),),
+    )
+    sched = pd.PingScheduler(
+        store,
+        config_loader=AppConfig,
+        quota_fetcher=lambda prov, cfg: unstarted,
+        model_discoverer=fake_discover,
+        now_fn=lambda: now[0],
+    )
+    results = sched.run_once()
+    assert len(results) == 2 and all(res.ok for _, res in results)
+    assert discover_calls == ["antigravity"]
+    assert seen_cmds[0][seen_cmds[0].index("--model") + 1] == "gemini-4-hydrogen-low"
+    assert "--effort" not in seen_cmds[0]
+    assert seen_cmds[1][seen_cmds[1].index("--model") + 1] == "claude-sonnet-5-5-low"
+    assert "--effort" not in seen_cmds[1]
+
+    # Legacy custom sender without model_catalog or **kwargs continues to work.
+    legacy_calls = []
+
+    def legacy_sender(ping, config, source="manual", quota_fetcher=None):
+        legacy_calls.append((ping.id, source))
+        return pd.PingResult(True, "ok", "legacy")
+
+    store_legacy = PingStore(tmp_path / "legacy.sqlite")
+    store_legacy.save(PingConfig(id="l1", provider="antigravity", mode="auto_weekly", quota_group="Gemini"))
+    legacy_discover_calls = []
+    sched_legacy = pd.PingScheduler(
+        store_legacy,
+        config_loader=AppConfig,
+        sender=legacy_sender,
+        quota_fetcher=lambda prov, cfg: unstarted,
+        model_discoverer=lambda prov, **kw: (legacy_discover_calls.append(prov), catalog)[1],
+        now_fn=lambda: now[0],
+    )
+    legacy_res = sched_legacy.run_once()
+    assert len(legacy_res) == 1 and legacy_res[0][1].ok
+    assert legacy_calls == [("l1", "automatic")]
+    assert legacy_discover_calls == []

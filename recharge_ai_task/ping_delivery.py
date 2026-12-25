@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import inspect
 import json
 import logging
 import os
@@ -17,6 +18,14 @@ from typing import Callable
 from .activity import record as record_activity
 from .config import AppConfig, config_dir
 from .fs_security import ensure_private_dir
+from .model_options import (
+    ANTIGRAVITY_QUOTA_GROUPS,
+    STATIC_CHEAPEST_PING_MODELS,
+    ModelCatalog,
+    cheapest_ping_effort,
+    cheapest_ping_model,
+    discover_models,
+)
 from .pings import (
     QUOTA_TRACKED_PROVIDERS,
     PingConfig,
@@ -46,6 +55,34 @@ _UNKNOWN_FLAG_TOKENS = (
     "flag provided but not defined",
 )
 
+_UNSUPPORTED_EFFORT_TOKENS = (
+    "unsupported effort",
+    "invalid effort",
+    "unsupported reasoning effort",
+    "invalid reasoning effort",
+    "does not support effort",
+    "doesn't support effort",
+    "not support effort",
+    "does not support thinking",
+    "doesn't support thinking",
+    "not support thinking",
+    "unknown effort",
+    "unrecognized effort",
+)
+
+_MODEL_REJECTION_TOKENS = (
+    "model not found",
+    "unknown model",
+    "invalid model",
+    "unsupported model",
+    "no such model",
+    "model_not_found",
+    "model is not available",
+    "model does not exist",
+)
+
+_DYNAMIC_MODEL_PROVIDERS = ("codex", "antigravity", "muse")
+
 
 @dataclass(frozen=True)
 class PingResult:
@@ -69,6 +106,24 @@ def _compact(text: str, limit: int = 400) -> str:
 def _is_unknown_flag_error(text: str) -> bool:
     lowered = text.lower()
     return any(token in lowered for token in _UNKNOWN_FLAG_TOKENS)
+
+
+def _is_unsupported_effort_error(text: str) -> bool:
+    lowered = (text or "").lower()
+    if any(token in lowered for token in _UNSUPPORTED_EFFORT_TOKENS):
+        return True
+    return ("effort level" in lowered or "reasoning effort" in lowered) and any(
+        marker in lowered for marker in ("not supported", "unsupported", "invalid")
+    )
+
+
+def _is_model_rejection_error(text: str) -> bool:
+    lowered = (text or "").lower()
+    if any(token in lowered for token in _MODEL_REJECTION_TOKENS):
+        return True
+    return "model" in lowered and any(
+        marker in lowered for marker in ("does not exist", "not available", "not found")
+    )
 
 
 def _error_from_value(value: object) -> str:
@@ -157,16 +212,38 @@ def _discover_executable(provider: str, config: AppConfig) -> str:
 def build_ping_command(
     ping: PingConfig,
     config: AppConfig | None = None,
+    *,
+    resolved_model: str | None = None,
+    resolved_effort: str | None = None,
 ) -> tuple[list[str], list[str] | None, dict[str, str]]:
     """Build minimal headless CLI primary/fallback commands and env for one ping."""
     cfg = config if config is not None else AppConfig.load()
     exe = _discover_executable(ping.provider, cfg)
     env = dict(os.environ)
-    model_args = (["-m", ping.model] if ping.provider == "codex" else ["--model", ping.model]) if ping.model else []
+
+    if ping.model.strip():
+        effective_model = ping.model.strip()
+    elif resolved_model is not None:
+        effective_model = resolved_model.strip()
+    else:
+        effective_model = STATIC_CHEAPEST_PING_MODELS.get(ping.provider, "")
+
+    if ping.effort.strip():
+        effective_effort = ping.effort.strip()
+    elif resolved_effort is not None:
+        effective_effort = resolved_effort.strip()
+    else:
+        effective_effort = cheapest_ping_effort(ping.provider, effective_model)
+
+    model_args = (
+        (["-m", effective_model] if ping.provider == "codex" else ["--model", effective_model])
+        if effective_model
+        else []
+    )
 
     if ping.provider == "codex":
-        effort = ping.effort or "low"
-        tail = [*model_args, "-c", f'model_reasoning_effort="{effort}"', ping.message]
+        effort_args = ["-c", f'model_reasoning_effort="{effective_effort}"'] if effective_effort else []
+        tail = [*model_args, *effort_args, ping.message]
         primary = [exe, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", *tail]
         fallback = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", *tail]
         if ping.profile:
@@ -174,10 +251,10 @@ def build_ping_command(
         return primary, fallback, env
 
     if ping.provider == "claude":
-        effort = ping.effort or "low"
+        effort_args = ["--effort", effective_effort] if effective_effort else []
         primary = [
             exe, "--print", "--output-format", "json", "--no-session-persistence",
-            "--max-turns", "1", "--tools", "", *model_args, "--effort", effort, ping.message,
+            "--max-turns", "1", "--tools", "", *model_args, *effort_args, ping.message,
         ]
         fallback = [exe, "--print", "--output-format", "json", "--max-turns", "1", *model_args, ping.message]
         if ping.profile:
@@ -185,24 +262,24 @@ def build_ping_command(
         return primary, fallback, env
 
     if ping.provider == "muse":
-        effort = ping.effort or "none"
+        effort_args = ["--reasoning-effort", effective_effort] if effective_effort else []
         primary = [
             exe, "exec", "--json", "--preset", "empty", "--no-session-log",
             "--max-model-steps", "1", "--max-tool-output-bytes", "0",
             "--disable-web-tools", "--disable-reminders", "--disable-request-user-input",
             "--no-foreign-personal-context", "--approval-mode", "never",
             "--approval-judge", "off", "--no-parallel-tool-calls",
-            "--reasoning-effort", effort, *model_args, ping.message,
+            *effort_args, *model_args, ping.message,
         ]
         fallback = [exe, "exec", "--json", *model_args, ping.message]
         env["MUSE_NO_AUTO_UPDATE"] = "1"
         return primary, fallback, env
 
     if ping.provider == "antigravity":
-        effort = ping.effort or "low"
+        effort_args = ["--effort", effective_effort] if effective_effort else []
         primary = [
             exe, "--output-format", "stream-json", "--disable-slash-commands",
-            "--effort", effort, *model_args, f"--print={ping.message}",
+            *effort_args, *model_args, f"--print={ping.message}",
         ]
         fallback = [exe, "--output-format", "stream-json", *model_args, f"--print={ping.message}"]
         return primary, fallback, env
@@ -280,6 +357,95 @@ def _matched_started_window(quota: Quota | None, ping: PingConfig):
     return min(started, key=lambda w: w.resets_at)
 
 
+def _resolve_ping_model_and_effort(
+    ping: PingConfig,
+    config: AppConfig,
+    *,
+    model_discoverer: Callable[..., ModelCatalog] | None = None,
+    model_catalog: ModelCatalog | None = None,
+) -> tuple[str, str, bool]:
+    ping.validate()
+    explicit_model = ping.model.strip()
+    explicit_effort = ping.effort.strip()
+    if explicit_model:
+        return explicit_model, explicit_effort or cheapest_ping_effort(ping.provider, explicit_model), False
+
+    if ping.provider in STATIC_CHEAPEST_PING_MODELS:
+        model_id = STATIC_CHEAPEST_PING_MODELS[ping.provider]
+        return model_id, explicit_effort or cheapest_ping_effort(ping.provider, model_id), True
+
+    if ping.provider in _DYNAMIC_MODEL_PROVIDERS:
+        if model_catalog is not None and model_catalog.provider == ping.provider:
+            catalog = model_catalog
+        else:
+            discover_fn = model_discoverer or discover_models
+            try:
+                catalog = discover_fn(ping.provider, config=config, profile=ping.profile)
+            except Exception as exc:
+                _log.warning("Could not discover %s models for ping: %s", ping.provider, exc)
+                catalog = ModelCatalog(ping.provider, (), "unavailable", note=_compact(str(exc)))
+        model_id = cheapest_ping_model(ping.provider, catalog.models, quota_group=ping.quota_group)
+        group = ping.quota_group.strip()
+        if ping.provider == "antigravity" and group in ANTIGRAVITY_QUOTA_GROUPS and not model_id:
+            raise RuntimeError(
+                f"Could not resolve an Antigravity model for the {group} quota pool; "
+                "select a model explicitly in Delivery & model options."
+            )
+        matched = next((choice for choice in catalog.models if choice.id == model_id), None) if model_id else None
+        effort = explicit_effort or cheapest_ping_effort(ping.provider, model_id, choice=matched)
+        return model_id, effort, bool(model_id)
+
+    return "", explicit_effort, False
+
+
+def _run_and_extract_error(
+    cmd: list[str],
+    *,
+    exec_runner: Callable[..., subprocess.CompletedProcess[str]],
+    env: dict[str, str],
+    cwd: Path,
+    timeout: float,
+) -> tuple[subprocess.CompletedProcess[str] | None, str | None, str]:
+    try:
+        proc = exec_runner(cmd, env=env, cwd=cwd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, f"Ping timed out after {int(timeout)}s", ""
+    except Exception as exc:
+        return None, _compact(str(exc)) or "Ping execution failed", ""
+
+    stdout = proc.stdout or ""
+    stderr = proc.stderr or ""
+    combined = f"{stderr}\n{stdout}"
+    if proc.returncode != 0:
+        err = _inspect_output_error(stdout, stderr)
+        if not err:
+            tail_lines = [line.strip() for line in (stderr or stdout).splitlines() if line.strip()]
+            err = _compact(tail_lines[-1]) if tail_lines else f"Exited with code {proc.returncode}"
+        return proc, err, combined
+    payload_err = _inspect_output_error(stdout, stderr)
+    if payload_err:
+        return proc, payload_err, combined
+    return proc, None, combined
+
+
+def _sender_accepts_model_catalog(sender: Callable[..., PingResult]) -> bool:
+    if sender is send_ping:
+        return True
+    try:
+        sig = inspect.signature(sender)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == "model_catalog" and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
 def send_ping(
     ping: PingConfig,
     config: AppConfig | None = None,
@@ -289,12 +455,25 @@ def send_ping(
     source: str = "automatic",
     runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     quota_fetcher: Callable[[str, AppConfig | None], Quota | None] | None = None,
+    model_discoverer: Callable[..., ModelCatalog] | None = None,
+    model_catalog: ModelCatalog | None = None,
     record_log: bool = True,
 ) -> PingResult:
     """Execute one minimal headless ping and optionally verify the quota timer started."""
     cfg = config if config is not None else AppConfig.load()
     try:
-        primary_cmd, fallback_cmd, env = build_ping_command(ping, cfg)
+        resolved_model, resolved_effort, auto_selected_model = _resolve_ping_model_and_effort(
+            ping,
+            cfg,
+            model_discoverer=model_discoverer,
+            model_catalog=model_catalog,
+        )
+        primary_cmd, fallback_cmd, env = build_ping_command(
+            ping,
+            cfg,
+            resolved_model=resolved_model,
+            resolved_effort=resolved_effort,
+        )
     except Exception as exc:
         detail = _compact(str(exc)) or f"{ping.provider} executable not found"
         if record_log:
@@ -303,56 +482,52 @@ def send_ping(
 
     cwd = ping_sandbox_dir()
     exec_runner = runner or _default_runner
-    used_cmd = primary_cmd
 
-    def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        return exec_runner(cmd, env=env, cwd=cwd, timeout=timeout)
+    def _execute_with_fallback(
+        cmd: list[str],
+        fb_cmd: list[str] | None,
+    ) -> tuple[list[str], subprocess.CompletedProcess[str] | None, str | None, str]:
+        used = cmd
+        proc, err, combined = _run_and_extract_error(
+            cmd, exec_runner=exec_runner, env=env, cwd=cwd, timeout=timeout,
+        )
+        if (
+            proc is not None
+            and err is not None
+            and fb_cmd is not None
+            and (_is_unknown_flag_error(combined) or _is_unsupported_effort_error(combined))
+        ):
+            used = fb_cmd
+            proc, err, combined = _run_and_extract_error(
+                fb_cmd, exec_runner=exec_runner, env=env, cwd=cwd, timeout=timeout,
+            )
+        return used, proc, err, combined
 
-    try:
-        proc = _run(primary_cmd)
-    except subprocess.TimeoutExpired:
-        detail = f"Ping timed out after {int(timeout)}s"
-        if record_log:
-            _log_ping_activity(ping, source, False, detail)
-        return PingResult(ok=False, status="error", detail=detail, command=tuple(primary_cmd))
-    except Exception as exc:
-        detail = _compact(str(exc)) or "Ping execution failed"
-        if record_log:
-            _log_ping_activity(ping, source, False, detail)
-        return PingResult(ok=False, status="error", detail=detail, command=tuple(primary_cmd))
-
-    combined = f"{proc.stderr or ''}\n{proc.stdout or ''}"
-    if proc.returncode != 0 and fallback_cmd is not None and _is_unknown_flag_error(combined):
-        used_cmd = fallback_cmd
+    used_cmd, proc, err, combined = _execute_with_fallback(primary_cmd, fallback_cmd)
+    if (
+        proc is not None
+        and err is not None
+        and auto_selected_model
+        and not (ping.provider == "antigravity" and ping.quota_group.strip() in ANTIGRAVITY_QUOTA_GROUPS)
+        and _is_model_rejection_error(combined)
+    ):
+        retry_effort = ping.effort.strip() or cheapest_ping_effort(ping.provider, "")
         try:
-            proc = _run(fallback_cmd)
-        except subprocess.TimeoutExpired:
-            detail = f"Ping timed out after {int(timeout)}s"
-            if record_log:
-                _log_ping_activity(ping, source, False, detail)
-            return PingResult(ok=False, status="error", detail=detail, command=tuple(fallback_cmd))
+            retry_primary, retry_fallback, env = build_ping_command(
+                ping,
+                cfg,
+                resolved_model="",
+                resolved_effort=retry_effort,
+            )
         except Exception as exc:
-            detail = _compact(str(exc)) or "Ping fallback execution failed"
-            if record_log:
-                _log_ping_activity(ping, source, False, detail)
-            return PingResult(ok=False, status="error", detail=detail, command=tuple(fallback_cmd))
+            err = _compact(str(exc)) or err
+        else:
+            used_cmd, proc, err, combined = _execute_with_fallback(retry_primary, retry_fallback)
 
-    stdout = proc.stdout or ""
-    stderr = proc.stderr or ""
-    if proc.returncode != 0:
-        err = _inspect_output_error(stdout, stderr)
-        if not err:
-            tail_lines = [line.strip() for line in (stderr or stdout).splitlines() if line.strip()]
-            err = _compact(tail_lines[-1]) if tail_lines else f"Exited with code {proc.returncode}"
+    if err is not None:
         if record_log:
             _log_ping_activity(ping, source, False, err)
         return PingResult(ok=False, status="error", detail=err, command=tuple(used_cmd))
-
-    payload_err = _inspect_output_error(stdout, stderr)
-    if payload_err:
-        if record_log:
-            _log_ping_activity(ping, source, False, payload_err)
-        return PingResult(ok=False, status="error", detail=payload_err, command=tuple(used_cmd))
 
     if verify_quota and ping.provider in QUOTA_TRACKED_PROVIDERS:
         fetch_fn = quota_fetcher or fetch_provider_quota
@@ -403,24 +578,62 @@ class PingScheduler:
         sender: Callable[..., PingResult] = send_ping,
         quota_fetcher: Callable[[str, AppConfig | None], Quota | None] = fetch_provider_quota,
         quota_cache_provider: Callable[[str], tuple[Quota | None, float]] | None = None,
+        model_discoverer: Callable[..., ModelCatalog] | None = None,
         now_fn: Callable[[], float] = time.time,
         tick_seconds: float = 30.0,
         quota_cache_ttl: float = 45.0,
+        model_cache_ttl: float = 900.0,
     ) -> None:
         self.store = store if store is not None else PingStore()
         self.config_loader = config_loader
         self.sender = sender
         self.quota_fetcher = quota_fetcher
         self.quota_cache_provider = quota_cache_provider
+        self.model_discoverer = model_discoverer
         self.now_fn = now_fn
         self.tick_seconds = float(tick_seconds)
         self.quota_cache_ttl = float(quota_cache_ttl)
+        self.model_cache_ttl = float(model_cache_ttl)
         self._state_lock = threading.RLock()
         self._provider_locks: dict[str, threading.Lock] = {}
+        self._model_cache: dict[str, tuple[float, ModelCatalog]] = {}
         self._active_ids: set[str] = set()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def _get_model_catalog(
+        self,
+        provider: str,
+        profile: str = "",
+        config: AppConfig | None = None,
+    ) -> ModelCatalog | None:
+        if provider not in _DYNAMIC_MODEL_PROVIDERS:
+            return None
+        codex_profile = (
+            normalize_profile_path(profile)
+            if provider == "codex" and profile and str(profile).strip()
+            else ""
+        )
+        cache_key = f"{provider}:{codex_profile}" if codex_profile else provider
+        now_ts = self.now_fn()
+        with self._state_lock:
+            cached = self._model_cache.get(cache_key)
+        if cached is not None:
+            fetched_at, catalog = cached
+            ttl = self.model_cache_ttl if catalog.source == "live" else min(60.0, self.model_cache_ttl)
+            if (now_ts - fetched_at) <= ttl:
+                return catalog
+        discover_fn = self.model_discoverer or discover_models
+        resolved_config = config if config is not None else self._safe_load_config()
+        try:
+            catalog = discover_fn(provider, config=resolved_config, profile=profile)
+        except Exception as exc:
+            _log.warning("Could not discover %s models in scheduler: %s", provider, exc)
+            catalog = ModelCatalog(provider, (), "unavailable", note=_compact(str(exc)))
+        with self._state_lock:
+            self._model_cache[cache_key] = (now_ts, catalog)
+        return catalog
 
     def _provider_lock(self, provider: str) -> threading.Lock:
         with self._state_lock:
@@ -518,8 +731,20 @@ class PingScheduler:
         try:
             started_ts = self.now_fn()
             self.store.mark_running(ping.id, now=started_ts)
+            sender_kwargs: dict[str, object] = {
+                "source": source,
+                "quota_fetcher": self.quota_fetcher,
+            }
+            if (
+                not ping.model.strip()
+                and ping.provider in _DYNAMIC_MODEL_PROVIDERS
+                and _sender_accepts_model_catalog(self.sender)
+            ):
+                catalog = self._get_model_catalog(ping.provider, ping.profile, config=config)
+                if catalog is not None:
+                    sender_kwargs["model_catalog"] = catalog
             try:
-                result = self.sender(ping, config, source=source, quota_fetcher=self.quota_fetcher)
+                result = self.sender(ping, config, **sender_kwargs)
             except Exception as exc:
                 result = PingResult(ok=False, status="error", detail=_compact(str(exc)) or "Ping failed")
             done_ts = self.now_fn()
