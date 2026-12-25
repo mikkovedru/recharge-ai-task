@@ -12,8 +12,12 @@ from gi.repository import Gdk, GLib, Gtk, Pango
 from . import ping_delivery, tray_control
 from .config import PROVIDER_LABELS, PROVIDER_SHORT_NAMES, PROVIDERS
 from .model_options import (
+    ANTIGRAVITY_QUOTA_GROUPS,
+    STATIC_CHEAPEST_PING_MODELS,
     ModelCatalog,
+    cheapest_ping_model,
     discover_models,
+    filter_antigravity_models,
     provider_model_spec,
     validate_model_and_effort,
 )
@@ -58,11 +62,26 @@ _MODE_CHOICES: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-_ANTIGRAVITY_GROUPS: tuple[tuple[str, str], ...] = (
-    ("", "Any / Default"),
-    ("Gemini", "Gemini"),
-    ("Claude/GPT", "Claude/GPT"),
+ANTIGRAVITY_BOTH_GROUPS = "both"
+
+_ANTIGRAVITY_GROUPS_CREATE: tuple[tuple[str, str], ...] = (
+    (ANTIGRAVITY_BOTH_GROUPS, "Both separately (Gemini + Anthropic / Claude)"),
+    ("Gemini", "Google Gemini models"),
+    ("Claude/GPT", "Anthropic / Claude & GPT models"),
+    ("", "Any / Default (not recommended)"),
 )
+
+_ANTIGRAVITY_GROUPS_EDIT: tuple[tuple[str, str], ...] = (
+    ("Gemini", "Google Gemini models"),
+    ("Claude/GPT", "Anthropic / Claude & GPT models"),
+    ("", "Any / Default"),
+)
+
+_ANTIGRAVITY_GROUPS = _ANTIGRAVITY_GROUPS_EDIT
+
+
+def _default_model_label(provider: str) -> str:
+    return "Provider default" if provider == "opencode" else "Auto cheapest (recommended)"
 
 
 def _is_dark_widget(widget: Gtk.Widget | None) -> bool:
@@ -198,6 +217,13 @@ def _ping_row_title(ping: PingConfig) -> str:
     short = PROVIDER_SHORT_NAMES.get(ping.provider, ping.provider)
     name = ping.display_name()
     if ping.label.strip():
+        group = ping.quota_group.strip()
+        if (
+            ping.provider == "antigravity"
+            and group
+            and group.lower() not in ping.label.strip().lower()
+        ):
+            return f"{short} ({group}) · {name}"
         return f"{short} · {name}"
     return name
 
@@ -308,6 +334,7 @@ class PingDialog(Gtk.Dialog):
         self.quotas = quotas or {}
         self.targets = tuple(targets)
         self.saved_ping: PingConfig | None = None
+        self.saved_pings: tuple[PingConfig, ...] = ()
         self.closed = False
         self._updating_mode = False
         self._updating_color = False
@@ -317,6 +344,7 @@ class PingDialog(Gtk.Dialog):
         self._model_load_gen = 0
         self._model_loading = False
         self._model_catalog: ModelCatalog | None = None
+        self._raw_model_choices: tuple = ()
         self._model_choices: dict = {}
         self._model_display_to_id: dict[str, str] = {}
         self._model_id_to_display: dict[str, str] = {}
@@ -680,18 +708,22 @@ class PingDialog(Gtk.Dialog):
 
         body.pack_start(self.specific_box, False, False, 0)
 
-        # Antigravity quota group selector (all 3 modes when provider == antigravity)
+        # Antigravity quota pool selector (all 3 modes when provider == antigravity)
         self.quota_group_box = Gtk.Box(spacing=8)
         self.quota_group_box.set_no_show_all(True)
-        qg_lbl = Gtk.Label(label="Antigravity quota group", xalign=0)
+        qg_lbl = Gtk.Label(label="Antigravity quota pool", xalign=0)
         self.quota_group_combo = Gtk.ComboBoxText()
-        for gid, glabel in _ANTIGRAVITY_GROUPS:
+        group_choices = _ANTIGRAVITY_GROUPS_EDIT if self.editing else _ANTIGRAVITY_GROUPS_CREATE
+        for gid, glabel in group_choices:
             self.quota_group_combo.append(gid, glabel)
-        self.quota_group_combo.set_active_id(ping.quota_group if ping is not None else "")
+        self.quota_group_combo.set_active_id(ping.quota_group if ping is not None else ANTIGRAVITY_BOTH_GROUPS)
         if self.quota_group_combo.get_active_id() is None:
             self.quota_group_combo.set_active_id("")
-        self.quota_group_combo.set_tooltip_text("Target a specific Antigravity quota window group")
-        self.quota_group_combo.connect("changed", self._validate)
+        self.quota_group_combo.set_tooltip_text(
+            "Antigravity tracks Google Gemini and Anthropic/Claude 5h/weekly limits separately; "
+            "pick one pool or create separate pings for both."
+        )
+        self.quota_group_combo.connect("changed", self._quota_group_changed)
         qg_lbl.show()
         self.quota_group_combo.show()
         self.quota_group_box.pack_start(qg_lbl, False, False, 0)
@@ -1004,9 +1036,43 @@ class PingDialog(Gtk.Dialog):
     def _update_active_hours_sensitivity(self) -> None:
         self.active_hours_grid.set_sensitive(self.active_hours_check.get_active())
 
+    def _is_antigravity_both(self) -> bool:
+        return (
+            (self.provider_combo.get_active_id() or "") == "antigravity"
+            and not self.editing
+            and (self.quota_group_combo.get_active_id() or "") == ANTIGRAVITY_BOTH_GROUPS
+        )
+
+    def _filtered_model_choices(self, provider: str, choices):
+        if provider == "antigravity":
+            group = self.quota_group_combo.get_active_id() or ""
+            if group in ANTIGRAVITY_QUOTA_GROUPS:
+                return filter_antigravity_models(choices, group)
+        return tuple(choices)
+
+    def _sync_model_combo_sensitivity(self) -> None:
+        provider = self.provider_combo.get_active_id() or "codex"
+        if self._is_antigravity_both():
+            self.model_combo.set_sensitive(False)
+            tip = (
+                "Each pool uses its own cheapest model automatically. "
+                "Choose a single Antigravity quota pool above to override the model."
+            )
+        else:
+            self.model_combo.set_sensitive(True)
+            tip = (
+                "Select a model or enter a raw model ID; leave empty for provider default"
+                if provider == "opencode"
+                else "Select a model or enter a raw model ID; leave empty for automatic cheapest ping model"
+            )
+        self.model_combo.set_tooltip_text(tip)
+        self.model_combo.get_child().set_tooltip_text(tip)
+
     def _selected_model(self) -> str:
+        if self._is_antigravity_both():
+            return ""
         raw = self.model_combo.get_child().get_text().strip()
-        if not raw or raw == "Provider default":
+        if not raw or raw in ("Provider default", "Auto cheapest (recommended)"):
             return ""
         return self._model_display_to_id.get(raw, raw)
 
@@ -1033,15 +1099,21 @@ class PingDialog(Gtk.Dialog):
         return ""
 
     def _populate_model_choices(self, choices, selected_model: str = "") -> None:
+        provider = self.provider_combo.get_active_id() or "codex"
+        filtered = self._filtered_model_choices(provider, choices)
+        default_label = _default_model_label(provider)
         prev = self._updating_model_controls
         self._updating_model_controls = True
         try:
             self._model_choices = {}
-            self._model_display_to_id = {"Provider default": ""}
+            self._model_display_to_id = {
+                "Provider default": "",
+                "Auto cheapest (recommended)": "",
+            }
             self._model_id_to_display = {}
             self.model_combo.remove_all()
-            self.model_combo.append("", "Provider default")
-            for choice in choices:
+            self.model_combo.append("", default_label)
+            for choice in filtered:
                 if not choice.id or choice.id in self._model_choices:
                     continue
                 display = (
@@ -1103,37 +1175,126 @@ class PingDialog(Gtk.Dialog):
             if provider == "codex":
                 choice = self._selected_model_choice()
                 efforts = choice.efforts if (choice and choice.efforts) else spec.default_efforts
-                default_label = (
-                    f"Provider default ({choice.default_effort})"
-                    if (choice and choice.default_effort)
-                    else "Provider default"
-                )
+                default_label = "Auto lowest" if (choice and choice.efforts) else "Auto lowest (low)"
+            elif provider == "muse":
+                efforts = spec.default_efforts
+                default_label = "Auto lowest (none)"
+            elif provider in ("claude", "antigravity"):
+                efforts = spec.default_efforts
+                default_label = "Auto lowest (low)"
             else:
                 efforts = spec.default_efforts
-                default_label = "Provider default"
+                default_label = "Auto lowest"
             self.effort_combo.append("", default_label)
             for effort in efforts:
                 self.effort_combo.append(effort, effort)
             self.effort_combo.set_active_id(preserve_effort if preserve_effort in efforts else "")
             self.effort_combo.set_sensitive(True)
-            self.effort_combo.set_tooltip_text("Reasoning effort for the ping (leave on Provider default for minimal CLI defaults)")
+            self.effort_combo.set_tooltip_text(
+                "Reasoning effort for the ping (leave on Auto lowest for minimal CLI defaults)"
+            )
         finally:
             self._updating_model_controls = prev
 
     def _update_model_note(self) -> None:
         provider = self.provider_combo.get_active_id() or "codex"
-        parts = []
+        parts: list[str] = []
         if self._model_loading:
             parts.append("Loading available models…")
-        elif (
-            self._model_catalog is not None
-            and self._model_catalog.provider == provider
-            and self._model_catalog.note
-        ):
-            parts.append(self._model_catalog.note)
         else:
-            parts.append("Leave model and effort on Provider default to use the CLI's default lightweight settings.")
+            models = (
+                self._model_catalog.models
+                if (self._model_catalog is not None and self._model_catalog.provider == provider)
+                else self._raw_model_choices
+            )
+            if provider == "claude":
+                parts.append(
+                    f"Auto cheapest model: {STATIC_CHEAPEST_PING_MODELS['claude']} "
+                    "(override above to pin another model)."
+                )
+            elif provider == "gemini":
+                parts.append(
+                    f"Auto cheapest model: {STATIC_CHEAPEST_PING_MODELS['gemini']} "
+                    "(falls back to provider default if unsupported)."
+                )
+            elif provider == "antigravity":
+                if self._is_antigravity_both():
+                    if models:
+                        resolved = []
+                        missing = []
+                        for grp in ANTIGRAVITY_QUOTA_GROUPS:
+                            best = cheapest_ping_model("antigravity", models, quota_group=grp)
+                            if best:
+                                resolved.append(f"{grp} → {best}")
+                            else:
+                                missing.append(grp)
+                        if resolved and not missing:
+                            parts.append(
+                                f"Creates 2 separate pings — auto cheapest: {', '.join(resolved)}."
+                            )
+                        elif resolved:
+                            parts.append(
+                                f"Creates 2 separate pings — auto cheapest: {', '.join(resolved)}; "
+                                f"no model matched {', '.join(missing)}."
+                            )
+                        else:
+                            parts.append(
+                                "Creates 2 separate pings (Gemini + Claude/GPT), "
+                                "each using its own cheapest available model."
+                            )
+                    else:
+                        parts.append(
+                            "Creates 2 separate pings (Gemini + Claude/GPT), "
+                            "each using its own cheapest available model."
+                        )
+                else:
+                    group = self.quota_group_combo.get_active_id() or ""
+                    if group in ANTIGRAVITY_QUOTA_GROUPS:
+                        best = cheapest_ping_model("antigravity", models, quota_group=group) if models else ""
+                        if best:
+                            parts.append(f"Auto cheapest model for {group}: {best}.")
+                        else:
+                            parts.append(
+                                f"Auto-selects the cheapest {group} model via agy models; "
+                                "enter a model ID manually if discovery is unavailable."
+                            )
+                    else:
+                        best = cheapest_ping_model("antigravity", models) if models else ""
+                        if best:
+                            parts.append(f"Auto cheapest model: {best}.")
+                        else:
+                            parts.append(
+                                "Leave Model empty to auto-select the cheapest available model when discovered."
+                            )
+            elif provider in ("codex", "muse"):
+                best = cheapest_ping_model(provider, models) if models else ""
+                if best:
+                    parts.append(f"Auto cheapest model: {best}.")
+                else:
+                    parts.append(
+                        "Leave Model empty to auto-select the cheapest available model when discovered."
+                    )
+            else:
+                parts.append(
+                    "Leave model and effort on Provider default to use the CLI's default lightweight settings."
+                )
+            if (
+                self._model_catalog is not None
+                and self._model_catalog.provider == provider
+                and self._model_catalog.note
+            ):
+                parts.append(self._model_catalog.note)
         self.model_note.set_text("\n".join(parts))
+
+    def _quota_group_changed(self, *_):
+        if self.closed:
+            return
+        if (self.provider_combo.get_active_id() or "") == "antigravity":
+            current_model = self._selected_model()
+            self._populate_model_choices(self._raw_model_choices, selected_model=current_model)
+            self._sync_model_combo_sensitivity()
+            self._update_model_note()
+        self._validate()
 
     def _model_changed(self, *_):
         if self._updating_model_controls:
@@ -1195,10 +1356,12 @@ class PingDialog(Gtk.Dialog):
         self.model_spinner.stop()
         self.model_spinner.set_visible(False)
         self._model_catalog = catalog
+        self._raw_model_choices = tuple(catalog.models)
         current_model = self._selected_model()
         current_effort = self._pending_effort_restore or self._selected_effort()
         self._pending_effort_restore = ""
-        self._populate_model_choices(catalog.models, selected_model=current_model)
+        self._populate_model_choices(self._raw_model_choices, selected_model=current_model)
+        self._sync_model_combo_sensitivity()
         spec = provider_model_spec(self.provider_combo.get_active_id() or "codex")
         if spec.effort_editable:
             self._sync_effort_sensitivity(spec)
@@ -1232,14 +1395,21 @@ class PingDialog(Gtk.Dialog):
             self.profile_label.set_text("Claude config dir")
 
         self.model_combo.get_child().set_placeholder_text(spec.model_placeholder)
-        self._populate_model_choices(spec.fallback_models, selected_model=saved_model)
+        self._raw_model_choices = tuple(spec.fallback_models)
+        self._populate_model_choices(self._raw_model_choices, selected_model=saved_model)
+        self._sync_model_combo_sensitivity()
         self._sync_effort_controls(preserve_effort=saved_effort, reset_editable=True)
         self._update_mode_visibility()
         self._refresh_models()
         self._validate()
 
-    def build_ping(self) -> PingConfig:
-        """Build a PingConfig from current dialog controls (does not validate or save)."""
+    def _build_single_ping(
+        self,
+        *,
+        quota_group: str | None = None,
+        force_model: str | None = None,
+        label_override: str | None = None,
+    ) -> PingConfig:
         provider = self.provider_combo.get_active_id() or "codex"
         mode = self._selected_mode
         repeat_kind = self.repeat_combo.get_active_id() or "weekly"
@@ -1256,17 +1426,22 @@ class PingDialog(Gtk.Dialog):
         weekdays = tuple(idx for idx, btn in enumerate(self.weekday_buttons) if btn.get_active())
         once_date = self.once_date_entry.get_text().strip()
         once_at = f"{once_date} {time_hhmm}" if (mode == "specific_time" and repeat_kind == "once" and once_date) else ""
-        model_val = self._selected_model()
+        model_val = force_model if force_model is not None else self._selected_model()
         effort_val = self._selected_effort()
         if provider in PROVIDERS:
             model_val, effort_val = validate_model_and_effort(provider, model_val, effort_val)
         profile = self._selected_profile()
-        quota_group = (self.quota_group_combo.get_active_id() or "") if provider == "antigravity" else ""
+        resolved_group = (
+            quota_group
+            if quota_group is not None
+            else ((self.quota_group_combo.get_active_id() or "") if provider == "antigravity" else "")
+        )
+        label_val = label_override if label_override is not None else self.label_entry.get_text().strip()
         orig = self._original_ping
         return PingConfig(
             id=orig.id if orig is not None else "",
             provider=provider,
-            label=self.label_entry.get_text().strip(),
+            label=label_val,
             mode=mode,
             enabled=self.enabled_check.get_active(),
             color=normalize_hex_color(self._selected_color),
@@ -1283,7 +1458,7 @@ class PingDialog(Gtk.Dialog):
             model=model_val,
             effort=effort_val,
             profile=profile,
-            quota_group=quota_group,
+            quota_group=resolved_group,
             created_at=orig.created_at if orig is not None else 0.0,
             updated_at=orig.updated_at if orig is not None else 0.0,
             last_ping_at=orig.last_ping_at if orig is not None else None,
@@ -1293,6 +1468,27 @@ class PingDialog(Gtk.Dialog):
             ping_count=orig.ping_count if orig is not None else 0,
             consecutive_errors=orig.consecutive_errors if orig is not None else 0,
         )
+
+    def build_pings(self) -> list[PingConfig]:
+        """Build one or two PingConfig objects (for Antigravity 'both' pool mode)."""
+        if self._is_antigravity_both():
+            base_label = self.label_entry.get_text().strip()
+            configs: list[PingConfig] = []
+            for group in ANTIGRAVITY_QUOTA_GROUPS:
+                label = f"{base_label} ({group})" if base_label else ""
+                configs.append(
+                    self._build_single_ping(
+                        quota_group=group,
+                        force_model="",
+                        label_override=label,
+                    )
+                )
+            return configs
+        return [self._build_single_ping()]
+
+    def build_ping(self) -> PingConfig:
+        """Build a PingConfig from current dialog controls (does not validate or save)."""
+        return self.build_pings()[0]
 
     def _set_preview(self, text: str, *, error: bool = False) -> None:
         ctx = self.preview_box.get_style_context()
@@ -1308,8 +1504,10 @@ class PingDialog(Gtk.Dialog):
         if self.closed:
             return
         try:
-            candidate = self.build_ping()
-            candidate.validate()
+            candidates = self.build_pings()
+            for candidate in candidates:
+                candidate.validate()
+            candidate = candidates[0]
             now_ts = time.time()
             if (
                 candidate.mode == "specific_time"
@@ -1321,7 +1519,35 @@ class PingDialog(Gtk.Dialog):
                     raise ValueError("One-time ping date and time must be in the future.")
             quota = self.quotas.get(candidate.provider)
             if not candidate.enabled:
-                self._set_preview("Starts paused — save now and toggle On whenever you want it active.")
+                if len(candidates) == 2:
+                    self._set_preview(
+                        "Starts paused — creates 2 separate pings (Gemini + Claude/GPT) ready to toggle On."
+                    )
+                else:
+                    self._set_preview("Starts paused — save now and toggle On whenever you want it active.")
+            elif len(candidates) == 2:
+                if candidate.mode == "specific_time":
+                    next_ts = next_specific_time(candidate, now_ts)
+                    if next_ts is None:
+                        self._set_preview("One-time ping date has already passed.")
+                    else:
+                        countdown = format_countdown(next_ts - now_ts)
+                        self._set_preview(
+                            f"Creates 2 separate pings (Gemini + Claude/GPT) · Next run: {_format_timestamp(next_ts)} (in {countdown})"
+                        )
+                else:
+                    summaries = []
+                    for cand in candidates:
+                        decision = evaluate_ping(cand, now_ts, quota=quota)
+                        if decision.next_run_at is not None and decision.next_run_at > now_ts:
+                            summaries.append(
+                                f"{cand.quota_group}: in {format_countdown(decision.next_run_at - now_ts)}"
+                            )
+                        elif decision.due:
+                            summaries.append(f"{cand.quota_group}: ready now")
+                        else:
+                            summaries.append(f"{cand.quota_group}: {decision.reason}")
+                    self._set_preview(f"Creates 2 separate pings — {'; '.join(summaries)}")
             elif candidate.mode == "specific_time":
                 next_ts = next_specific_time(candidate, now_ts)
                 if next_ts is None:
@@ -1382,23 +1608,27 @@ class PingDialog(Gtk.Dialog):
         if not self.save_button.get_sensitive():
             return
         try:
-            candidate = self.build_ping()
-            candidate.validate()
+            candidates = self.build_pings()
+            for candidate in candidates:
+                candidate.validate()
             now_ts = time.time()
-            quota = self.quotas.get(candidate.provider)
-            if candidate.enabled:
-                next_run = evaluate_ping(candidate, now_ts, quota=quota).next_run_at
-                candidate = replace(candidate, next_run_at=next_run)
-            else:
-                candidate = replace(candidate, next_run_at=None)
-            saved = self.store.save(candidate)
+            saved_list: list[PingConfig] = []
+            for candidate in candidates:
+                quota = self.quotas.get(candidate.provider)
+                if candidate.enabled:
+                    next_run = evaluate_ping(candidate, now_ts, quota=quota).next_run_at
+                    candidate = replace(candidate, next_run_at=next_run)
+                else:
+                    candidate = replace(candidate, next_run_at=None)
+                saved_list.append(self.store.save(candidate))
         except Exception as exc:
             self._set_preview(str(exc), error=True)
             return
-        self.saved_ping = saved
+        self.saved_pings = tuple(saved_list)
+        self.saved_ping = saved_list[0]
         _notify_tray_ping_sync()
         if self.on_saved is not None:
-            self.on_saved(saved, not self.editing)
+            self.on_saved(saved_list[0], not self.editing)
         self.destroy()
 
     def _destroyed(self, *_):
@@ -1687,14 +1917,18 @@ class PingRow(Gtk.ListBoxRow):
         lines.append(f"Total pings: {ping.ping_count}")
         if ping.consecutive_errors:
             lines.append(f"Consecutive errors: {ping.consecutive_errors}")
+        if ping.quota_group:
+            lines.append(f"Quota pool: {ping.quota_group}")
         if ping.model:
             lines.append(f"Model: {ping.model}")
+        elif ping.provider in STATIC_CHEAPEST_PING_MODELS:
+            lines.append(f"Model: Auto cheapest ({STATIC_CHEAPEST_PING_MODELS[ping.provider]})")
+        elif ping.provider in ("codex", "antigravity", "muse"):
+            lines.append("Model: Auto cheapest")
         if ping.effort:
             lines.append(f"Effort: {ping.effort}")
         if ping.profile:
             lines.append(f"Profile: {ping.profile}")
-        if ping.quota_group:
-            lines.append(f"Quota group: {ping.quota_group}")
         lines.append("Enter / double-click: Edit · Space: On/Pause · Delete: Remove")
         tip = "\n".join(lines)
         self.set_tooltip_text(tip)

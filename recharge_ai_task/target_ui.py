@@ -1875,8 +1875,14 @@ class TargetPicker(Gtk.Window):
         def saved(ping_cfg, is_new):
             if self.closed:
                 return
-            verb = "Created" if is_new else "Updated"
-            self._message(f"{verb} quota ping: {ping_cfg.display_name()}", "normal", provider=ping_cfg.provider)
+            dialog = getattr(self, "ping_dialog", None)
+            created = getattr(dialog, "saved_pings", (ping_cfg,)) if (is_new and dialog is not None) else (ping_cfg,)
+            if len(created) > 1:
+                names = ", ".join(item.display_name() for item in created)
+                self._message(f"Created {len(created)} quota pings: {names}", "normal", provider=ping_cfg.provider)
+            else:
+                verb = "Created" if is_new else "Updated"
+                self._message(f"{verb} quota ping: {ping_cfg.display_name()}", "normal", provider=ping_cfg.provider)
             if hasattr(self, "recipient_panel"):
                 self.recipient_panel.refresh_pings()
 

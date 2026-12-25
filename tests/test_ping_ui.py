@@ -583,3 +583,198 @@ finally:
     w.destroy()
 """
     )
+
+
+def test_antigravity_both_pools_creates_two_separate_pings_and_disambiguates_labels():
+    run_ui(
+        r"""
+store = PingStore()
+agy_models = (
+    ModelChoice("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+    ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    ModelChoice("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    ModelChoice("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+)
+ping_ui.discover_models = lambda provider, **kwargs: (
+    ModelCatalog("antigravity", agy_models, "live")
+    if provider == "antigravity"
+    else ModelCatalog(provider, provider_model_spec(provider).fallback_models, "static")
+)
+
+w = make(); group = w.recipient_panel.ping_group
+try:
+    w.new_ping_button.clicked(); d = w.ping_dialog; pump(w)
+    d.provider_combo.set_active_id("antigravity"); pump(w, .1)
+    assert d.quota_group_combo.get_active_id() == ping_ui.ANTIGRAVITY_BOTH_GROUPS
+    assert not d.model_combo.get_sensitive()
+    note = d.model_note.get_text()
+    assert "gemini-4-hydrogen-low" in note and "claude-sonnet-5-5-low" in note, note
+    assert "Creates 2 separate pings" in d.preview_label.get_text()
+    d.response(Gtk.ResponseType.OK); pump(w)
+
+    saved = store.list_pings()
+    assert len(saved) == 2
+    assert [(p.quota_group, p.model, p.label) for p in saved] == [
+        ("Gemini", "", ""),
+        ("Claude/GPT", "", ""),
+    ]
+    assert len(d.saved_pings) == 2
+
+    # Custom label is disambiguated across the two created pings.
+    w.new_ping_button.clicked(); d2 = w.ping_dialog; pump(w)
+    d2.provider_combo.set_active_id("antigravity"); pump(w, .1)
+    d2.label_entry.set_text("Weekly AGY"); pump(w)
+    d2.response(Gtk.ResponseType.OK); pump(w)
+
+    all_saved = store.list_pings()
+    assert len(all_saved) == 4
+    assert [(p.quota_group, p.label) for p in all_saved[2:]] == [
+        ("Gemini", "Weekly AGY (Gemini)"),
+        ("Claude/GPT", "Weekly AGY (Claude/GPT)"),
+    ]
+    assert len(group.rows) == 4
+finally:
+    w.destroy()
+"""
+    )
+
+
+def test_antigravity_single_pool_filters_models_and_rejects_cross_pool_override():
+    run_ui(
+        r"""
+discover_calls = []
+agy_models = (
+    ModelChoice("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+    ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    ModelChoice("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    ModelChoice("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+)
+def fake_discover(provider, **kwargs):
+    discover_calls.append(provider)
+    if provider == "antigravity":
+        return ModelCatalog("antigravity", agy_models, "live")
+    return ModelCatalog(provider, provider_model_spec(provider).fallback_models, "static")
+
+ping_ui.discover_models = fake_discover
+
+w = make()
+try:
+    w.new_ping_button.clicked(); d = w.ping_dialog; pump(w)
+    d.provider_combo.set_active_id("antigravity"); pump(w, .1)
+    agy_discover_count = discover_calls.count("antigravity")
+    assert agy_discover_count == 1
+
+    d.quota_group_combo.set_active_id("Gemini"); pump(w)
+    assert d.model_combo.get_sensitive()
+    assert set(d._model_choices) == {"gemini-helium-xhigh", "gemini-4-hydrogen-low"}
+    assert "Auto cheapest model for Gemini: gemini-4-hydrogen-low." in d.model_note.get_text()
+
+    d.quota_group_combo.set_active_id("Claude/GPT"); pump(w)
+    assert set(d._model_choices) == {"claude-opus-5-5-high", "claude-sonnet-5-5-low"}
+    assert "Auto cheapest model for Claude/GPT: claude-sonnet-5-5-low." in d.model_note.get_text()
+    # Switching quota pools filters in memory without re-running discovery.
+    assert discover_calls.count("antigravity") == agy_discover_count
+
+    # Entering a Gemini model while Claude/GPT is selected fails validation.
+    d.model_combo.get_child().set_text("gemini-4-hydrogen-low"); pump(w)
+    assert not d.save_button.get_sensitive()
+    assert d.preview_box.get_style_context().has_class("ping-preview-error")
+    assert "Gemini quota pool" in d.preview_label.get_text()
+
+    # Switching back to a matching model re-enables Save.
+    d.model_combo.get_child().set_text("claude-sonnet-5-5-low"); pump(w)
+    assert d.save_button.get_sensitive()
+    d.destroy()
+finally:
+    w.destroy()
+"""
+    )
+
+
+def test_antigravity_edit_hides_both_and_updates_single_ping():
+    run_ui(
+        r"""
+store = PingStore()
+existing = store.save(PingConfig(id="ag-edit", provider="antigravity", mode="auto_weekly", quota_group="Gemini", label="Pool Ping"))
+w = make(); group = w.recipient_panel.ping_group
+try:
+    group.rows["ag-edit"].edit_button.clicked(); pump(w)
+    d = w.ping_dialog
+    assert d.editing
+    assert d.quota_group_combo.get_active_id() == "Gemini"
+    # "both" must not be offered when editing an existing ping.
+    ids = []
+    model = d.quota_group_combo.get_model()
+    it = model.get_iter_first()
+    while it is not None:
+        ids.append(model.get_value(it, 1))
+        it = model.iter_next(it)
+    assert ping_ui.ANTIGRAVITY_BOTH_GROUPS not in ids
+    assert d.model_combo.get_sensitive()
+
+    d.label_entry.set_text("Pool Ping Updated"); pump(w)
+    d.response(Gtk.ResponseType.OK); pump(w)
+    rows = store.list_pings()
+    assert len(rows) == 1
+    assert rows[0].id == "ag-edit" and rows[0].quota_group == "Gemini" and rows[0].label == "Pool Ping Updated"
+finally:
+    w.destroy()
+"""
+    )
+
+
+def test_ping_row_displays_antigravity_quota_pool_and_tooltip_defaults():
+    run_ui(
+        r"""
+store = PingStore()
+store.save(PingConfig(id="u", provider="antigravity", mode="auto_weekly", quota_group="Gemini"))
+store.save(PingConfig(id="c", provider="antigravity", mode="auto_5h", quota_group="Claude/GPT", label="Anchor"))
+store.save(PingConfig(id="d", provider="antigravity", mode="auto_weekly", quota_group="Gemini", label="My Gemini rule"))
+store.save(PingConfig(id="cl", provider="claude", mode="auto_weekly", label="Claude Weekly"))
+
+w = make(); group = w.recipient_panel.ping_group
+try:
+    assert "Antigravity (Gemini)" in group.rows["u"].title_label.get_text()
+    assert group.rows["c"].title_label.get_text() == "Antigravity (Claude/GPT) · Anchor"
+    assert group.rows["d"].title_label.get_text() == "Antigravity · My Gemini rule"
+
+    tip_u = group.rows["u"].get_tooltip_text()
+    assert "Quota pool: Gemini" in tip_u and "Model: Auto cheapest" in tip_u
+    tip_cl = group.rows["cl"].get_tooltip_text()
+    assert "Model: Auto cheapest (haiku)" in tip_cl
+finally:
+    w.destroy()
+"""
+    )
+
+
+def test_dialog_auto_cheapest_hints_for_claude_and_codex():
+    run_ui(
+        r"""
+def fake_discover(provider, **kwargs):
+    if provider == "codex":
+        return ModelCatalog(
+            "codex",
+            (
+                ModelChoice("gpt-6.1-terra", "GPT-6.1 Terra (default)", ("medium", "high"), "medium"),
+                ModelChoice("gpt-6-luna", "GPT-6 Luna", ("low", "medium"), "medium"),
+            ),
+            "live",
+        )
+    return ModelCatalog(provider, provider_model_spec(provider).fallback_models, "static")
+
+ping_ui.discover_models = fake_discover
+
+w = make()
+try:
+    w.new_ping_button.clicked(); d = w.ping_dialog; pump(w, .1)
+    assert d.provider_combo.get_active_id() == "codex"
+    assert "Auto cheapest model: gpt-6-luna." in d.model_note.get_text()
+
+    d.provider_combo.set_active_id("claude"); pump(w, .1)
+    assert "Auto cheapest model: haiku" in d.model_note.get_text()
+    d.destroy()
+finally:
+    w.destroy()
+"""
+    )
