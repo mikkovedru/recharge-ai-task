@@ -1,15 +1,35 @@
 """Model and reasoning-effort options, validation, and discovery for New chats."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import subprocess
 from typing import Literal
 
 from .config import AppConfig
 
 CatalogSource = Literal["live", "static", "unavailable"]
+
+ANTIGRAVITY_QUOTA_GROUPS: tuple[str, str] = ("Gemini", "Claude/GPT")
+STATIC_CHEAPEST_PING_MODELS: dict[str, str] = {"claude": "haiku", "gemini": "flash-lite"}
+
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_EFFORT_SUFFIX_RE = re.compile(r"[-_/\s]+(none|minimal|low|medium|high|xhigh|max)$", re.IGNORECASE)
+_ANTIGRAVITY_CLAUDE_GPT_TOKENS = frozenset({
+    "claude", "sonnet", "opus", "haiku", "anthropic",
+    "gpt", "openai", "o1", "o3", "o4", "oss",
+})
+_EFFORT_ORDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_GEMINI_LITE_TOKENS = frozenset({"lite", "nano", "mini"})
+_GEMINI_FAST_TOKENS = frozenset({"hydrogen", "flash"})
+_GEMINI_PRO_TOKENS = frozenset({"helium", "pro"})
+_GEMINI_ULTRA_TOKENS = frozenset({"neon", "ultra"})
+_CLAUDE_GPT_LITE_TOKENS = frozenset({"nano", "mini", "lite", "spark", "luna", "oss"})
+_CHEAP_TIER_TOKENS = frozenset({"mini", "spark", "lite", "luna", "flash", "small", "haiku", "fast"})
+_HEAVY_TIER_TOKENS = frozenset({"terra", "pro", "max", "ultra", "opus", "heavy"})
 
 
 @dataclass(frozen=True)
@@ -469,3 +489,245 @@ def discover_models(
             note = detail or f"Could not list models for {provider}."
         return ModelCatalog(provider, spec.fallback_models, "unavailable", note=note)
     return ModelCatalog(provider, spec.fallback_models, "unavailable", note="Unsupported provider.")
+
+
+def _tokenize_model_text(text: str) -> list[str]:
+    return [tok for tok in _TOKEN_SPLIT_RE.split((text or "").lower()) if tok]
+
+
+def _classify_antigravity_tokens(tokens: list[str]) -> str:
+    if not tokens:
+        return ""
+    has_gemini = "gemini" in tokens
+    has_claude_gpt = any(token in _ANTIGRAVITY_CLAUDE_GPT_TOKENS for token in tokens)
+    if has_gemini and not has_claude_gpt:
+        return "Gemini"
+    if has_claude_gpt and not has_gemini:
+        return "Claude/GPT"
+    return ""
+
+
+def _normalize_antigravity_quota_group(quota_group: str) -> str:
+    cleaned = (quota_group or "").strip()
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    has_gemini = "gemini" in lowered
+    has_claude_gpt = "claude" in lowered or "gpt" in lowered
+    if has_gemini and not has_claude_gpt:
+        return "Gemini"
+    if has_claude_gpt and not has_gemini:
+        return "Claude/GPT"
+    return cleaned
+
+
+def antigravity_model_quota_group(model_id: str, label: str = "") -> str:
+    """Classify an Antigravity model ID (and optional label) into its quota pool."""
+    id_tokens = _tokenize_model_text(model_id)
+    if id_tokens:
+        has_gemini = "gemini" in id_tokens
+        has_claude_gpt = any(token in _ANTIGRAVITY_CLAUDE_GPT_TOKENS for token in id_tokens)
+        if has_gemini and has_claude_gpt:
+            return ""
+        if has_gemini:
+            return "Gemini"
+        if has_claude_gpt:
+            return "Claude/GPT"
+    return _classify_antigravity_tokens(_tokenize_model_text(label))
+
+
+def antigravity_model_encodes_effort(model_id: str) -> bool:
+    """Return True when an Antigravity model ID ends with an explicit effort suffix."""
+    return bool(_EFFORT_SUFFIX_RE.search((model_id or "").strip()))
+
+
+def filter_antigravity_models(choices: Sequence[ModelChoice], quota_group: str) -> tuple[ModelChoice, ...]:
+    """Filter Antigravity model choices to the requested quota pool."""
+    normalized = _normalize_antigravity_quota_group(quota_group)
+    if not normalized:
+        return tuple(choices)
+    return tuple(c for c in choices if antigravity_model_quota_group(c.id, c.label) == normalized)
+
+
+def _effort_rank_from_token(token: str) -> int | None:
+    if token in ("none", "minimal"):
+        return 0
+    if token == "low":
+        return 1
+    if token == "medium":
+        return 2
+    if token == "high":
+        return 4
+    if token in ("xhigh", "max", "ultra"):
+        return 5
+    return None
+
+
+def _model_effort_rank(model_id: str, label: str = "") -> int:
+    match = _EFFORT_SUFFIX_RE.search((model_id or "").strip())
+    if match:
+        ranked = _effort_rank_from_token(match.group(1).lower())
+        if ranked is not None:
+            return ranked
+    for text in (model_id, label):
+        for token in reversed(_tokenize_model_text(text)):
+            ranked = _effort_rank_from_token(token)
+            if ranked is not None:
+                return ranked
+    return 3
+
+
+def _antigravity_family_rank(choice: ModelChoice) -> int:
+    group = antigravity_model_quota_group(choice.id, choice.label)
+    id_lower = (choice.id or "").lower()
+    label_lower = (choice.label or "").lower()
+    tokens = set(_tokenize_model_text(id_lower)) | set(_tokenize_model_text(label_lower))
+    if group == "Gemini":
+        if "flash-lite" in id_lower or "flash-lite" in label_lower or (tokens & _GEMINI_LITE_TOKENS):
+            return 0
+        if tokens & _GEMINI_FAST_TOKENS:
+            return 1
+        if "carbon" in tokens:
+            return 2
+        if tokens & _GEMINI_PRO_TOKENS:
+            return 3
+        if tokens & _GEMINI_ULTRA_TOKENS:
+            return 4
+        return 3
+    if group == "Claude/GPT":
+        if "haiku" in tokens:
+            return 0
+        if "sonnet" in tokens:
+            return 1
+        if "opus" in tokens:
+            return 4
+        if tokens & _CLAUDE_GPT_LITE_TOKENS:
+            return 2
+        return 3
+    return 3
+
+
+def _generic_tier_rank_for_tokens(raw_lower: str, tokens: set[str]) -> int | None:
+    if "nano" in tokens:
+        return 0
+    if "codex-max" in raw_lower or (tokens & _HEAVY_TIER_TOKENS):
+        return 3
+    if tokens & _CHEAP_TIER_TOKENS:
+        return 1
+    return None
+
+
+def _generic_tier_rank(choice: ModelChoice) -> int:
+    id_lower = (choice.id or "").lower()
+    id_rank = _generic_tier_rank_for_tokens(id_lower, set(_tokenize_model_text(id_lower)))
+    if id_rank is not None:
+        return id_rank
+    label_lower = (choice.label or "").lower()
+    label_rank = _generic_tier_rank_for_tokens(label_lower, set(_tokenize_model_text(label_lower)))
+    return label_rank if label_rank is not None else 2
+
+
+def cheapest_ping_model(
+    provider: str,
+    choices: Sequence[ModelChoice] = (),
+    *,
+    quota_group: str = "",
+) -> str:
+    """Select the cheapest suitable model ID for a headless quota ping."""
+    if provider == "claude":
+        for choice in choices:
+            if choice.id.strip().lower() == "haiku":
+                return choice.id
+        haiku_candidates = [
+            (idx, choice)
+            for idx, choice in enumerate(choices)
+            if "haiku" in _tokenize_model_text(choice.id) or "haiku" in _tokenize_model_text(choice.label)
+        ]
+        if haiku_candidates:
+            _, winner = min(
+                haiku_candidates,
+                key=lambda item: (_model_effort_rank(item[1].id, item[1].label), item[0]),
+            )
+            return winner.id
+        return STATIC_CHEAPEST_PING_MODELS["claude"]
+
+    if provider == "gemini":
+        gemini_candidates: list[tuple[int, int, int, ModelChoice]] = []
+        for idx, choice in enumerate(choices):
+            id_norm = choice.id.strip().lower()
+            label_norm = (choice.label or "").lower()
+            tokens = set(_tokenize_model_text(id_norm)) | set(_tokenize_model_text(label_norm))
+            if id_norm == "flash-lite":
+                rank = 0
+            elif "flash-lite" in id_norm or "flash-lite" in label_norm or ("flash" in tokens and "lite" in tokens):
+                rank = 1
+            elif id_norm == "flash":
+                rank = 2
+            elif "flash" in tokens:
+                rank = 3
+            else:
+                continue
+            gemini_candidates.append((rank, _model_effort_rank(choice.id, choice.label), idx, choice))
+        if gemini_candidates:
+            return min(gemini_candidates, key=lambda item: item[:3])[3].id
+        return STATIC_CHEAPEST_PING_MODELS["gemini"]
+
+    if provider == "antigravity":
+        candidates = filter_antigravity_models(choices, quota_group)
+        if not candidates:
+            return ""
+        _, winner = min(
+            enumerate(candidates),
+            key=lambda item: (
+                _antigravity_family_rank(item[1]),
+                _model_effort_rank(item[1].id, item[1].label),
+                item[0],
+            ),
+        )
+        return winner.id
+
+    if provider in ("codex", "muse"):
+        if not choices:
+            return ""
+        _, winner = min(
+            enumerate(choices),
+            key=lambda item: (
+                _generic_tier_rank(item[1]),
+                1 if "(default)" in (item[1].label or "").lower() else 0,
+                item[0],
+            ),
+        )
+        return winner.id
+
+    if provider == "opencode":
+        return ""
+
+    return ""
+
+
+def cheapest_ping_effort(
+    provider: str,
+    model_id: str = "",
+    choice: ModelChoice | None = None,
+) -> str:
+    """Return the lowest-cost reasoning effort for a headless quota ping."""
+    if provider in ("gemini", "opencode"):
+        return ""
+    if provider == "muse":
+        return "none"
+    if provider == "antigravity":
+        return "" if antigravity_model_encodes_effort(model_id) else "low"
+    if provider == "codex":
+        if choice is not None and choice.efforts:
+            available = {entry.strip().lower() for entry in choice.efforts if entry and entry.strip()}
+            for tier in _EFFORT_ORDER:
+                if tier in available:
+                    return tier
+            for entry in choice.efforts:
+                cleaned = entry.strip()
+                if cleaned:
+                    return cleaned
+        return "low"
+    if provider == "claude":
+        return "low"
+    return ""

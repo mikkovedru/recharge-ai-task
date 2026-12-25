@@ -493,3 +493,34 @@ def test_format_countdown():
     assert format_countdown(4 * 3600) == "4h"
     assert format_countdown(4 * 86400 + 11 * 3600) == "4d 11h"
     assert format_countdown(4 * 86400) == "4d"
+
+
+def test_ping_config_display_name_includes_antigravity_quota_group():
+    grouped = PingConfig(id="g", provider="antigravity", mode="auto_weekly", quota_group="Gemini")
+    assert grouped.display_name() == "Antigravity (Gemini) · Weekly"
+
+    grouped_spaced = PingConfig(id="g2", provider="antigravity", mode="auto_5h", quota_group=" Claude/GPT ")
+    assert grouped_spaced.display_name() == "Antigravity (Claude/GPT) · 5h"
+
+    labelled = PingConfig(id="g3", provider="antigravity", mode="auto_weekly", quota_group="Gemini", label="My Gemini ping")
+    assert labelled.display_name() == "My Gemini ping"
+
+    ungrouped = PingConfig(id="g4", provider="antigravity", mode="auto_weekly")
+    assert ungrouped.display_name() == "Antigravity · Weekly"
+
+    other_provider = PingConfig(id="g5", provider="codex", mode="auto_weekly", quota_group="Gemini")
+    assert other_provider.display_name() == "Codex · Weekly"
+
+
+def test_ping_config_validate_checks_antigravity_quota_group_model_pool():
+    PingConfig(id="1", provider="antigravity", quota_group="Gemini", model="gemini-4-hydrogen-low").validate()
+    PingConfig(id="2", provider="antigravity", quota_group="Claude/GPT", model="claude-sonnet-5-5-low").validate()
+    PingConfig(id="3", provider="antigravity", quota_group="Claude/GPT", model="gpt-oss-120b").validate()
+    PingConfig(id="4", provider="antigravity", quota_group="Gemini", model="custom-internal-model").validate()
+    PingConfig(id="5", provider="antigravity", quota_group="", model="claude-sonnet-5-5-low").validate()
+    PingConfig(id="6", provider="antigravity", quota_group="Gemini", model="").validate()
+
+    with pytest.raises(ValueError, match="Claude/GPT quota pool.*Gemini"):
+        PingConfig(id="bad1", provider="antigravity", quota_group="Gemini", model="claude-sonnet-5-5-low").validate()
+    with pytest.raises(ValueError, match="Gemini quota pool.*Claude/GPT"):
+        PingConfig(id="bad2", provider="antigravity", quota_group="Claude/GPT", model="gemini-4-hydrogen-low").validate()

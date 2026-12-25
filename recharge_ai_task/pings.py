@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .config import PROVIDER_SHORT_NAMES, PROVIDERS, config_dir
 from .fs_security import ensure_private_sqlite, is_sqlite_initialized, mark_sqlite_initialized
+from .model_options import ANTIGRAVITY_QUOTA_GROUPS, antigravity_model_quota_group
 from .storage.database import has_store_or_legacy_file, open_recharge_db, recharge_db_path
 
 _SCHEMA_VERSION = 1
@@ -253,6 +254,9 @@ class PingConfig:
         if self.label.strip():
             return self.label.strip()
         short = PROVIDER_SHORT_NAMES.get(self.provider, self.provider)
+        group = self.quota_group.strip()
+        if self.provider == "antigravity" and group:
+            return f"{short} ({group}) · {self.schedule_badge()}"
         return f"{short} · {self.schedule_badge()}"
 
     def validate(self) -> None:
@@ -308,6 +312,16 @@ class PingConfig:
                 _parse_hhmm(self.active_start, "Active hours start")
             if self.active_end:
                 _parse_hhmm(self.active_end, "Active hours end")
+
+        group = self.quota_group.strip()
+        model = self.model.strip()
+        if self.provider == "antigravity" and group in ANTIGRAVITY_QUOTA_GROUPS and model:
+            detected = antigravity_model_quota_group(model)
+            if detected and detected != group:
+                raise ValueError(
+                    f"Antigravity model '{model}' belongs to the {detected} quota pool, "
+                    f"which conflicts with selected quota group '{group}'."
+                )
 
 
 _SCHEMA = """

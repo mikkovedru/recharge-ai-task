@@ -9,8 +9,15 @@ import pytest
 from recharge_ai_task import model_options
 from recharge_ai_task.config import AppConfig, PROVIDERS
 from recharge_ai_task.model_options import (
+    ANTIGRAVITY_QUOTA_GROUPS,
     ModelChoice,
+    STATIC_CHEAPEST_PING_MODELS,
+    antigravity_model_encodes_effort,
+    antigravity_model_quota_group,
+    cheapest_ping_effort,
+    cheapest_ping_model,
     discover_models,
+    filter_antigravity_models,
     opencode_cli_model,
     opencode_model_ref,
     parse_opencode_model,
@@ -306,3 +313,179 @@ def test_discover_muse_models_success_and_auth_failure(monkeypatch):
     assert failed.models == ()
     assert "muse login" in failed.note and "META_API_KEY" in failed.note
     assert "secret-token" not in failed.note
+
+
+def test_antigravity_ping_constants():
+    assert ANTIGRAVITY_QUOTA_GROUPS == ("Gemini", "Claude/GPT")
+    assert STATIC_CHEAPEST_PING_MODELS == {"claude": "haiku", "gemini": "flash-lite"}
+
+
+@pytest.mark.parametrize(
+    ("model_id", "label", "expected"),
+    [
+        ("gemini-4-hydrogen-low", "", "Gemini"),
+        ("gemini-helium-xhigh", "Gemini Helium (XHigh)", "Gemini"),
+        ("custom-1", "Gemini Neon (High)", "Gemini"),
+        ("claude-sonnet-5-5-low", "", "Claude/GPT"),
+        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)", "Claude/GPT"),
+        ("claude-haiku-4-5", "", "Claude/GPT"),
+        ("gpt-oss-120b", "GPT-OSS 120B", "Claude/GPT"),
+        ("o3-mini", "", "Claude/GPT"),
+        ("openai-o4-mini", "", "Claude/GPT"),
+        ("foo3", "", ""),
+        ("custom-unknown", "Custom Model", ""),
+        ("", "", ""),
+        ("gemini-claude-hybrid", "", ""),
+        ("claude-sonnet-5-5-low", "Gemini Alias", "Claude/GPT"),
+        ("gemini-4-hydrogen-low", "Claude Label", "Gemini"),
+    ],
+)
+def test_antigravity_model_quota_group(model_id, label, expected):
+    assert antigravity_model_quota_group(model_id, label) == expected
+
+
+@pytest.mark.parametrize(
+    ("model_id", "expected"),
+    [
+        ("gemini-4-hydrogen-low", True),
+        ("claude-sonnet-5-5-low", True),
+        ("gemini-helium-xhigh", True),
+        ("claude-opus-5-5-high", True),
+        ("model_medium", True),
+        ("model/minimal", True),
+        ("  model none  ", True),
+        ("model-MAX", True),
+        ("gemini-helium", False),
+        ("claude-sonnet", False),
+        ("gemini-4-hydrogen-high-v2", False),
+        ("low", False),
+        ("", False),
+    ],
+)
+def test_antigravity_model_encodes_effort(model_id, expected):
+    assert antigravity_model_encodes_effort(model_id) is expected
+
+
+def test_filter_antigravity_models():
+    choices = (
+        ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+        ModelChoice("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+        ModelChoice("gpt-oss-120b", "GPT-OSS 120B"),
+        ModelChoice("custom-model", "Custom Model"),
+    )
+    assert filter_antigravity_models(choices, "") == choices
+    assert filter_antigravity_models(choices, "   ") == choices
+    assert tuple(c.id for c in filter_antigravity_models(choices, "Gemini")) == ("gemini-4-hydrogen-low",)
+    assert tuple(c.id for c in filter_antigravity_models(choices, "gemini")) == ("gemini-4-hydrogen-low",)
+    assert tuple(c.id for c in filter_antigravity_models(choices, "Claude/GPT")) == (
+        "claude-sonnet-5-5-low",
+        "gpt-oss-120b",
+    )
+    assert tuple(c.id for c in filter_antigravity_models(choices, "claude")) == (
+        "claude-sonnet-5-5-low",
+        "gpt-oss-120b",
+    )
+    assert tuple(c.id for c in filter_antigravity_models(choices, "gpt")) == (
+        "claude-sonnet-5-5-low",
+        "gpt-oss-120b",
+    )
+    assert filter_antigravity_models(choices, "other") == ()
+
+
+def test_cheapest_ping_model_static_providers():
+    assert cheapest_ping_model("claude") == "haiku"
+    assert cheapest_ping_model("claude", (ModelChoice("opus", "Opus"), ModelChoice("claude-haiku-4-5", "Haiku 4.5"))) == "claude-haiku-4-5"
+    assert cheapest_ping_model("claude", (ModelChoice("claude-haiku-4-5-high", "Haiku High"), ModelChoice("haiku", "haiku"))) == "haiku"
+    assert cheapest_ping_model("claude", (ModelChoice("opus", "Opus"), ModelChoice("sonnet", "Sonnet"))) == "haiku"
+
+    assert cheapest_ping_model("gemini") == "flash-lite"
+    assert cheapest_ping_model("gemini", (ModelChoice("pro", "Pro"), ModelChoice("flash", "Flash"))) == "flash"
+    assert cheapest_ping_model("gemini", (ModelChoice("flash", "Flash"), ModelChoice("flash-lite", "Flash Lite"))) == "flash-lite"
+    assert cheapest_ping_model("gemini", (ModelChoice("pro", "Pro"),)) == "flash-lite"
+
+
+def test_cheapest_ping_model_antigravity():
+    choices = (
+        ModelChoice("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+        ModelChoice("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+        ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+        ModelChoice("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+        ModelChoice("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+    )
+    assert cheapest_ping_model("antigravity", choices, quota_group="Gemini") == "gemini-4-hydrogen-low"
+    assert cheapest_ping_model("antigravity", choices, quota_group="Claude/GPT") == "claude-sonnet-5-5-low"
+
+    with_haiku = choices + (ModelChoice("claude-haiku-4-5", "Claude Haiku 4.5"),)
+    assert cheapest_ping_model("antigravity", with_haiku, quota_group="Claude/GPT") == "claude-haiku-4-5"
+
+    with_lite = choices + (ModelChoice("gemini-flash-lite-low", "Gemini Flash Lite (Low)"),)
+    assert cheapest_ping_model("antigravity", with_lite, quota_group="Gemini") == "gemini-flash-lite-low"
+
+    gemini_only = (ModelChoice("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),)
+    assert cheapest_ping_model("antigravity", gemini_only, quota_group="Claude/GPT") == ""
+    assert cheapest_ping_model("antigravity", (), quota_group="Gemini") == ""
+
+
+def test_cheapest_ping_model_codex_muse_and_opencode():
+    assert cheapest_ping_model("codex", ()) == ""
+    assert cheapest_ping_model(
+        "codex",
+        (
+            ModelChoice("gpt-6.1-terra", "GPT-6.1 Terra (default)"),
+            ModelChoice("gpt-5.4", "GPT-5.4"),
+            ModelChoice("gpt-6-luna", "GPT-6 Luna"),
+        ),
+    ) == "gpt-6-luna"
+    assert cheapest_ping_model(
+        "codex",
+        (
+            ModelChoice("gpt-5.4", "GPT-5.4 (default)"),
+            ModelChoice("gpt-5.4-mini", "GPT-5.4 Mini"),
+        ),
+    ) == "gpt-5.4-mini"
+
+    assert cheapest_ping_model("muse", ()) == ""
+    assert cheapest_ping_model(
+        "muse",
+        (
+            ModelChoice("muse-pro", "Muse Pro (default)"),
+            ModelChoice("muse-spark", "Muse Spark"),
+        ),
+    ) == "muse-spark"
+    assert cheapest_ping_model(
+        "muse",
+        (
+            ModelChoice("muse-spark", "Muse Spark"),
+            ModelChoice("muse-nano", "Muse Nano"),
+        ),
+    ) == "muse-nano"
+
+    assert cheapest_ping_model("opencode", (ModelChoice("openai/gpt-5-nano", "Nano"),)) == ""
+
+
+def test_cheapest_ping_effort():
+    assert cheapest_ping_effort("gemini", "flash-lite") == ""
+    assert cheapest_ping_effort("opencode", "openai/gpt-5") == ""
+    assert cheapest_ping_effort("muse", "muse-spark") == "none"
+    assert cheapest_ping_effort("claude", "haiku") == "low"
+    assert cheapest_ping_effort("antigravity", "gemini-4-hydrogen-low") == ""
+    assert cheapest_ping_effort("antigravity", "claude-opus-5-5-high") == ""
+    assert cheapest_ping_effort("antigravity", "gemini-helium") == "low"
+    assert cheapest_ping_effort("antigravity", "") == "low"
+    assert cheapest_ping_effort("codex", "gpt-5.4") == "low"
+    assert cheapest_ping_effort(
+        "codex",
+        "gpt-5.4",
+        ModelChoice("gpt-5.4", "GPT-5.4", ("high", "MEDIUM", "low")),
+    ) == "low"
+    assert cheapest_ping_effort(
+        "codex",
+        "gpt-5.4",
+        ModelChoice("gpt-5.4", "GPT-5.4", ("medium", "none", "low")),
+    ) == "none"
+    assert cheapest_ping_effort(
+        "codex",
+        "gpt-5.4",
+        ModelChoice("gpt-5.4", "GPT-5.4", ("ultra", "persistent")),
+    ) == "ultra"
+    assert cheapest_ping_effort("unknown-provider") == ""
