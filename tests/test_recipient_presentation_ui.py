@@ -165,3 +165,25 @@ try:
     assert p.reset._label(p.reset).get_line_wrap()
 finally:w.destroy()
 ''')
+
+
+def test_target_remove_hover_uses_destructive_colors_with_pointer():
+    run_gui(r'''
+w=make();p=w.recipient_panel
+try:
+    w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
+    xid=str(w.get_window().get_xid());subprocess.run(['xdotool','windowactivate','--sync',xid],check=True)
+    Gtk.Settings.get_default().set_property('gtk-enable-animations',False)
+    for theme,dark in (('Mint-X',False),('Adwaita',False),('Adwaita',True)):
+        settings=Gtk.Settings.get_default();settings.set_property('gtk-theme-name',theme);settings.set_property('gtk-application-prefer-dark-theme',dark);pump(w)
+        button=p.rows[a.key].remove
+        x,y=pos(button,w)
+        subprocess.run(['xdotool','mousemove','--window',xid,str(x+button.get_allocated_width()//2),str(y+button.get_allocated_height()//2)],check=True);pump(w)
+        assert button.get_state_flags() & Gtk.StateFlags.PRELIGHT,(theme,dark)
+        expected=status_colors(p)['error']
+        assert close_color(button.get_style_context().get_background_color(button.get_state_flags()),rgba(expected)),(theme,dark,button.get_style_context().get_background_color(button.get_state_flags()).to_string(),expected)
+        button.set_sensitive(False);pump(w)
+        assert not close_color(button.get_style_context().get_background_color(button.get_state_flags()),rgba(expected))
+        button.set_sensitive(True)
+finally:w.destroy()
+''')

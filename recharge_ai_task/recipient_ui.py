@@ -905,6 +905,7 @@ class RecipientPanel(Gtk.Box):
                     row.indicator.connect("clicked", lambda _button, current=row: self._show_details(current))
                     row.remove = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
                     row.remove.get_style_context().add_class("target-info")
+                    row.remove.get_style_context().add_class("followup-remove")
                     row.remove.get_accessible().set_name("Remove target")
                     row.remove.set_tooltip_text("Remove this target and its unsent queued follow-ups, and turn off Goal and Message. Custom text and limits are retained. Submitted or unconfirmed items require confirmation (Enter / Space)")
                     row.remove.connect("clicked", lambda _button, key=key: self.picker.remove_recipient(key))
