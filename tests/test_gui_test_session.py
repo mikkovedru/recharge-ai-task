@@ -123,3 +123,18 @@ def test_gui_runner_keeps_native_service_configuration_outside_login_session(tmp
     monkeypatch.setattr(runner.subprocess, 'run', run)
     assert runner.main(['--collect-only']) == 0
     assert os.environ['GNOME_KEYRING_CONTROL'] == '/login/keyring'
+
+
+def test_packaged_tray_check_rejects_raw_launch_before_starting_executable(tmp_path):
+    executable = tmp_path / 'fixture-executable'
+    started = tmp_path / 'executable-started'
+    executable.write_text(f'#!{sys.executable}\nfrom pathlib import Path\nPath({str(started)!r}).touch()\n')
+    executable.chmod(0o700)
+    env = dict(os.environ, RECHARGE_AI_TASK_FROZEN_EXECUTABLE=str(executable),
+               RECHARGE_AI_TASK_GUI_TESTS='0', XDG_RUNTIME_DIR=str(tmp_path))
+    env.pop(runner.TOKEN, None)
+    result = subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_frozen_tray_startup.py'],
+                            cwd=runner.ROOT, env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert 'Unsafe GUI test session' in result.stdout
+    assert not started.exists(), 'Packaged executable started before runtime isolation was checked'

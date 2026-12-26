@@ -94,3 +94,7 @@ The runner uses a 2560×1440 virtual display so decorated 1920-pixel test client
 ## Native service configuration is separate from runtime isolation
 
 A broad GTK run with a private runtime still activated Online Accounts against the login configuration and attempted keyring credential lookup. A private D-Bus service inherits its activation environment, not each pytest fixture's later environment changes. The GUI runner therefore also sets private `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME` before starting D-Bus, and removes inherited `GNOME_KEYRING_CONTROL`. In-memory GSettings and each fixture's separate Recharge configuration remain in use. A dedicated regression verifies the native service directories and preserved parent environment. This configuration gap is independent of the shared AT-SPI socket namespace.
+
+## 2026-12-26 packaged executable checks
+
+The [2026-12-26 socket-loss investigation](2026-12-26_goal-accessibility-socket-loss.md) documents another unsafe raw executable check, the authorized service repair, and the packaged startup regression that now requires the existing private runtime marker before launching. The isolation requirement applies to every executable smoke check as well as pytest fixtures.

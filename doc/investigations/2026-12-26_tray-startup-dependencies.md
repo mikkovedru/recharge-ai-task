@@ -20,3 +20,7 @@ Run the application as the logged-in desktop user. If the warning returns, inspe
 
 - [Tray startup diagnostics](../../tests/test_tray_startup.py) cover missing source dependencies, GTK initialization errors, standalone dependency failures, and Wayland guidance.
 - [Linux build preflight](../../tests/test_linux_build_preflight.py) reproduces a missing Pillow native extension and checks that the build stops before replacing existing executables.
+
+## Verification correction and session impact
+
+The later [Goal socket-loss investigation](2026-12-26_goal-accessibility-socket-loss.md) found that the raw packaged Xvfb/D-Bus checks described above inherited the login runtime directory. They verified the Pillow fix but did not safely isolate AT-SPI. The packaged regression now uses the enforced GUI runner and rejects an unsafe runtime before launching the executable. The shared socket was repaired with user authorization; live Goal recovery still requires the existing ChatGPT process to reconnect.
