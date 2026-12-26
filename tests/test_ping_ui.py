@@ -863,3 +863,42 @@ try:
     assert group.expanded and group.list_revealer.get_child_revealed()
 finally:w.destroy()
 ''')
+
+
+def test_ping_toggle_and_delete_hover_feedback_in_light_and_dark():
+    run_ui(r'''
+store=PingStore();store.save(PingConfig(id='hover',provider='codex',label='Hover feedback'))
+w=make();group=w.recipient_panel.ping_group
+try:
+    w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
+    xid=str(w.get_window().get_xid())
+    subprocess.run(['xdotool','windowactivate','--sync',xid],check=True,timeout=5)
+    def move_to(button):
+        x,y=pos(button,w)
+        subprocess.run(['xdotool','mousemove','--window',xid,str(x+button.get_allocated_width()//2),str(y+button.get_allocated_height()//2)],check=True)
+        pump(w,.2)
+    def leave():
+        subprocess.run(['xdotool','mousemove','0','0'],check=True);pump(w,.2)
+    def background(button):
+        context=button.get_style_context()
+        return context.get_background_color(context.get_state())
+    for dark in (False,True):
+        Gtk.Settings.get_default().set_property('gtk-theme-name','Adwaita')
+        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme',dark);pump(w)
+        group._rebuild_css();pump(w)
+        for enabled in (True,False):
+            row=group.rows['hover']
+            (row.on_button if enabled else row.pause_button).clicked();pump(w)
+            adjustment=w.recipient_panel.list_scroller.get_vadjustment()
+            adjustment.set_value(adjustment.get_upper()-adjustment.get_page_size());pump(w)
+            for button in (row.on_button,row.pause_button,row.delete_button):
+                leave();before=background(button)
+                move_to(button);after=background(button)
+                assert button.get_state_flags() & Gtk.StateFlags.PRELIGHT
+                assert max(abs(getattr(before,key)-getattr(after,key)) for key in ('red','green','blue','alpha'))>.08,(dark,enabled,button.get_accessible().get_name(),before,after)
+                if button is row.delete_button:
+                    assert after.red>after.green+.12 and after.red>after.blue+.12,after
+                assert store.get('hover').enabled==enabled and store.get('hover').ping_count==0
+    leave()
+finally:w.destroy()
+''')

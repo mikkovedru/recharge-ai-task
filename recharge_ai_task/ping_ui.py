@@ -1751,6 +1751,7 @@ class PingRow(Gtk.ListBoxRow):
 
         self.delete_button = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.MENU)
         self.delete_button.get_style_context().add_class("ping-action-btn")
+        self.delete_button.get_style_context().add_class("ping-delete-btn")
         self.delete_button.set_tooltip_text("Delete this quota ping (Delete · Shift+Click skips confirmation)")
         self.delete_button.get_accessible().set_name("Delete ping")
         self.delete_button.connect("button-press-event", self._record_delete_modifier)
@@ -2078,6 +2079,9 @@ class PingGroupSection(Gtk.Box):
         on_bg, on_fg = ("#73d99b", "#0f2416") if dark else ("#137333", "#ffffff")
         pause_bg, pause_fg = ("#ffd166", "#2b1d00") if dark else ("#8a5300", "#ffffff")
         run_bg, run_fg = ("#64b5f6", "#0d1f33") if dark else ("#0b57d0", "#ffffff")
+        on_hover = "#a5edbf" if dark else "#0d5926"
+        pause_hover = "#ffe29a" if dark else "#694000"
+        delete_hover, delete_fg = ("#ff8a80", "#38110b") if dark else ("#b3261e", "#ffffff")
         tint_alpha = 0.13 if dark else 0.075
 
         rules = [
@@ -2101,7 +2105,11 @@ class PingGroupSection(Gtk.Box):
             f".ping-toggle-group button.ping-on-btn:checked label, .ping-toggle-group button.ping-on-btn:checked image {{ color: {on_fg}; opacity: 1; }}",
             f".ping-toggle-group button.ping-pause-btn:checked {{ background-image: none; background-color: {pause_bg}; color: {pause_fg}; border-color: {pause_bg}; font-weight: bold; }}",
             f".ping-toggle-group button.ping-pause-btn:checked label, .ping-toggle-group button.ping-pause-btn:checked image {{ color: {pause_fg}; opacity: 1; }}",
+            f".ping-toggle-group button.ping-on-btn:hover:not(:disabled) {{ background-image: none; background-color: {on_hover}; color: {on_fg}; border-color: {on_hover}; }}",
+            f".ping-toggle-group button.ping-pause-btn:hover:not(:disabled) {{ background-image: none; background-color: {pause_hover}; color: {pause_fg}; border-color: {pause_hover}; }}",
             "button.ping-action-btn { padding: 2px 4px; min-height: 22px; min-width: 22px; }",
+            f"button.ping-delete-btn:hover:not(:disabled) {{ background-image: none; background-color: {delete_hover}; color: {delete_fg}; border-color: {delete_hover}; }}",
+            f"button.ping-delete-btn:hover:not(:disabled) image {{ color: {delete_fg}; }}",
         ]
         for color_hex in colors:
             cls = _color_css_class(color_hex)
