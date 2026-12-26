@@ -134,7 +134,7 @@ def test_send_ping_quota_verification_fallback_and_errors(monkeypatch):
     assert calls[0][1] == pd.ping_sandbox_dir()
 
     events = ActivityLog().read()
-    assert len(events) == 1
+    assert len(events) == 2
     assert events[0]["action"] == "ping"
     assert events[0]["provider"] == "codex"
     assert events[0]["source"] == "manual"
@@ -459,7 +459,7 @@ def test_codex_ping_quota_fetch_forwards_profile(tmp_path, monkeypatch):
     res = pd.send_ping(
         ping_b,
         AppConfig(),
-        runner=lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        runner=lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="ok", stderr=""),
         record_log=False,
     )
     assert res.ok and res.timer_started

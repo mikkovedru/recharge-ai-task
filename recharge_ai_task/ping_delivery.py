@@ -92,6 +92,7 @@ class PingResult:
     timer_started: bool = False
     quota_resets_at: int | None = None
     command: tuple[str, ...] = ()
+    reply: str = ""
 
 
 def ping_sandbox_dir() -> Path:
@@ -186,6 +187,72 @@ def _inspect_output_error(stdout: str, stderr: str = "") -> str | None:
                 return err
         return None
     return _extract_payload_error(parsed)
+
+
+def _reply_content(value: object) -> str:
+    """Read visible answer blocks, excluding reasoning and tool payloads."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(filter(None, (_reply_content(part) for part in value)))
+    if isinstance(value, dict) and value.get("type") in ("text", "output_text"):
+        return str(value.get("text") or "")
+    return ""
+
+
+def _extract_ping_reply(provider: str, stdout: str) -> str:
+    text = (stdout or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        events = []
+        for line in text.splitlines():
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                events.append(value)
+        if not events:
+            # Codex normally writes the final answer as plain stdout. Older
+            # provider CLI versions can also return plain text.
+            return text if not text.startswith(("{", "[")) else ""
+    else:
+        if isinstance(parsed, dict):
+            events = [parsed]
+        elif isinstance(parsed, list):
+            events = [value for value in parsed if isinstance(value, dict)]
+        else:
+            return parsed.strip() if isinstance(parsed, str) else text
+
+    final = ""
+    messages, deltas = [], []
+    for event in events:
+        for key in ("result", "response"):
+            if isinstance(event.get(key), str) and event[key].strip():
+                final = event[key].strip()
+        kind = event.get("type")
+        message = event.get("message", event)
+        if isinstance(message, dict) and (message.get("role") == "assistant" or kind == "assistant"):
+            answer = _reply_content(message.get("content"))
+            if answer:
+                (deltas if event.get("delta") is True else messages).append(answer)
+        item = event.get("item")
+        if kind == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
+            answer = _reply_content(item.get("text"))
+            if answer:
+                messages.append(answer)
+        if kind == "text":
+            answer = _reply_content(event.get("part"))
+            if answer:
+                deltas.append(answer)
+    answer = final or "\n".join(messages) or "".join(deltas)
+    if not answer and provider == "codex" and events and all("type" not in event for event in events):
+        # A plain-text Codex answer can itself be a user-requested JSON object.
+        return text
+    return answer.strip()
 
 
 def _discover_executable(provider: str, config: AppConfig) -> str:
@@ -339,9 +406,11 @@ def _default_runner(cmd: list[str], *, env: dict[str, str], cwd: Path, timeout: 
     )
 
 
-def _log_ping_activity(ping: PingConfig, source: str, ok: bool, detail: str) -> None:
+def _log_ping_activity(ping: PingConfig, source: str, ok: bool, detail: str, reply: str = "") -> None:
     target = SimpleNamespace(title=ping.display_name(), project_name="", provider=ping.provider)
     record_activity(target, source, "ping", "ok" if ok else "error", detail, ping.message)
+    if ok and reply:
+        record_activity(target, source, "ping_reply", "accepted", "Answer received", reply)
 
 
 def _matched_started_window(quota: Quota | None, ping: PingConfig):
@@ -529,6 +598,15 @@ def send_ping(
             _log_ping_activity(ping, source, False, err)
         return PingResult(ok=False, status="error", detail=err, command=tuple(used_cmd))
 
+    reply = _extract_ping_reply(ping.provider, proc.stdout if proc is not None else "")
+    if not reply:
+        detail = "No answer received from the provider"
+        if proc is not None and proc.stderr:
+            detail += ": " + _compact(proc.stderr)
+        if record_log:
+            _log_ping_activity(ping, source, False, detail)
+        return PingResult(ok=False, status="error", detail=detail, command=tuple(used_cmd))
+
     if verify_quota and ping.provider in QUOTA_TRACKED_PROVIDERS:
         fetch_fn = quota_fetcher or fetch_provider_quota
         try:
@@ -550,20 +628,21 @@ def send_ping(
                 timer_started=True,
                 quota_resets_at=int(window.resets_at),
                 command=tuple(used_cmd),
+                reply=reply,
             )
             if record_log:
-                _log_ping_activity(ping, source, True, detail)
+                _log_ping_activity(ping, source, True, detail, reply)
             return result
         detail = "Ping sent (timer not confirmed yet)"
-        result = PingResult(ok=True, status="ok", detail=detail, timer_started=False, command=tuple(used_cmd))
+        result = PingResult(ok=True, status="ok", detail=detail, timer_started=False, command=tuple(used_cmd), reply=reply)
         if record_log:
-            _log_ping_activity(ping, source, True, detail)
+            _log_ping_activity(ping, source, True, detail, reply)
         return result
 
     detail = "Ping sent"
-    result = PingResult(ok=True, status="ok", detail=detail, timer_started=False, command=tuple(used_cmd))
+    result = PingResult(ok=True, status="ok", detail=detail, timer_started=False, command=tuple(used_cmd), reply=reply)
     if record_log:
-        _log_ping_activity(ping, source, True, detail)
+        _log_ping_activity(ping, source, True, detail, reply)
     return result
 
 

@@ -461,6 +461,7 @@ def display_event(event):
         "followup_goal": "Queued goal",
         "native_queue": "Native queue",
         "ping": "Ping",
+        "ping_reply": "Ping reply",
     }.get(event["action"], event["action"])
     status = event["status"]
     project = event.get("project_name") or "not available"
@@ -469,6 +470,8 @@ def display_event(event):
     if event["detail"]:
         text += " — " + event["detail"]
     if event["message"]:
-        text += "\nMessage text: " + event["message"]
+        text += ("\nReply text: " if event["action"] == "ping_reply" else "\nMessage text: ") + event["message"]
     level = "error" if status in {"failed", "uncertain"} else "warning" if status == "skipped" else "success" if status in {"accepted", "verified"} else "normal"
+    if event["action"] in {"ping", "ping_reply"}:
+        level = "error" if status in {"error", "failed"} else "success" if status in {"ok", "accepted", "verified"} else level
     return text, level
