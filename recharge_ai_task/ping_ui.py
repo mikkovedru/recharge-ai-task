@@ -1752,7 +1752,7 @@ class PingRow(Gtk.ListBoxRow):
         self.delete_button = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.MENU)
         self.delete_button.get_style_context().add_class("ping-action-btn")
         self.delete_button.get_style_context().add_class("ping-delete-btn")
-        self.delete_button.set_tooltip_text("Delete this quota ping (Delete · Shift+Click skips confirmation)")
+        self.delete_button.set_tooltip_text("Delete this quota ping (Shift+Click skips confirmation)")
         self.delete_button.get_accessible().set_name("Delete ping")
         self.delete_button.connect("button-press-event", self._record_delete_modifier)
         self.delete_button.connect("clicked", self._delete_clicked)
@@ -1911,7 +1911,6 @@ class PingRow(Gtk.ListBoxRow):
             f"Provider: {PROVIDER_LABELS.get(ping.provider, ping.provider)}",
             f"Mode: {PING_MODE_LABELS.get(ping.mode, ping.mode)}",
             f"Schedule: {_schedule_description(ping)}",
-            f"Color: {ping.effective_color()}",
             f"State: {'Pinging…' if self._running else ('On' if ping.enabled else 'Paused')}",
             f"Last ping: {_format_timestamp(ping.last_ping_at)}"
             + (f" ({ping.last_status})" if ping.last_status else ""),
@@ -1933,7 +1932,6 @@ class PingRow(Gtk.ListBoxRow):
             lines.append(f"Effort: {ping.effort}")
         if ping.profile:
             lines.append(f"Profile: {ping.profile}")
-        lines.append("Enter / double-click: Edit · Space: On/Pause · Delete: Remove")
         tip = "\n".join(lines)
         self.set_tooltip_text(tip)
         self.status_label.set_tooltip_text(tip)

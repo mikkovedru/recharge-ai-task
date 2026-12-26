@@ -902,3 +902,18 @@ try:
     leave()
 finally:w.destroy()
 ''')
+
+
+def test_quota_ping_row_tooltip_omits_color_and_row_shortcuts():
+    run_ui(r'''
+store=PingStore()
+store.save(PingConfig(id='tooltip',provider='codex',label='Tooltip'))
+w=make();row=w.recipient_panel.ping_group.rows['tooltip']
+try:
+    tip=row.get_tooltip_text()
+    assert 'Provider:' in tip and 'Schedule:' in tip
+    assert 'Color:' not in tip and 'double-click' not in tip
+    assert 'Space:' not in tip and 'Enter /' not in tip and 'Delete:' not in tip
+    assert row.status_label.get_tooltip_text()==tip
+finally:w.destroy()
+''')
