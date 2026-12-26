@@ -36,7 +36,6 @@ from .followup_ui_helpers import (
     followup_banner_content,
     followup_composer_options,
     followup_feedback_markup,
-    followup_list_height_for_count,
     followup_outcome_level,
     followup_row_strip_content,
     followup_status_badge,
@@ -521,6 +520,9 @@ class RecipientPanel(Gtk.Box):
         self.followup_tab.pack_start(self.followup_list_scroller, False, False, 0)
         self.followup_list_user_sized = False
         self.followup_list_applying = False
+        self._followup_fit_pending = False
+        self._followup_fit_width = 0
+        self.followup_list.connect("size-allocate", self._followup_list_allocated)
         self.followup_list_height = 151
         self.followup_row_height = 29
         self._apply_followup_list_height(self.followup_list_height)
@@ -631,6 +633,13 @@ class RecipientPanel(Gtk.Box):
         self.editor_frame.add(self.editor)
         self.editor_scroller.add(self.editor_frame)
         self.split = picker.window_layout.pane("recipient_list_editor", self.list_scroller, self.editor_scroller, position="fit-second", resize_second=False)
+        saved_panes = picker.window_layout.saved.get("panes", {})
+        self._recipient_pane_user_sized = isinstance(saved_panes, dict) and "recipient_list_editor" in saved_panes
+        self._recipient_pane_fit_pending = False
+        self.split.set_tooltip_text("Drag the divider to resize the target list and editor; double-click it to fit the current tab")
+        self.split.connect("button-press-event", self._recipient_pane_press)
+        self.split.connect("key-press-event", self._recipient_pane_key)
+        self.editor_tabs.connect("switch-page", self._recipient_tab_changed)
         self.pack_start(self.split, True, True, 0)
         self.ping_group.refresh()
         self._ping_providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
@@ -1624,15 +1633,70 @@ class RecipientPanel(Gtk.Box):
             self.followup_list_scroller.set_min_content_height(self.followup_list_height)
             self.followup_list_scroller.set_max_content_height(self.followup_list_height)
 
-    def _fit_followup_list(self, count):
-        """Size the list viewport to min(count, 5) rows unless the user dragged it."""
+    def _schedule_followup_fit(self):
+        if not self._followup_fit_pending:
+            self._followup_fit_pending = True
+            GLib.idle_add(self._fit_followup_list)
+
+    def _followup_list_allocated(self, _widget, allocation):
+        if allocation.width > 1 and allocation.width != self._followup_fit_width:
+            self._followup_fit_width = allocation.width
+            if not self.followup_list_user_sized:
+                self._schedule_followup_fit()
+
+    def _fit_followup_list(self):
+        """Fit the first five rows at their allocated width unless manually sized."""
+        self._followup_fit_pending = False
         if self.followup_list_user_sized or not self.followup_list_scroller.get_visible():
             return False
         rows = self.followup_list.get_children()
-        if not rows or count <= 0:
+        width = self.followup_list.get_allocated_width()
+        if not rows or width <= 1:
             return False
-        self.followup_row_height = rows[0].get_preferred_height()[1] or 29
-        self._apply_followup_list_height(followup_list_height_for_count(count, self.followup_row_height))
+        heights = [row.get_preferred_height_for_width(width)[1] for row in rows[:5]]
+        self.followup_row_height = heights[0] or 29
+        self._apply_followup_list_height(sum(heights) + 6)
+        banner = self.followup_banner.get_preferred_height_for_width(width)[1]
+        header = self.followup_list_header.get_preferred_height_for_width(width)[1]
+        self.followup_tab_scroller.set_max_content_height(max(180, banner + header + self.followup_list_height + 12))
+        if self.editor_tabs.get_current_page() == 1:
+            self._schedule_recipient_pane_fit()
+        return False
+
+    def _recipient_tab_changed(self, _notebook, _page, page_num):
+        self.followup_tab_scroller.set_propagate_natural_height(page_num == 1)
+        self._schedule_recipient_pane_fit()
+
+    def _schedule_recipient_pane_fit(self):
+        if not self._recipient_pane_user_sized and not self._recipient_pane_fit_pending:
+            self._recipient_pane_fit_pending = True
+            GLib.idle_add(self._fit_recipient_pane)
+
+    def _fit_recipient_pane(self):
+        self._recipient_pane_fit_pending = False
+        if self._recipient_pane_user_sized or not self.split.get_mapped():
+            return False
+        extent = self.split.get_allocated_height()
+        handle = max(0, extent - self.list_scroller.get_allocated_height() - self.editor_scroller.get_allocated_height())
+        natural = self.editor_scroller.get_preferred_height_for_width(max(1, self.split.get_allocated_width()))[1]
+        position = max(self.list_scroller.get_preferred_height()[0], extent - natural - handle)
+        if abs(self.split.get_position() - position) > 1:
+            self.split.set_position(position)
+        return False
+
+    def _recipient_pane_press(self, pane, event):
+        if event.window != pane.get_handle_window() or event.button != 1:
+            return False
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            self._recipient_pane_user_sized = False
+            self._schedule_recipient_pane_fit()
+            return True
+        self._recipient_pane_user_sized = True
+        return False
+
+    def _recipient_pane_key(self, pane, event):
+        if pane.has_focus() and event.keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End):
+            self._recipient_pane_user_sized = True
         return False
 
     def _draw_followup_resize_handle(self, widget, cr):
@@ -1678,7 +1742,7 @@ class RecipientPanel(Gtk.Box):
             rows = self.followup_list.get_children()
             if rows:
                 self.followup_row_height = rows[0].get_preferred_height()[1] or self.followup_row_height
-            GLib.idle_add(self._fit_followup_list, len(rows))
+            self._schedule_followup_fit()
             return True
         self.followup_resize_drag = (event.y_root, self.followup_list_height)
         widget.grab_add()
@@ -1766,7 +1830,7 @@ class RecipientPanel(Gtk.Box):
         self.followup_list_scroller.set_visible(bool(items))
         self.followup_resize_handle.set_visible(bool(items))
         if items and not self.followup_list_user_sized:
-            GLib.idle_add(self._fit_followup_list, len(items))
+            self._schedule_followup_fit()
         has_finished = any(i.status in {"sent", "failed"} for i in items)
         self.followup_clear_button.set_visible(editable and has_finished)
 

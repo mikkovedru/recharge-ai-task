@@ -551,3 +551,97 @@ try:
             button.set_sensitive(True)
 finally:w.destroy()
 ''')
+
+
+def test_followup_auto_fit_tracks_mixed_row_heights_and_width():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+chat=replace(a,title='Mixed queue',send_prompt=True)
+target_ui.discover_targets=lambda:Inventory([chat],providers=('codex',),installed_providers=('codex',))
+w=make();p=w.recipient_panel
+try:
+    w.resize(1440,1000);w.update_recipient(chat);w._apply_inventory(target_ui.discover_targets());pump(w)
+    items=[fq.add_followup(chat,text='Step '+str(i)) for i in range(3)]
+    fq._finish_item(items[1].id,status='native_queued',native_id='native',detail='Long detail words '*20)
+    fq._finish_item(items[2].id,status='sent',detail='Done')
+    p.select_recipient(chat.key);p.editor_tabs.set_current_page(1);w._followups_changed();pump(w,.7)
+    def check_fit():
+        rows=p.followup_list.get_children();width=p.followup_list.get_allocated_width()
+        heights=[row.get_preferred_height_for_width(width)[1] for row in rows[:5]]
+        actual=sum(row.get_allocated_height() for row in rows[:5])
+        assert abs(p.followup_list_height-(sum(heights)+6))<=2,(p.followup_list_height,heights,width)
+        assert p.followup_list_scroller.get_allocated_height()>=actual,(p.followup_list_scroller.get_allocated_height(),actual)
+        return width,p.followup_list_height
+    wide=check_fit()
+    last=p.followup_list.get_children()[-1]
+    last_bottom=pos(last,w)[1]+last.get_allocated_height()
+    for viewport in (p.followup_tab_scroller,p.editor_scroller):
+        top=pos(viewport,w)[1]
+        assert last_bottom<=top+viewport.get_allocated_height(),(last_bottom,top,viewport.get_allocated_height())
+    w.resize(1120,820);pump(w,.7);narrow=check_fit()
+    assert narrow[0]<wide[0],(wide,narrow)
+    assert narrow[1]>=wide[1],(wide,narrow)
+    for i in range(3):fq.add_followup(chat,text='Extra '+str(i))
+    w._followups_changed();pump(w,.7);check_fit()
+    assert p.followup_list_scroller.get_vscrollbar().get_visible()
+    handle=p.followup_resize_handle
+    w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
+    xid=str(w.get_window().get_xid());subprocess.run(['xdotool','windowactivate','--sync',xid],check=True)
+    def expose_handle():
+        adjustment=p.followup_tab_scroller.get_vadjustment()
+        adjustment.set_value(pos(handle,p.followup_tab)[1]-80);pump(w)
+        editor_adjustment=p.editor_scroller.get_vadjustment()
+        editor_adjustment.set_value(pos(handle,p.editor_frame)[1]-120);pump(w)
+        x,y=pos(handle,w)
+        x+=handle.get_allocated_width()//2;y+=handle.get_allocated_height()//2
+        for ancestor in (p.followup_tab_scroller,p.editor_scroller):
+            ax,ay=pos(ancestor,w)
+            assert ax<=x<ax+ancestor.get_allocated_width() and ay<=y<ay+ancestor.get_allocated_height(),(x,y,ax,ay,ancestor.get_allocated_height())
+        origin=handle.get_window().get_origin()
+        return origin[-2]+handle.get_allocated_width()//2,origin[-1]+handle.get_allocated_height()//2
+    x,y=expose_handle()
+    subprocess.run(['xdotool','mousemove',str(x),str(y)],check=True);pump(w)
+    assert handle.get_state_flags() & Gtk.StateFlags.PRELIGHT
+    subprocess.run(['xdotool','mousedown','1'],check=True);pump(w)
+    subprocess.run(['xdotool','mousemove',str(x),str(y+50),'mouseup','1'],check=True);pump(w)
+    assert p.followup_list_user_sized
+    manual=p.followup_list_height
+    w.resize(1440,1000);pump(w,.7)
+    assert p.followup_list_height==manual
+    x,y=expose_handle()
+    subprocess.run(['xdotool','mousemove',str(x),str(y)],check=True);pump(w)
+    assert handle.get_state_flags() & Gtk.StateFlags.PRELIGHT
+    subprocess.run(['xdotool','click','--repeat','2','--delay','80','1'],check=True);pump(w,.7)
+    assert not p.followup_list_user_sized
+    check_fit()
+finally:w.destroy()
+''')
+
+
+def test_followup_editor_pane_manual_position_survives_queue_refresh():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+chat=replace(a,title='Pane fit',send_prompt=True)
+target_ui.discover_targets=lambda:Inventory([chat],providers=('codex',),installed_providers=('codex',))
+w=make();p=w.recipient_panel
+try:
+    w.update_recipient(chat);w._apply_inventory(target_ui.discover_targets());pump(w)
+    fq.add_followup(chat,text='First')
+    p.select_recipient(chat.key);p.editor_tabs.set_current_page(1);w._followups_changed();pump(w,.7)
+    w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
+    xid=str(w.get_window().get_xid());subprocess.run(['xdotool','windowactivate','--sync',xid],check=True)
+    def pointer():
+        window=p.split.get_handle_window();origin=window.get_origin()
+        return origin[-2]+window.get_width()//2,origin[-1]+window.get_height()//2
+    x,y=pointer();before=p.split.get_position()
+    subprocess.run(['xdotool','mousemove',str(x),str(y),'mousedown','1'],check=True);pump(w)
+    subprocess.run(['xdotool','mousemove',str(x),str(y+45),'mouseup','1'],check=True);pump(w)
+    assert p._recipient_pane_user_sized
+    manual=p.split.get_position();assert manual>before+10,(before,manual)
+    fq.add_followup(chat,text='Second');w._followups_changed();pump(w,.7)
+    assert p.split.get_position()==manual
+    x,y=pointer();subprocess.run(['xdotool','mousemove',str(x),str(y),'click','--repeat','2','--delay','80','1'],check=True);pump(w,.7)
+    assert not p._recipient_pane_user_sized
+    assert p.split.get_position()!=manual
+finally:w.destroy()
+''')
