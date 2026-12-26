@@ -80,11 +80,11 @@ def _message_readiness(target, *, manual):
         task_parts = parse_task_statuses(task) if isinstance(task, str) and task.strip() else ()
         if not task_parts or any(part not in _CODEX_READABLE_TASK_STATUSES for part in task_parts):
             return ActionReadiness("prompt", "uncertain",
-                "Message status is not loaded or recognized; load and verify live task and Goal state before deciding", "task_status")
+                "Message status is not loaded or recognized; Recharge will load and verify live task and Goal state before deciding", "task_status")
         parsed_goal = parse_task_status(goal)
         if parsed_goal not in _CODEX_READABLE_GOAL_STATUSES:
             return ActionReadiness("prompt", "uncertain",
-                "Goal status is unavailable or unrecognized; load and verify live task and Goal state before deciding", "goal_status")
+                "Goal status is unavailable or unrecognized; Recharge will load and verify live task and Goal state before deciding", "goal_status")
         if not manual and parsed_goal in (GOAL_PROTECTED_STATUSES | {TaskStatus.PAUSED}):
             return ActionReadiness("prompt", "passive",
                 f"Goal {goal.lower()} — automatic Message skipped; Send now may send after live verification", "goal_status")

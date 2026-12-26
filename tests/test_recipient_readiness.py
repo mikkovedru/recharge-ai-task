@@ -173,3 +173,11 @@ def test_missing_desktop_previews_optional_startup_without_claiming_ready(tmp_pa
     actions = preview(target)
     assert all(a.state == 'uncertain' and a.issue == 'desktop_start' for a in actions.values())
     assert all('automatic launch' in a.reason for a in actions.values())
+
+
+@pytest.mark.parametrize('field', ['task_status', 'goal_status'])
+@pytest.mark.parametrize('manual', [False, True])
+def test_unreadable_message_status_explains_recharge_will_verify(field, manual):
+    action = preview(replace(T, send_goal=False, **{field: 'Future status'}), manual=manual)['prompt']
+    assert action.state == 'uncertain' and action.issue == field
+    assert 'Recharge will load and verify live task and Goal state before deciding' in action.reason
