@@ -115,7 +115,10 @@ def filter_history_entries(
             continue
         if want_status != "all" and status != want_status:
             continue
-        if session_needle and session_needle not in session_title.casefold():
+        if session_needle and not any(
+            session_needle in str(entry.get(field) or "").casefold()
+            for field in ("title", "detail", "message")
+        ):
             continue
 
         created = float(entry.get("created") or 0.0)
@@ -243,8 +246,8 @@ def _build_gtk_classes() -> dict[str, type]:
             self.project_filter = self._make_combo("All projects", "Filter history by project")
             self.action_filter = self._make_combo("All actions", "Filter history by action")
             self.status_filter = self._make_combo("All statuses", "Filter history by outcome status")
-            self.session_search = Gtk.SearchEntry(placeholder_text="Search session title…")
-            self.session_search.set_tooltip_text("Filter history by session title substring")
+            self.session_search = Gtk.SearchEntry(placeholder_text="Search title or details…")
+            self.session_search.set_tooltip_text("Filter history by session title, detail or message substring")
             self.session_search.connect("search-changed", self._on_filter_changed)
             for caption, widget in (
                 ("Provider:", self.provider_filter),

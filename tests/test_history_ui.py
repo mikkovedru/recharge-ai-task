@@ -71,6 +71,23 @@ def test_history_pure_helpers_and_summary():
     assert history_summary_text(filtered, 2) == "Showing 1 of 2 execution events"
 
 
+def test_history_search_matches_full_detail_and_message_with_other_filters():
+    entries = [
+        {"id": 1, "provider": "codex", "action": "prompt", "title": "Alpha", "detail": "Unicode Straße", "message": "x" * 170 + " Hidden Needle"},
+        {"id": 2, "provider": "claude", "action": "prompt", "title": "Other", "detail": "STRASSE", "message": "Hidden Needle"},
+        {"id": 3, "provider": "codex", "action": "goal", "title": "Third", "detail": "strasse", "message": "Hidden Needle"},
+    ]
+    def ids(query):
+        return [row.event_id for row in filter_history_entries(entries, HistoryFilter(provider="CODEX", action="PROMPT", session_query=query))]
+
+    assert ids(" alpha ") == [1]
+    assert ids("STRASSE") == [1]
+    assert ids("hidden needle") == [1]
+    assert ids("missing") == []
+    row = filter_history_entries(entries, HistoryFilter(session_query="hidden needle"))[-1]
+    assert "Hidden Needle" not in row.message_preview
+
+
 @pytest.mark.skipif(os.environ.get("RECHARGE_AI_TASK_GUI_TESTS") != "1", reason="Requires GTK/X11")
 def test_gtk_history_button_dialog_filters_clear_and_escape():
     from test_monitoring_status_ui import run_gui
@@ -118,6 +135,30 @@ try:
     esc.state = 0
     assert dlg._on_key_press(dlg, esc) is True
     assert dlg.closed is True
+finally:
+    w.destroy()
+''')
+
+
+@pytest.mark.skipif(os.environ.get("RECHARGE_AI_TASK_GUI_TESTS") != "1", reason="Requires GTK/X11")
+def test_gtk_history_search_matches_full_message():
+    from test_monitoring_status_ui import run_gui
+
+    run_gui(r'''
+from recharge_ai_task.activity import ActivityLog
+log = ActivityLog()
+log.record(a, "manual", "prompt", "accepted", "Unique detail", "x" * 170 + " Hidden Needle")
+w = make()
+try:
+    w.history_button.clicked(); w.flush_storage_worker(timeout=2); pump(w)
+    view = w.history_dialog.history_view
+    view.session_search.set_text("unique detail"); pump(w)
+    assert len(view.rows) == 1
+    view.session_search.set_text("hidden needle"); pump(w)
+    assert len(view.rows) == 1
+    assert "Hidden Needle" not in view.rows[0].message_preview
+    view.session_search.set_text("absent"); pump(w)
+    assert not view.rows
 finally:
     w.destroy()
 ''')
