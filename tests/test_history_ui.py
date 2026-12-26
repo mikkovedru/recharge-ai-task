@@ -225,3 +225,32 @@ try:
     assert not view.copy_selected()
 finally:w.destroy()
 ''')
+
+
+@pytest.mark.skipif(os.environ.get("RECHARGE_AI_TASK_GUI_TESTS") != "1", reason="Requires GTK/X11")
+def test_gtk_history_loads_latest_3000_and_preserves_selection():
+    from test_monitoring_status_ui import run_gui
+
+    run_gui(r'''
+from contextlib import closing
+from recharge_ai_task.activity import ActivityLog
+from recharge_ai_task.history_ui import GlobalHistoryView
+log = ActivityLog()
+with closing(log._connect()) as db, db:
+    db.executemany("INSERT INTO activity(created,title,source,action,status,detail,message,project_name,provider) VALUES (?,?,?,?,?,?,?,?,?)",
+                   [(float(i), f"Chat {i}", "manual", "prompt", "accepted", "", "", "", "codex") for i in range(3001)])
+view = GlobalHistoryView()
+try:
+    view.refresh(use_worker=False)
+    assert len(view.rows) == 3000
+    assert view.rows[0].session_title == "Chat 3000"
+    assert view.rows[-1].session_title == "Chat 1"
+    selected_id = view.rows[-1].event_id
+    view.tree.get_selection().select_path(Gtk.TreePath.new_from_indices([2999]))
+    view.refresh(use_worker=False)
+    model, selected = view.tree.get_selection().get_selected_rows()
+    assert len(selected) == 1 and int(model[selected[0]][9]) == selected_id
+    assert len(log.query(limit=5000)) == 3001
+finally:
+    view.destroy()
+''')

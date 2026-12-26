@@ -490,7 +490,7 @@ def _build_gtk_classes() -> dict[str, type]:
                     return list(self._loader())
                 from .activity import ActivityLog
 
-                return ActivityLog().query(limit=500)
+                return ActivityLog().query(limit=3000)
 
             if should_use_worker and self._storage_worker is not None:
                 self._storage_worker.submit("history", load, self.apply_entries)

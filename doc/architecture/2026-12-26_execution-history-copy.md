@@ -9,3 +9,5 @@ Selection is tracked by activity event ID and restored across a history refresh 
 The implementation is in [history_ui.py](../../recharge_ai_task/history_ui.py). [History tests](../../tests/test_history_ui.py) cover exact detail-only output, complete multiline records, full retained messages, real pointer context menus, toolbar copying, keyboard shortcuts, refresh selection and empty selection.
 
 The history search matches session titles, details and full retained messages, using case-insensitive substring matching. It searches the stored message before the table preview is truncated, and combines with the provider, project, action and status filters.
+
+The global view loads the newest 3,000 retained events before applying its filters. Storage retention remains independently configurable; its default is 10,000 events and 30 days. Older retained events beyond the view limit are not shown in this view.
