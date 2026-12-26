@@ -53,11 +53,12 @@ def discover_windows(provider):
     from .scoped_accessibility import ApplicationBus, AccessibilityUnavailable
     windows, errors = [], []
     for pid in pids:
-        with closing(ApplicationBus()) as bus:
-            try:
+        # Connecting can fail too; one unreachable process must not hide others.
+        try:
+            with closing(ApplicationBus()) as bus:
                 windows.extend(window_target(bus, frame, pid, provider) for frame in frames(bus, pid))
-            except AccessibilityUnavailable as exc:
-                errors.append(str(exc))
+        except AccessibilityUnavailable as exc:
+            errors.append(str(exc))
     if not windows and errors:
         raise RuntimeError("Wayland window discovery needs native accessibility enabled in the AI app. "
                            "Codex chat-ID and saved CLI session delivery remain available. " + errors[0])

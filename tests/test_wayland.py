@@ -153,6 +153,28 @@ def test_scoped_multiline_unicode_delivery(accessibility):
     assert a.button.clicks == [0]
 
 
+def test_unreachable_accessibility_bus_for_one_process_keeps_other_windows(accessibility, monkeypatch):
+    from recharge_ai_task import scoped_accessibility as api
+    buses = iter([None, accessibility.bus])
+    def connect():
+        bus = next(buses)
+        if bus is None:
+            raise api.AccessibilityUnavailable("first process has no accessibility bus")
+        return bus
+    monkeypatch.setattr(api, "ApplicationBus", connect)
+    monkeypatch.setattr(wayland_input, "provider_pids", lambda _provider: [41, 42])
+    assert wayland_input.discover_windows("codex") == [accessibility.target]
+
+
+def test_unreachable_accessibility_bus_reports_the_wayland_guidance(accessibility, monkeypatch):
+    from recharge_ai_task import scoped_accessibility as api
+    def connect():
+        raise api.AccessibilityUnavailable("no accessibility bus")
+    monkeypatch.setattr(api, "ApplicationBus", connect)
+    with pytest.raises(RuntimeError, match="needs native accessibility enabled"):
+        wayland_input.discover_windows("codex")
+
+
 @pytest.mark.parametrize("changed", ["draft", "disabled", "single-line", "ambiguous", "stale-bus", "stale-window", "missing-send"])
 def test_native_delivery_refuses_unsafe_composer(accessibility, changed):
     from dataclasses import replace
