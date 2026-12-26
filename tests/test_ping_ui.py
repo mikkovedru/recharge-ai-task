@@ -345,18 +345,6 @@ try:
     assert all(p.enabled for p in store.list_pings())
     assert group.bulk_toggle_button.get_label() == "Pause all"
 
-    # Space toggles focused row.
-    w.set_accept_focus(True); w.set_focus_on_map(True); pump(w)
-    group.ping_list.select_row(group.rows["p2"])
-    group.rows["p2"].grab_focus(); pump(w)
-    xid = str(w.get_window().get_xid())
-    subprocess.run(["xdotool", "windowactivate", "--sync", xid], check=True, timeout=5)
-    subprocess.run(["xdotool", "key", "space"], check=True, timeout=5)
-    pump(w)
-    assert not store.get("p2").enabled
-    group.rows["p2"].on_button.set_active(True); pump(w)
-    assert store.get("p2").enabled
-
     # Edit updates an existing ping.
     group.rows["p1"].edit_button.clicked(); pump(w)
     d = w.ping_dialog
@@ -778,3 +766,56 @@ finally:
     w.destroy()
 """
     )
+
+
+def test_quota_ping_rows_do_not_select_or_activate():
+    run_ui(r'''
+store=PingStore()
+for key in ('first','second'):
+    store.save(PingConfig(id=key,provider='codex',label=key))
+w=make();panel=w.recipient_panel;group=panel.ping_group
+try:
+    panel.select_recipient(a.key);pump(w)
+    selected_before=set(panel.selected_keys)
+    targets_before=dict(w.selected)
+    calls=[]
+    group.edit_ping=lambda *args,**kwargs:calls.append(('edit',args))
+    group.delete_ping=lambda *args,**kwargs:calls.append(('delete',args))
+    group.ping_now=lambda *args,**kwargs:calls.append(('ping',args))
+    row=group.rows['first'];other=group.rows['second']
+    adjustment=w.recipient_panel.list_scroller.get_vadjustment()
+    adjustment.set_value(adjustment.get_upper()-adjustment.get_page_size());pump(w)
+    w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
+    xid=str(w.get_window().get_xid())
+    subprocess.run(['xdotool','windowactivate','--sync',xid],check=True,timeout=5)
+    click(row.title_label,w)
+    x,y=pos(row.title_label,w)
+    subprocess.run(['xdotool','mousemove','--window',xid,str(x+10),str(y+10),'click','--repeat','2','--delay','80','1'],check=True,timeout=5);pump(w)
+    subprocess.run(['xdotool','key','ctrl+a'],check=True,timeout=5);pump(w)
+    subprocess.run(['xdotool','keydown','shift'],check=True,timeout=5)
+    click(other.title_label,w)
+    subprocess.run(['xdotool','keyup','shift'],check=True,timeout=5);pump(w)
+    w.set_focus(None);pump(w)
+    for key in ('space','Return','Delete'):
+        subprocess.run(['xdotool','key',key],check=True,timeout=5);pump(w)
+    assert group.ping_list.get_selection_mode()==Gtk.SelectionMode.NONE
+    assert group.ping_list.get_selected_rows()==[]
+    for item in (row,other):
+        assert not item.get_selectable() and not item.get_can_focus() and not item.get_activatable()
+        assert not item.is_selected() and not item.get_state_flags() & Gtk.StateFlags.SELECTED
+    assert all(p.enabled for p in store.list_pings())
+    assert calls==[]
+    row.on_button.grab_focus();pump(w)
+    subprocess.run(['xdotool','key','Tab'],check=True,timeout=5);pump(w)
+    assert w.get_focus() is row.pause_button
+    subprocess.run(['xdotool','key','Delete'],check=True,timeout=5);pump(w)
+    assert store.get('first').enabled and calls==[]
+    subprocess.run(['xdotool','key','space'],check=True,timeout=5);pump(w)
+    assert not store.get('first').enabled
+    assert calls==[]
+    row.edit_button.grab_focus();pump(w)
+    subprocess.run(['xdotool','key','Return'],check=True,timeout=5);pump(w)
+    assert calls==[('edit',('first',))]
+    assert panel.selected_keys==selected_before and w.selected==targets_before
+finally:w.destroy()
+''')

@@ -1644,6 +1644,9 @@ class PingRow(Gtk.ListBoxRow):
 
     def __init__(self, ping: PingConfig, section: "PingGroupSection"):
         super().__init__()
+        self.set_selectable(False)
+        self.set_can_focus(False)
+        self.set_activatable(False)
         self.ping = ping
         self.ping_id = ping.id
         self.provider_id = ping.provider
@@ -2013,14 +2016,12 @@ class PingGroupSection(Gtk.Box):
         self.top_sep.show()
         self.pack_start(self.header_bar, False, False, 0)
 
-        self.ping_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.ping_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.ping_list.get_style_context().add_class("ping-list")
         self.ping_list.set_activate_on_single_click(False)
         self.ping_list.set_filter_func(
             lambda row: self.get_provider_filter() in ("all", row.provider_id)
         )
-        self.ping_list.connect("row-activated", self._on_row_activated)
-        self.ping_list.connect("key-press-event", self._on_list_key)
         self.ping_list.show()
         self.pack_start(self.ping_list, False, False, 0)
 
@@ -2339,30 +2340,4 @@ class PingGroupSection(Gtk.Box):
             )
         if refresh_quota and self.on_quota_refresh is not None:
             self.on_quota_refresh()
-        return False
-
-    def _on_row_activated(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
-        if isinstance(row, PingRow):
-            self.edit_ping(row.ping_id)
-
-    def _on_list_key(self, listbox: Gtk.ListBox, event) -> bool:
-        selected = listbox.get_selected_row()
-        if not isinstance(selected, PingRow):
-            return False
-        toplevel = self.get_toplevel()
-        focused = toplevel.get_focus() if isinstance(toplevel, Gtk.Window) else None
-        # Only intercept row-level keys when focus is on the ListBoxRow itself,
-        # not on an inline button inside the row.
-        if focused is not selected:
-            return False
-        if event.keyval == Gdk.KEY_space:
-            self.toggle_ping(selected.ping_id)
-            return True
-        if event.keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
-            shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
-            self.delete_ping(selected.ping_id, confirm=not shift)
-            return True
-        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            self.edit_ping(selected.ping_id)
-            return True
         return False
