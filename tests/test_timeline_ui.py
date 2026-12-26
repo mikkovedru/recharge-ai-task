@@ -152,3 +152,37 @@ try:
 finally:
     w.destroy()
 ''')
+
+
+def test_ping_timeline_labels_distinguish_scheduled_forecast_and_unknown_times():
+    from dataclasses import replace
+    now=1_700_000_000.0
+    ping=_task('ping:one',op=TaskOperationKind.QUOTA_PING,state=TaskLifecycleState.QUEUED,scheduled_at=now+600,source='ping')
+    assert build_timeline_rows([ping],now=now)[0].when_text.startswith('Scheduled: ')
+    assert build_timeline_rows([replace(ping,timing_kind='forecast')],now=now)[0].when_text.startswith('Forecast: ')
+    unknown=replace(ping,timing_kind='forecast',scheduled_at=None,state=TaskLifecycleState.WAITING_FOR_CONDITIONS)
+    assert build_timeline_rows([unknown],now=now)[0].when_text=='Awaiting quota observation'
+    assert build_timeline_rows([replace(ping,scheduled_at=now-1)],now=now)[0].when_text=='Due; awaiting scheduler'
+
+
+@pytest.mark.skipif(os.environ.get('RECHARGE_AI_TASK_GUI_TESTS')!='1',reason='Requires isolated GTK/X11')
+def test_upcoming_timeline_shows_quota_pings_with_provider_and_pool_filtering():
+    from test_monitoring_status_ui import run_gui
+    run_gui(r'''
+from recharge_ai_task.pings import PingConfig,PingStore
+store=PingStore()
+store.save(PingConfig(id='timeline-ping',provider='antigravity',label='Prime selected pool',quota_group='Claude/GPT',next_run_at=time.time()+3600))
+w=make()
+try:
+    w.timeline_button.clicked();w.flush_storage_worker(timeout=2);pump(w)
+    view=w.timeline_dialog.timeline_view
+    row=next(row for row in view.rows if row.task_id=='ping:timeline-ping')
+    assert row.operation_label=='Quota ping' and row.provider=='antigravity'
+    assert 'Claude/GPT' in row.conditions_text and row.when_text.startswith('Forecast: ')
+    view.provider_filter.set_active_id('antigravity');pump(w)
+    assert any(row.task_id=='ping:timeline-ping' for row in view.rows)
+    view.provider_filter.set_active_id('codex');pump(w)
+    assert all(row.task_id!='ping:timeline-ping' for row in view.rows)
+    assert store.get('timeline-ping').ping_count==0
+finally:w.destroy()
+''')

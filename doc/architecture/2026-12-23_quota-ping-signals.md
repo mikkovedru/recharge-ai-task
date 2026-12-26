@@ -69,3 +69,7 @@ A red denial says `Reset not confirmed` and distinguishes missing quota, an unre
 Quota-ping rows do not select or acquire a selected-row highlight when clicked. Rows do not accept focus or activation, including double-click and row-level keyboard shortcuts. Inline controls remain keyboard accessible through normal focus and button activation. This is separate from the chat list's multi-selection behavior.
 
 The group header toggles a short slide reveal for the entire ping list. A disclosure icon, tooltip and accessible action name show whether it will expand or collapse; Enter and Space activate the same control. Add and bulk Pause/Resume remain separate header buttons. Collapse is per-window presentation state: rows, counts and schedules continue updating without sending a ping or changing saved configuration.
+
+## Upcoming quota pings
+
+The unified upcoming-task projection includes enabled pings without probing quota or running provider commands. Fixed schedules are recalculated with the same pure scheduling evaluator used by the ping scheduler. Quota-dependent automatic pings use the scheduler's saved next-run observation; without that observation, the view reports an unknown time rather than inventing a quota reset. Running pings appear in progress, paused pings are omitted, and provider/pool attribution stays visible. Scheduled times and quota forecasts use distinct labels; an overdue ping says it is awaiting the scheduler rather than claiming that it has executed.

@@ -206,3 +206,28 @@ def test_collect_scheduled_tasks_unifies_recovery_followups_new_chats_and_orderi
             seen_none = True
         else:
             assert not seen_none
+
+
+def test_timeline_collects_enabled_pings_without_provider_requests(monkeypatch):
+    from datetime import datetime
+    from recharge_ai_task.pings import PingConfig, PingStore
+    from recharge_ai_task import ping_delivery
+    now=1_700_000_040.0
+    store=PingStore()
+    slot=datetime.fromtimestamp(now+3600).strftime('%Y-%m-%d %H:%M')
+    store.save(PingConfig(id='fixed-ping',provider='codex',label='Fixed ping',mode='specific_time',schedule_kind='once',once_at=slot))
+    store.save(PingConfig(id='pool-ping',provider='antigravity',label='Pool ping',quota_group='Claude/GPT',next_run_at=now+600))
+    store.save(PingConfig(id='unknown-ping',provider='claude'))
+    store.save(PingConfig(id='running-ping',provider='muse',last_status='running'))
+    store.save(PingConfig(id='paused-ping',provider='codex',enabled=False))
+    monkeypatch.setattr(ping_delivery,'send_ping',lambda *args,**kwargs:pytest.fail('Timeline sent a ping'))
+    monkeypatch.setattr(ping_delivery,'fetch_provider_quota',lambda *args,**kwargs:pytest.fail('Timeline fetched provider quota'))
+    tasks={task.task_id:task for task in collect_scheduled_tasks(AppConfig(),now=now)}
+    assert 'ping:paused-ping' not in tasks
+    assert tasks['ping:fixed-ping'].operation is TaskOperationKind.QUOTA_PING
+    assert tasks['ping:fixed-ping'].scheduled_at==now+3600
+    assert tasks['ping:pool-ping'].scheduled_at==now+600 and tasks['ping:pool-ping'].timing_kind=='forecast'
+    assert 'Quota pool: Claude/GPT' in tasks['ping:pool-ping'].conditions
+    assert tasks['ping:unknown-ping'].scheduled_at is None
+    assert tasks['ping:running-ping'].state is TaskLifecycleState.CLAIMED
+    assert all(ping.ping_count==0 for ping in store.list_pings())

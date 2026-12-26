@@ -20,6 +20,7 @@ _OPERATION_LABELS: Mapping[TaskOperationKind, str] = {
     TaskOperationKind.RESUME_GOAL: "Resume goal",
     TaskOperationKind.CREATE_CHAT: "Create chat",
     TaskOperationKind.PUSH_NATIVE_QUEUE: "Push native queue",
+    TaskOperationKind.QUOTA_PING: "Quota ping",
 }
 
 _STATE_DISPLAY: Mapping[TaskLifecycleState, tuple[str, str]] = {
@@ -119,6 +120,13 @@ def build_timeline_rows(
         if selected_provider != "all" and task.provider.lower() != selected_provider:
             continue
         when_text, sort_ts = format_timeline_when(task.scheduled_at, task.state, now=now_ts)
+        if task.operation is TaskOperationKind.QUOTA_PING and task.state is not TaskLifecycleState.CLAIMED:
+            if task.scheduled_at is None:
+                when_text = "Awaiting quota observation" if task.timing_kind == "forecast" else "Time not confirmed"
+            elif task.scheduled_at <= now_ts:
+                when_text = "Due; awaiting scheduler"
+            else:
+                when_text = ("Forecast: " if task.timing_kind == "forecast" else "Scheduled: ") + when_text
         provider_label = PROVIDER_SHORT_NAMES.get(task.provider, task.provider.title())
         operation_label = operation_display_label(task.operation)
         state_label, state_tone = lifecycle_state_display(task.state)

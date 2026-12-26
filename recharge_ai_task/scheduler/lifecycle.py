@@ -24,6 +24,7 @@ class TaskOperationKind(str, Enum):
     RESUME_GOAL = "resume_goal"
     CREATE_CHAT = "create_chat"
     PUSH_NATIVE_QUEUE = "push_native_queue"
+    QUOTA_PING = "quota_ping"
 
     def __str__(self) -> str:
         return self.value
@@ -156,6 +157,7 @@ class ScheduledTask:
     source: str = ""
     idempotency_key: str = ""
     detail: str = ""
+    timing_kind: str = "scheduled"
 
 
 def _resolve_new_chat_task(
@@ -409,7 +411,49 @@ def collect_scheduled_tasks(
             )
         )
 
+    tasks.extend(_collect_ping_tasks(now_ts))
     tasks.sort(
         key=lambda t: (t.scheduled_at is None, t.scheduled_at or 0.0, t.provider, t.title, t.task_id)
     )
+    return tasks
+
+
+def _collect_ping_tasks(now_ts: float) -> list[ScheduledTask]:
+    """Project saved ping schedules without quota probes or provider execution."""
+    from ..pings import PingStore, QUOTA_TRACKED_PROVIDERS, evaluate_ping
+
+    tasks = []
+    for ping in PingStore().list_pings(enabled_only=True):
+        running = ping.last_status == "running"
+        automatic = ping.mode in ("auto_5h", "auto_weekly") and ping.provider in QUOTA_TRACKED_PROVIDERS
+        conditions = []
+        scheduled_at = None
+        if running:
+            state = TaskLifecycleState.CLAIMED
+            conditions.append("Ping in progress")
+        elif automatic and ping.next_run_at is None:
+            state = TaskLifecycleState.WAITING_FOR_CONDITIONS
+            conditions.append("Waiting for a matching quota observation from the ping scheduler")
+        else:
+            decision = None if automatic else evaluate_ping(ping, now_ts)
+            if decision is not None and decision.window_state == "completed":
+                continue
+            scheduled_at = ping.next_run_at if automatic else decision.next_run_at
+            due = scheduled_at is not None and scheduled_at <= now_ts
+            state = TaskLifecycleState.READY if due else TaskLifecycleState.QUEUED
+            if automatic:
+                conditions.append("Quota-dependent schedule; actual execution time is not confirmed")
+            elif decision is not None:
+                conditions.append(decision.reason)
+        if ping.quota_group:
+            conditions.append(f"Quota pool: {ping.quota_group}")
+        if ping.active_hours_enabled and ping.mode == "auto_5h":
+            conditions.append(f"Active hours: {ping.active_start}–{ping.active_end}")
+        tasks.append(ScheduledTask(
+            task_id=f"ping:{ping.id}", operation=TaskOperationKind.QUOTA_PING, state=state,
+            provider=ping.provider, profile=ping.profile or "", session_key=f"ping:{ping.id}",
+            title=ping.display_name(), scheduled_at=scheduled_at, conditions=tuple(conditions),
+            source="ping", detail=ping.last_detail,
+            timing_kind="forecast" if automatic else "scheduled",
+        ))
     return tasks
