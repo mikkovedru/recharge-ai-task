@@ -121,3 +121,66 @@ try:
 finally:
     w.destroy()
 ''')
+
+
+def test_history_copy_preserves_detail_only_and_all_stored_fields():
+    import json
+    from recharge_ai_task.history_ui import format_history_copy
+    entries=[{'id':2,'created':20.5,'provider':'codex','source':'manual','title':'β','detail':'Second\nline','message':'long '*100},
+             {'id':1,'created':10.0,'provider':'claude','detail':'First detail','message':'Other'}]
+    assert format_history_copy(entries,details_only=True)=='Second\nline\n\nFirst detail'
+    assert json.loads(format_history_copy(entries))==entries
+    assert len(json.loads(format_history_copy(entries))[0]['message'])>160
+
+
+@pytest.mark.skipif(os.environ.get('RECHARGE_AI_TASK_GUI_TESTS')!='1',reason='Requires isolated GTK/X11')
+def test_history_selected_rows_copy_from_pointer_menu_buttons_and_keyboard():
+    from test_monitoring_status_ui import run_gui
+    run_gui(r'''
+import json
+from recharge_ai_task.activity import ActivityLog
+log=ActivityLog()
+for index in range(3):
+    log.record(a,'manual','prompt','accepted',f'Detail {index}\nContinuation',f'Message {index} '+('long '*80))
+w=make()
+try:
+    w.history_button.clicked();w.flush_storage_worker(timeout=2);pump(w)
+    dialog=w.history_dialog;view=dialog.history_view
+    selection=view.tree.get_selection();selection.unselect_all()
+    assert not view.copy_details_button.get_sensitive() and not view.copy_all_button.get_sensitive()
+    selection.select_path('0');selection.select_path('1');pump(dialog)
+    expected='\n\n'.join(row.detail for row in view.rows[:2])
+    def right_click(index):
+        dialog.present();pump(dialog)
+        origin=view.tree.get_bin_window().get_origin();x,y=origin[-2:]
+        rect=view.tree.get_cell_area(Gtk.TreePath.new_from_string(str(index)),view.tree.get_columns()[0])
+        subprocess.run(['xdotool','mousemove',str(x+rect.x+10),str(y+rect.y+rect.height//2),'click','3'],check=True)
+        pump(dialog)
+    right_click(0)
+    assert view.copy_menu.get_visible() and selection.count_selected_rows()==2
+    view.copy_details_menu_item.activate();view.copy_menu.popdown();pump(dialog)
+    clipboard=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    assert clipboard.wait_for_text()==expected
+    click(view.copy_all_button,dialog)
+    copied=json.loads(clipboard.wait_for_text())
+    assert [entry['id'] for entry in copied]==[row.event_id for row in view.rows[:2]]
+    assert all(len(entry['message'])>160 for entry in copied)
+    assert {'created','provider','project_name','source','action','status','detail','message','title','id'}<=set(copied[0])
+    right_click(2)
+    assert selection.count_selected_rows()==1
+    view.copy_all_menu_item.activate();view.copy_menu.popdown();pump(dialog)
+    assert json.loads(clipboard.wait_for_text())[0]['id']==view.rows[2].event_id
+    view.tree.grab_focus();selection.unselect_all();selection.select_path('0');selection.select_path('2');pump(dialog)
+    view._rebuild_rows();pump(dialog)
+    assert selection.count_selected_rows()==2
+    xid=str(dialog.get_window().get_xid())
+    subprocess.run(['xdotool','windowactivate','--sync',xid],check=True,timeout=5)
+    subprocess.run(['xdotool','key','ctrl+shift+c'],check=True,timeout=5);pump(dialog)
+    assert clipboard.wait_for_text()=='\n\n'.join(view.rows[index].detail for index in (0,2))
+    click(view.copy_details_button,dialog)
+    assert clipboard.wait_for_text()=='\n\n'.join(view.rows[index].detail for index in (0,2))
+    selection.unselect_all();pump(dialog)
+    assert not view.copy_details_button.get_sensitive() and not view.copy_all_menu_item.get_sensitive()
+    assert not view.copy_selected()
+finally:w.destroy()
+''')
