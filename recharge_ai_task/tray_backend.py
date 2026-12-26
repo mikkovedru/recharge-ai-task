@@ -4,6 +4,22 @@ import sys
 from .display_session import is_wayland, uses_x11_gdk
 
 
+def startup_error(exc: Exception) -> str:
+    """Keep backend failures distinct from missing optional Python packages."""
+    detail = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, ModuleNotFoundError) and exc.name in {"pystray", "PIL"} and not getattr(sys, "frozen", False):
+        return f"Tray app requires: pip install 'recharge-ai-task[tray]'\nCause: {detail}"
+    message = f"Tray startup failed: {detail}"
+    if getattr(sys, "frozen", False):
+        message += "\nThis executable bundles its Python dependencies; pip install cannot repair it."
+    if sys.platform == "linux":
+        message += "\nStart the app as your desktop user inside an active graphical session."
+        if is_wayland():
+            message += ("\nWayland requires GTK and AppIndicator (gir1.2-ayatanaappindicator3-0.1) "
+                        "and StatusNotifier/AppIndicator support in your desktop panel.")
+    return message
+
+
 def is_cinnamon() -> bool:
     return sys.platform == "linux" and "cinnamon" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
 

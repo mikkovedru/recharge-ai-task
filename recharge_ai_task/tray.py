@@ -22,7 +22,7 @@ from .pty_backend import StopEvent
 from .quota import discover_codex, fetch_quota, format_quota, quota_from_snapshot
 from .watch import WatchConfig, WatchState, run_desktop_watch
 
-from .tray_backend import prepare_backend, icon_class
+from .tray_backend import prepare_backend, icon_class, startup_error
 from .branding import tray_image
 
 prepare_backend()
@@ -31,12 +31,7 @@ try:
     import pystray
     from PIL import Image
 except (ImportError, ValueError) as exc:  # pragma: no cover
-    from .display_session import is_wayland
-    if is_wayland():
-        raise SystemExit("Wayland tray requires GTK and AppIndicator: install gir1.2-ayatanaappindicator3-0.1 "
-                         "and pip install 'recharge-ai-task[tray]'. Enable StatusNotifier/AppIndicator support "
-                         "in your desktop panel.") from exc
-    raise SystemExit("Tray app requires: pip install 'recharge-ai-task[tray]'") from exc
+    raise SystemExit(startup_error(exc)) from exc
 
 CREATE_NEW_CONSOLE = 0x00000010
 _log = logging.getLogger("recharge-ai-task.tray")
