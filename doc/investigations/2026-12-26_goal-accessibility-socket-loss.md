@@ -18,9 +18,9 @@ The user authorized restarting only the accessibility service. The session bus i
 
 The new advertised socket existed and accepted a private D-Bus connection with a new bus GUID. Registry discovery, limited to references and their owner PIDs, found zero registrations for the existing ChatGPT process. Codex and running chats were not restarted. No native Goal action, composer input, saved target edit, or global accessibility preference change was made.
 
-## Remaining recovery limit
+## Recovery limit at that time
 
-The shared transport is repaired, but the running ChatGPT process must reconnect before native Goal sending can succeed. No supported way to force that reconnection in the existing process was verified. Fully quitting and reopening ChatGPT after running work is safe remains the manual recovery step. Closing its window alone may leave the process running. The existing diagnostic suggests a next launch with `--force-renderer-accessibility=complete` if native controls remain unavailable.
+The shared transport was repaired, but the existing ChatGPT process had not reconnected. No supported way to force that reconnection in the existing process was verified. Closing its window alone may leave the process running. The later restart and live result are recorded below.
 
 Do not treat a recreated socket, a tray controller response, or passing synthetic tests as proof of live Goal delivery. The earlier [direct connection investigation](2026-12-20_direct-goal-accessibility.md) still applies when an application already has a verified private listener; this process had none.
 
@@ -32,6 +32,22 @@ The packaged regression passed through the enforced GUI runner. A read-only chec
 
 The broader isolated Goal checks also found a [push-button role-name mismatch](2026-12-26_atspi-button-role-compatibility.md) with the installed AT-SPI 2.60 library. The adapter now normalizes numeric push-button roles for both tree traversal and Collection lookup. This is separate from restoring application registration on the repaired bus.
 
+## Later recurrence with a reachable bus
+
+A later 2026-12-26 manual Goal attempt for a quota-stopped chat failed before activation. Its persisted Goal was `usageLimited`, with no token budget. Its saved message and Goal actions remained disabled. No Goal action was sent during that failed attempt.
+
+The verified same-user desktop process, PID 457627, started at 04:20 and had no accessibility launch flag. The current accessibility bus was reachable, its socket existed, and `IsEnabled` and the toolkit accessibility setting were true. Registry enumeration found no registration for that process or its ChatGPT descendants, and scoped direct-listener discovery found no listener. This is distinct from the earlier missing socket. The reason for the absent registration is unproven; absence of the launch flag alone does not establish cause.
+
+Read-only inspection found no desktop-owned candidate in the known shared-daemon socket directory. The installed app-server schema has Goal get, set, and clear methods but no dedicated resume method. The desktop's own status setter also updates its conversation state, so a separate server's setter is not established as equivalent. Do not write the Goal database or infer successful delivery from a status change alone. A prior [relaunch with the accessibility flag](2026-11-07_missing-accessibility-bus.md#registration-confirmed-after-the-accessibility-enabled-relaunch) yielded a registered desktop in that session. A full desktop restart can affect other running chats and requires coordination with the user.
+
+A per-user `chatgpt.desktop` override was installed with `--force-renderer-accessibility=complete` added to the existing `Exec` command. It affects future launches through that desktop entry, not the current process or direct executable launches. It can shadow future package changes to the system desktop entry. To roll it back, remove the override only after confirming that it is still the exact generated file and does not contain later user changes. At installation the app had not been restarted, so the override’s effect was unverified. A later process command-line check did not find the flag, so the later registration cannot be attributed to it.
+
 ## Identity menu settlement
 
 In a later registered desktop session, copying the canonical chat ID from the sidebar context menu returned before the menu and its Copy submenu closed. While both menus remained visible, the background accessibility tree exposed neither the selected sidebar row nor the Goal controls. In one observation the menus closed after approximately 3.6 seconds. The helper now waits for visible menus to close and checks that an originally selected row remains selected before returning the copied ID. It fails on timeout or lost foreground ownership and does not send Escape. This fixes the observed identity-menu race; it does not establish that the Goal control is present or that a Goal was resumed.
+
+## Goal feature setting and later live result
+
+In a later registered desktop session, the exact chat was selected and its menus had settled, but the Goal control was absent. The desktop configuration did not enable `features.goals`. The user authorized enabling this setting and a full desktop restart. After the setting was enabled and the verified old desktop process exited, the new desktop registered with AT-SPI. The exact-chat probe then exposed one visible, enabled Resume goal button. This observation does not isolate whether the setting, the restart, or another change caused the control to appear. It is distinct from the original missing socket and the subsequent absent application registration.
+
+The normal strict Goal-only action then reported acceptance without uncertainty. The persisted Goal status changed from `usageLimited` to `active`; its identity, objective and budget remained unchanged. The saved Recharge configuration also remained byte-identical. An independent exact-chat desktop snapshot reported both the task and native Goal as active. This verifies an active task after acceptance; it does not establish completion or increasing token usage.
