@@ -368,3 +368,34 @@ def test_collection_falls_back_only_for_unsupported_methods():
     def failed(*a):raise GLib.Error.new_literal(Gio.dbus_error_quark(),'failed',Gio.DBusError.FAILED)
     bus.call=failed
     with pytest.raises(GLib.Error):Accessible(bus,':1.codex','/frame').find_roles(('push button',))
+
+
+@pytest.mark.parametrize('library_name', ['push button', 'button'])
+def test_push_button_role_keeps_native_control_name_across_atspi_versions(monkeypatch, library_name):
+    from recharge_ai_task import scoped_accessibility as api
+    original = api.Atspi.role_get_name
+    monkeypatch.setattr(api.Atspi, 'role_get_name', lambda role:
+                        library_name if role == api.Atspi.Role.PUSH_BUTTON else original(role))
+    bus = SimpleNamespace(owner=':1.codex', call=lambda *args: (int(api.Atspi.Role.PUSH_BUTTON),))
+    button = api.Accessible(bus, ':1.codex', '/resume-goal')
+    assert button.getRoleName() == 'push button'
+
+
+@pytest.mark.parametrize('library_name', ['push button', 'button'])
+def test_push_button_collection_query_keeps_role_bit_across_atspi_versions(monkeypatch, library_name):
+    from recharge_ai_task import scoped_accessibility as api
+    original = api.Atspi.role_get_name
+    monkeypatch.setattr(api.Atspi, 'role_get_name', lambda role:
+                        library_name if role == api.Atspi.Role.PUSH_BUTTON else original(role))
+    calls = []
+    def call(owner, path, interface, method, signature, args):
+        calls.append((owner, path, interface, method, signature, args))
+        return ([(':1.codex', '/resume-goal')],)
+    bus = SimpleNamespace(owner=':1.codex', call=call)
+    buttons = api.Accessible(bus, ':1.codex', '/frame').find_roles(('push button',))
+    assert [button.path for button in buttons] == ['/resume-goal']
+    assert len(calls) == 1 and calls[0][3] == 'GetMatches'
+    role = int(api.Atspi.Role.PUSH_BUTTON)
+    expected = [0] * 4
+    expected[role // 32] = 1 << (role % 32)
+    assert calls[0][5][0][4] == expected

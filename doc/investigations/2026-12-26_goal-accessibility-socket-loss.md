@@ -27,3 +27,7 @@ Do not treat a recreated socket, a tray controller response, or passing syntheti
 ## Isolation validation
 
 The packaged regression passed through the enforced GUI runner. A read-only check before and after the full runner confirmed that the repaired login bus advertised the same address and retained the same filesystem socket device/inode. The raw-launch guard regression also passed without starting its sentinel executable.
+
+## Separate native control compatibility defect
+
+The broader isolated Goal checks also found a [push-button role-name mismatch](2026-12-26_atspi-button-role-compatibility.md) with the installed AT-SPI 2.60 library. The adapter now normalizes numeric push-button roles for both tree traversal and Collection lookup. This is separate from restoring application registration on the repaired bus.

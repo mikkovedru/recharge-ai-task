@@ -22,6 +22,14 @@ DBUS = "org.freedesktop.DBus"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 
 
+def role_name(role):
+    # Newer AT-SPI calls PUSH_BUTTON "button". Keep one stable name for
+    # native control matching and the role bitsets sent to Collection.
+    if role == Atspi.Role.PUSH_BUTTON:
+        return "push button"
+    return Atspi.role_get_name(role)
+
+
 class AccessibilityUnavailable(RuntimeError):
     """Unavailable native accessibility, rather than an unverified chat identity."""
 
@@ -196,12 +204,12 @@ class Accessible:
                     if owner and path != "/org/a11y/atspi/null")
 
     def getRoleName(self):
-        return Atspi.role_get_name(self.call(ACCESSIBLE, "GetRole")[0])
+        return role_name(self.call(ACCESSIBLE, "GetRole")[0])
 
     def find_roles(self, roles):
         """Let the verified app find controls without fetching its whole tree."""
         values = [int(Atspi.Role.__enum_values__[value]) for value in Atspi.Role.__enum_values__
-                  if Atspi.role_get_name(value) in roles]
+                  if role_name(value) in roles]
         if len(values) != len(set(roles)):
             return None
         bits = [0] * 4
