@@ -462,6 +462,7 @@ def display_event(event):
         "native_queue": "Native queue",
         "ping": "Ping",
         "ping_reply": "Ping reply",
+        "ping_reset": "Quota reset",
     }.get(event["action"], event["action"])
     status = event["status"]
     project = event.get("project_name") or "not available"

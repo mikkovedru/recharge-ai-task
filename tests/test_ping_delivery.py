@@ -134,7 +134,7 @@ def test_send_ping_quota_verification_fallback_and_errors(monkeypatch):
     assert calls[0][1] == pd.ping_sandbox_dir()
 
     events = ActivityLog().read()
-    assert len(events) == 2
+    assert len(events) == 3
     assert events[0]["action"] == "ping"
     assert events[0]["provider"] == "codex"
     assert events[0]["source"] == "manual"
@@ -178,7 +178,7 @@ def test_send_ping_quota_verification_fallback_and_errors(monkeypatch):
     failed = pd.send_ping(ping, AppConfig(), runner=auth_fail_runner, verify_quota=False)
     assert not failed.ok and failed.status == "error" and "Authentication failed" in failed.detail
     assert len(non_flag_cmds) == 1
-    assert ActivityLog().read()[-1]["status"] == "error"
+    assert [row for row in ActivityLog().read() if row["action"] == "ping"][-1]["status"] == "error"
 
     # Exit code 0 with JSON/NDJSON error payload is treated as error.
     for payload in (
@@ -442,7 +442,7 @@ def test_codex_ping_quota_fetch_forwards_profile(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(profile_a))
 
     calls = []
-    q = _quota(10, 300, 99999)
+    q = _quota(10, 300, int(time.time()) + 3600)
 
     def fake_fetch(codex_path=None, timeout=15, codex_home=None):
         calls.append((codex_path, codex_home))

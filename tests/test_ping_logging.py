@@ -41,8 +41,8 @@ def test_ping_reply_is_persisted_and_displayed_green(monkeypatch, source):
                           runner=lambda *args, **kwargs: subprocess.CompletedProcess([], 0, json.dumps({'result': answer}), ''))
     assert result.ok and result.reply == answer
     events = ActivityLog().read()
-    assert [row['action'] for row in events] == ['ping', 'ping_reply']
-    reply = events[-1]
+    assert [row['action'] for row in events] == ['ping', 'ping_reply', 'ping_reset']
+    reply = events[1]
     text, level = display_event(reply)
     assert level == 'success' and display_event(events[0])[1] == 'success'
     assert 'Ping reply: accepted' in text and 'Reply text: ' + answer in text
@@ -63,7 +63,8 @@ def test_missing_ping_answer_is_red_without_retry_or_quota_verification(monkeypa
                           quota_fetcher=lambda *args: pytest.fail('Verified quota without a reply'))
     assert not result.ok and 'No answer received' in result.detail
     assert len(calls) == 1
-    event, = ActivityLog().read()
+    event, reset = ActivityLog().read()
+    assert reset['action'] == 'ping_reset' and display_event(reset)[1] == 'error'
     assert display_event(event)[1] == 'error'
     assert 'No answer received' in display_event(event)[0]
 
@@ -74,7 +75,8 @@ def test_provider_error_is_red_even_when_output_contains_an_answer(monkeypatch):
     result = pd.send_ping(PingConfig(id='error', provider='claude', model='haiku'), AppConfig(), verify_quota=False,
                           runner=lambda *args, **kwargs: subprocess.CompletedProcess([], 0, output, ''))
     assert not result.ok and not result.reply
-    event, = ActivityLog().read()
+    event, reset = ActivityLog().read()
+    assert reset['action'] == 'ping_reset' and display_event(reset)[1] == 'error'
     assert display_event(event)[1] == 'error' and 'quota exceeded' in event['detail']
 
 
@@ -87,6 +89,6 @@ def test_ping_answers_use_existing_privacy_and_secret_redaction(monkeypatch, pri
     result = pd.send_ping(PingConfig(id='private', provider='claude', model='haiku'), verify_quota=False,
                           runner=lambda *args, **kwargs: subprocess.CompletedProcess([], 0, output, ''))
     assert result.ok
-    reply = ActivityLog().read()[-1]
+    reply = next(row for row in ActivityLog().read() if row['action'] == 'ping_reply')
     assert secret not in reply['message']
     assert '[redacted:' in reply['message'] if privacy == 'minimal' else '[REDACTED:api_key]' in reply['message']

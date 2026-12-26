@@ -406,21 +406,27 @@ def _default_runner(cmd: list[str], *, env: dict[str, str], cwd: Path, timeout: 
     )
 
 
-def _log_ping_activity(ping: PingConfig, source: str, ok: bool, detail: str, reply: str = "") -> None:
+def _log_ping_activity(
+    ping: PingConfig, source: str, ok: bool, detail: str, reply: str = "", *,
+    reset_confirmed: bool = False, reset_detail: str = "",
+) -> None:
     target = SimpleNamespace(title=ping.display_name(), project_name="", provider=ping.provider)
     record_activity(target, source, "ping", "ok" if ok else "error", detail, ping.message)
     if ok and reply:
         record_activity(target, source, "ping_reply", "accepted", "Answer received", reply)
+    record_activity(target, source, "ping_reset", "verified" if reset_confirmed else "failed",
+                    reset_detail or "Reset not confirmed: no successful ping answer was received")
 
 
 def _matched_started_window(quota: Quota | None, ping: PingConfig):
     if quota is None:
         return None
+    now = time.time()
     if ping.mode in ("auto_weekly", "auto_5h"):
         window = select_quota_window(quota, ping.mode, ping.quota_group)
-        return window if window is not None and window.resets_at > 0 else None
+        return window if window is not None and window.resets_at > now else None
     windows = _filter_windows_by_group(active_quota_windows(quota), ping.quota_group)
-    started = [w for w in windows if w.resets_at > 0]
+    started = [w for w in windows if w.resets_at > now]
     if not started:
         return None
     return min(started, key=lambda w: w.resets_at)
@@ -631,18 +637,23 @@ def send_ping(
                 reply=reply,
             )
             if record_log:
-                _log_ping_activity(ping, source, True, detail, reply)
+                _log_ping_activity(ping, source, True, detail, reply, reset_confirmed=True,
+                                   reset_detail=f"Reset timer confirmed (next reset {reset_label})")
             return result
         detail = "Ping sent (timer not confirmed yet)"
         result = PingResult(ok=True, status="ok", detail=detail, timer_started=False, command=tuple(used_cmd), reply=reply)
         if record_log:
-            _log_ping_activity(ping, source, True, detail, reply)
+            reset_detail = ("Reset not confirmed: provider quota is unavailable" if quota is None else
+                            "Reset not confirmed: provider has not reported an active matching quota timer")
+            _log_ping_activity(ping, source, True, detail, reply, reset_detail=reset_detail)
         return result
 
     detail = "Ping sent"
     result = PingResult(ok=True, status="ok", detail=detail, timer_started=False, command=tuple(used_cmd), reply=reply)
     if record_log:
-        _log_ping_activity(ping, source, True, detail, reply)
+        reset_detail = ("Reset not confirmed: quota verification is disabled" if not verify_quota else
+                        "Reset not confirmed: this provider does not expose a shared quota timer")
+        _log_ping_activity(ping, source, True, detail, reply, reset_detail=reset_detail)
     return result
 
 
