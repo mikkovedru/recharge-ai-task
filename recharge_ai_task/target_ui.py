@@ -936,8 +936,23 @@ class TargetPicker(Gtk.Window):
     def remove_recipient(self, key):
         if self.busy or key not in self.selected:
             return
+        from .followup_store import clear_target_queue, list_followups, STOP_TRACKING_STATUSES
+        target = self.selected[key]
+        try:
+            submitted = [item for item in list_followups(key) if item.status in STOP_TRACKING_STATUSES]
+            if submitted and not self.recipient_panel.confirm_target_queue_removal(target, submitted):
+                return
+            removed = clear_target_queue(key, allow_stop_tracking=bool(submitted))
+        except Exception as exc:
+            self._message(str(exc), "error", provider=target.provider)
+            return
         target = replace(self.selected.pop(key), send_prompt=False, send_goal=False)
         self.update_recipient(target, include=False)
+        if removed:
+            self._followups_changed()
+        if submitted:
+            self._message("Removed target and local queued follow-ups. Provider-held or unconfirmed work was not cancelled.",
+                          "warning", provider=target.provider)
 
     def update_recipient(self, target, *, include=True):
         self.preferences[target.key] = target

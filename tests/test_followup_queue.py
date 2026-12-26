@@ -691,3 +691,43 @@ def test_legacy_followups_schema_migrates_and_honors_null_owner_created_at(tmp_p
     assert item.owner_pid == os.getpid()
     assert item.owner_created_at is None
 
+
+
+def test_removing_target_queue_clears_only_its_unfinished_items(tmp_path):
+    from recharge_ai_task.followup_store import clear_target_queue
+    first=_codex_target(tmp_path,'remove-first')
+    other=_codex_target(tmp_path,'keep-other')
+    queued=fq.add_followup(first,text='Remove queued')
+    failed=fq.add_followup(first,text='Remove failed')
+    sent=fq.add_followup(first,text='Keep sent history')
+    untouched=fq.add_followup(other,text='Keep another queue')
+    fq._finish_item(failed.id,status='failed',detail='fixture')
+    fq._finish_item(sent.id,status='sent',detail='fixture',dispatched=True)
+    assert clear_target_queue(first.key)==2
+    assert fq.get_followup(queued.id) is None and fq.get_followup(failed.id) is None
+    assert fq.get_followup(sent.id).status=='sent'
+    assert fq.get_followup(untouched.id).text=='Keep another queue'
+
+
+def test_removing_target_queue_never_partially_deletes_live_dispatch(tmp_path):
+    from recharge_ai_task.followup_store import clear_target_queue
+    target=_codex_target(tmp_path,'sending')
+    queued=fq.add_followup(target,text='Still queued')
+    sending=fq.add_followup(target,text='Being sent')
+    assert fq._claim_item(sending.id) is not None
+    with pytest.raises(RuntimeError,match='currently being sent'):
+        clear_target_queue(target.key,allow_stop_tracking=True)
+    assert fq.get_followup(queued.id) is not None and fq.get_followup(sending.id).status=='dispatching'
+
+
+@pytest.mark.parametrize('status',['native_queued','uncertain'])
+def test_removing_target_queue_requires_confirmation_for_submitted_or_uncertain_items(tmp_path,status):
+    from recharge_ai_task.followup_store import clear_target_queue
+    target=_codex_target(tmp_path,'submitted')
+    item=fq.add_followup(target,text='Submitted or unconfirmed')
+    fq._finish_item(item.id,status=status,detail='fixture')
+    with pytest.raises(RuntimeError,match='confirmation'):
+        clear_target_queue(target.key)
+    assert fq.get_followup(item.id) is not None
+    assert clear_target_queue(target.key,allow_stop_tracking=True)==1
+    assert fq.get_followup(item.id) is None

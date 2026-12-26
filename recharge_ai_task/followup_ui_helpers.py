@@ -557,10 +557,18 @@ def _get_stop_tracking_dialog_class():
     class StopTrackingDialog(Gtk.Dialog):
         """Keyboard-accessible confirmation before stopping local tracking of a follow-up."""
 
-        def __init__(self, parent: Gtk.Widget | None, item):
+        def __init__(self, parent: Gtk.Widget | None, item, *, target_title="", item_count=1):
             toplevel = parent.get_toplevel() if parent is not None else None
             transient = toplevel if isinstance(toplevel, Gtk.Window) else None
             title, heading_text, detail_text, preview_text = stop_tracking_dialog_copy(item)
+            if target_title:
+                title = "Remove target and local queue?"
+                heading_text = f"Remove {target_title} and its queued follow-ups?"
+                noun = "follow-up" if item_count == 1 else "follow-ups"
+                detail_text = (f"{item_count} submitted or unconfirmed {noun} will stop being tracked locally. "
+                               "This cannot cancel work already held by the provider. Unsent local follow-ups "
+                               "for this target will also be deleted.")
+                preview_text = ""
             super().__init__(
                 title=title,
                 transient_for=transient,
@@ -569,10 +577,10 @@ def _get_stop_tracking_dialog_class():
             )
             self.set_resizable(False)
             self.cancel_button = self.add_button("Cancel", Gtk.ResponseType.CANCEL)
-            self.confirm_button = self.add_button("Stop tracking", Gtk.ResponseType.OK)
+            self.confirm_button = self.add_button("Remove target" if target_title else "Stop tracking", Gtk.ResponseType.OK)
             self.confirm_button.get_style_context().add_class("destructive-action")
-            self.cancel_button.set_tooltip_text("Keep tracking this item (Escape)")
-            self.confirm_button.set_tooltip_text("Remove local tracking from Recharge only (Enter)")
+            self.cancel_button.set_tooltip_text("Keep this target and its queue (Escape)" if target_title else "Keep tracking this item (Escape)")
+            self.confirm_button.set_tooltip_text("Remove the target and local queue entries; provider work is not cancelled (Enter)" if target_title else "Remove local tracking from Recharge only (Enter)")
             self.set_default_response(Gtk.ResponseType.CANCEL)
             self.connect("key-press-event", self._on_key)
 

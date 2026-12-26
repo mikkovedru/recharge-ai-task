@@ -80,3 +80,9 @@ If the Codex daemon is offline or rejects `thread/queue/add` as unsupported (`Me
 ## Queued-sequence visibility correction
 
 The queued-sequence scroller is deliberately excluded from `show_all()` while empty. Its `Gtk.ListBox` must be shown independently during construction. Otherwise making the populated scroller visible leaves its child list hidden: stored items and card previews exist, but the Queued next tab and Manage show no message rows. The list is now shown explicitly; empty-state visibility remains controlled by the parent scroller. A native regression verifies mapped rows, saved text, correct chat scope and the visible sequence after an actual pointer click on Manage.
+
+## Target removal and local queue ownership
+
+Removing a target now clears its unfinished local follow-ups before removing its action-list membership. The cleanup uses a target-scoped `BEGIN IMMEDIATE` transaction and bumps the queue revision so card and timeline projections refresh. Completed sent rows remain history; other chats' queues are untouched. A live `dispatching` item blocks removal without partially deleting its queue.
+
+Submitted (`native_queued`) and uncertain entries require an explicit stop-tracking confirmation as part of target removal. Clearing local records cannot cancel work already held by a provider. The dialog and resulting warning say this directly. The transaction rechecks live dispatch and whether submitted or uncertain entries require stop-tracking consent after the UI snapshot. A newly claimed send blocks removal. [Store tests](../../tests/test_followup_queue.py) cover scope and transaction guards; [native UI tests](../../tests/test_followup_queue_ui.py) cover actual removal, cancellation, confirmation and preserved other targets.

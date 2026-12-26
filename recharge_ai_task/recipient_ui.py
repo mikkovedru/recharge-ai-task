@@ -904,7 +904,7 @@ class RecipientPanel(Gtk.Box):
                     row.remove = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
                     row.remove.get_style_context().add_class("target-info")
                     row.remove.get_accessible().set_name("Remove target")
-                    row.remove.set_tooltip_text("Remove this target from Targets & actions and turn off both Goal and Message. Custom text and limits are retained. You can also double-click the row (Enter / Space)")
+                    row.remove.set_tooltip_text("Remove this target and its unsent queued follow-ups, and turn off Goal and Message. Custom text and limits are retained. Submitted or unconfirmed items require confirmation (Enter / Space)")
                     row.remove.connect("clicked", lambda _button, key=key: self.picker.remove_recipient(key))
                     icons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.START)
                     icons.pack_start(row.indicator, False, False, 0)
@@ -1897,6 +1897,13 @@ class RecipientPanel(Gtk.Box):
 
     def _confirm_stop_tracking(self, item) -> bool:
         dialog = StopTrackingDialog(self, item)
+        try:
+            return dialog.run() == Gtk.ResponseType.OK
+        finally:
+            dialog.destroy()
+
+    def confirm_target_queue_removal(self, target, items) -> bool:
+        dialog = StopTrackingDialog(self, items[0], target_title=target.title, item_count=len(items))
         try:
             return dialog.run() == Gtk.ResponseType.OK
         finally:

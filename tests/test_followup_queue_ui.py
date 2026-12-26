@@ -456,3 +456,50 @@ try:
     assert y<p.editor_scroller.get_allocated_height() and y+p.followup_item_rows[second.id].get_allocated_height()>0, ('Manage scrolled away from the sequence',y)
 finally:w.destroy()
 ''')
+
+
+def test_removing_a_chat_clears_its_queue_without_affecting_other_chats():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+from recharge_ai_task.scheduler.lifecycle import collect_scheduled_tasks
+first=fq.add_followup(a,kind='message',text='Discard on removal',trigger='after_turn')
+other=fq.add_followup(b,kind='message',text='Preserve another chat',trigger='after_turn')
+w=make();p=w.recipient_panel
+try:
+    click(p.rows[a.key].remove,w);pump(w)
+    assert a.key not in w.selected and fq.get_followup(first.id) is None
+    assert fq.get_followup(other.id) is not None and b.key in w.selected
+    assert all(task.task_id!='followup:'+first.id for task in collect_scheduled_tasks())
+    w.update_recipient(a);pump(w)
+    assert not p.rows[a.key].followup_box.get_visible()
+finally:w.destroy()
+''')
+
+
+def test_target_queue_removal_preserves_cancelled_or_inflight_work_and_warns_about_provider_work():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+native=fq.add_followup(a,kind='message',text='Provider held',trigger='after_turn')
+fq._finish_item(native.id,status='native_queued',native_id='fixture-native')
+sending=fq.add_followup(b,kind='message',text='In flight',trigger='after_turn')
+assert fq._claim_item(sending.id) is not None
+w=make();p=w.recipient_panel
+try:
+    p.confirm_target_queue_removal=lambda target,items:False
+    w.remove_recipient(a.key);pump(w)
+    assert a.key in w.selected and fq.get_followup(native.id) is not None
+    from recharge_ai_task.recipient_ui import StopTrackingDialog
+    dialog=StopTrackingDialog(p,fq.get_followup(native.id),target_title=a.title,item_count=1)
+    assert dialog.confirm_button.get_label()=='Remove target'
+    assert 'not cancelled' in dialog.confirm_button.get_tooltip_text()
+    assert dialog.get_focus() is dialog.cancel_button
+    dialog.destroy()
+    p.confirm_target_queue_removal=lambda target,items:True
+    w.remove_recipient(a.key);pump(w)
+    assert a.key not in w.selected and fq.get_followup(native.id) is None
+    assert 'was not cancelled' in w.status.text()
+    w.remove_recipient(b.key);pump(w)
+    assert b.key in w.selected and fq.get_followup(sending.id).status=='dispatching'
+    assert 'currently being sent' in w.status.text()
+finally:w.destroy()
+''')

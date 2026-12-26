@@ -502,6 +502,25 @@ def clear_finished(target_key: str) -> int:
         return cursor.rowcount
 
 
+def clear_target_queue(target_key: str, *, allow_stop_tracking: bool = False) -> int:
+    """Remove unfinished local entries before a target leaves the action list."""
+    if not store_exists():
+        return 0
+    with closing(open_db()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        recover_dead_claims(db)
+        statuses = {row[0] for row in db.execute(
+            "SELECT status FROM followups WHERE target_key=? AND status!='sent'", (target_key,))}
+        if "dispatching" in statuses:
+            raise RuntimeError("A queued item is currently being sent; wait for delivery to finish before removing this target.")
+        if statuses & STOP_TRACKING_STATUSES and not allow_stop_tracking:
+            raise RuntimeError("Submitted or unconfirmed queued items require Stop tracking confirmation before removing this target.")
+        cursor = db.execute("DELETE FROM followups WHERE target_key=? AND status!='sent'", (target_key,))
+        if cursor.rowcount:
+            bump_revision("queue", conn=db)
+        return cursor.rowcount
+
+
 def item_lifecycle_state(item_or_status: FollowUpItem | str):
     from .scheduler.lifecycle import followup_status_to_lifecycle
 
