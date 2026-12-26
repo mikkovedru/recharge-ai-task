@@ -819,3 +819,47 @@ try:
     assert panel.selected_keys==selected_before and w.selected==targets_before
 finally:w.destroy()
 ''')
+
+
+def test_quota_ping_header_collapses_and_restores_list_with_pointer_and_keyboard():
+    run_ui(r'''
+store=PingStore()
+for key in ('collapse-a','collapse-b'):
+    store.save(PingConfig(id=key,provider='codex',label=key))
+ping_delivery.send_ping=lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('Collapse sent a ping'))
+w=make();panel=w.recipient_panel;group=panel.ping_group
+try:
+    def reveal_header():
+        adjustment=panel.list_scroller.get_vadjustment()
+        adjustment.set_value(pos(group.header_bar,panel.list_container)[1]);pump(w)
+    reveal_header()
+    initial_height=group.get_allocated_height()
+    assert group.expanded and group.list_revealer.get_child_revealed()
+    assert 'Collapse' in group.header_toggle_button.get_tooltip_text()
+    click(group.header_title,w);pump(w,.3)
+    assert not group.expanded and not group.list_revealer.get_child_revealed()
+    assert group.get_allocated_height()<initial_height-30
+    assert group.header_disclosure.get_icon_name()[0]=='pan-end-symbolic'
+    assert group.header_toggle_button.get_accessible().get_name()=='Expand quota pings'
+    assert all(p.enabled and p.ping_count==0 for p in store.list_pings())
+    group.refresh();group.update_countdowns();pump(w)
+    assert not group.expanded
+    # Header toolbar actions do not expand the list or invoke inference.
+    click(group.bulk_toggle_button,w)
+    assert not group.expanded and all(not p.enabled for p in store.list_pings())
+    new_calls=[];group.on_new=lambda:new_calls.append(True)
+    click(group.add_button,w)
+    assert new_calls==[True] and not group.expanded
+    # Both ordinary button activation keys toggle the header.
+    group.header_toggle_button.grab_focus();pump(w)
+    subprocess.run(['xdotool','key','space'],check=True,timeout=5);pump(w,.3)
+    assert group.expanded and group.list_revealer.get_child_revealed()
+    assert group.get_allocated_height()>=initial_height-4
+    subprocess.run(['xdotool','key','Return'],check=True,timeout=5);pump(w,.3)
+    assert not group.expanded
+    w.check_resize();surface=cairo.ImageSurface(cairo.FORMAT_ARGB32,*w.get_size());w.draw(cairo.Context(surface))
+    surface.write_to_png('/tmp/2026-12-26_quota-pings-collapsed.png')
+    reveal_header();click(group.header_title,w);pump(w,.3)
+    assert group.expanded and group.list_revealer.get_child_revealed()
+finally:w.destroy()
+''')

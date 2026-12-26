@@ -64,4 +64,8 @@ Every logged ping attempt also records a separate `ping_reset` event. A green ve
 
 A red denial says `Reset not confirmed` and distinguishes missing quota, an unreported active matching timer, disabled verification, unsupported quota APIs, and a failed/missing ping reply. Missing verification is not reported as proof of provider failure. A successful answer remains green when reset verification is red. Delivery counters, provider cooldowns and scheduling continue to use the independent reply-delivery result. `record_log=False` suppresses all three activity rows.
 
+## Quota-ping group interactions
+
 Quota-ping rows do not select or acquire a selected-row highlight when clicked. Rows do not accept focus or activation, including double-click and row-level keyboard shortcuts. Inline controls remain keyboard accessible through normal focus and button activation. This is separate from the chat list's multi-selection behavior.
+
+The group header toggles a short slide reveal for the entire ping list. A disclosure icon, tooltip and accessible action name show whether it will expand or collapse; Enter and Space activate the same control. Add and bulk Pause/Resume remain separate header buttons. Collapse is per-window presentation state: rows, counts and schedules continue updating without sending a ping or changing saved configuration.
