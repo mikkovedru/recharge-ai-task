@@ -158,6 +158,8 @@ class ScheduledTask:
     idempotency_key: str = ""
     detail: str = ""
     timing_kind: str = "scheduled"
+    depends_on: tuple[str, ...] = ()
+    queue_after: str = ""
 
 
 def _resolve_new_chat_task(
@@ -345,12 +347,23 @@ def collect_scheduled_tasks(
                 )
             )
 
-    pending_followups = followup_queue.list_followups(pending_only=True)
-    dep_lookup: dict[str, object] = {}
-    if any(item.conditions for item in pending_followups):
-        dep_lookup = {entry.id: entry for entry in followup_queue.list_followups()}
+    all_followups = followup_queue.list_followups()
+    pending_followups = [item for item in all_followups if item.status != "sent"]
+    dep_lookup = {entry.id: entry for entry in all_followups}
+    queue_heads: dict[str, str] = {}
 
     for item in pending_followups:
+        from .dependencies import DependencyKind
+        dependencies = tuple(
+            f"followup:{cond.depends_on_id}" for cond in item.conditions
+            if cond.kind is DependencyKind.FOLLOWUP_COMPLETED
+            and getattr(dep_lookup.get(str(cond.depends_on_id)), "status", "") != "sent"
+        )
+        # Submission order is separate from an explicit completion prerequisite.
+        # Provider-held entries do not prevent subsequent native queue pushes.
+        queue_after = queue_heads.get(item.target_key, "") if item.status == "queued" else ""
+        if item.status != "native_queued":
+            queue_heads[item.target_key] = f"followup:{item.id}"
         target = target_map.get(item.target_key)
         if item.kind == "goal":
             operation = TaskOperationKind.RESUME_GOAL
@@ -408,6 +421,8 @@ def collect_scheduled_tasks(
                 source="followup",
                 idempotency_key=item.idempotency_key,
                 detail=item.detail,
+                depends_on=dependencies,
+                queue_after=queue_after,
             )
         )
 

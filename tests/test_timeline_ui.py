@@ -205,3 +205,91 @@ def test_conditional_timeline_never_presents_a_precise_execution_promise(source,
     if 'unknown' in prefix:
         assert 'In 10m' not in row.when_text
         assert 'not a confirmed execution time' in row.tooltip_text
+
+
+def test_timeline_dependency_parents_preserve_all_edges_and_filter_context():
+    from dataclasses import replace
+    from recharge_ai_task.timeline_ui import timeline_parent_ids
+    first=_task('first',provider='claude',state=TaskLifecycleState.UNCERTAIN,title='Prerequisite')
+    second=replace(_task('second',source='followup'),depends_on=('first','missing'))
+    third=replace(_task('third',source='followup'),queue_after='second')
+    rows=build_timeline_rows([third,second,first],now=1000)
+    assert timeline_parent_ids(rows)=={'second':'first','third':'second'}
+    child=next(r for r in rows if r.task_id=='second')
+    assert 'Uncertain' in child.conditions_text and 'Missing prerequisite: missing' in child.conditions_text
+    assert child.when_text=='After prerequisites · time unknown'
+    filtered=build_timeline_rows([first,second,third],provider_filter='codex',now=1000)
+    assert timeline_parent_ids(filtered)=={'third':'second'}
+    assert 'outside provider filter' in filtered[0].conditions_text
+    cyclic=build_timeline_rows([replace(first,depends_on=('second',)),second],now=1000)
+    parents=timeline_parent_ids(cyclic)
+    assert not (parents.get('first')=='second' and parents.get('second')=='first')
+    ping=replace(_task('ping',source='ping'),operation=TaskOperationKind.QUOTA_PING,depends_on=('first',))
+    assert 'ping' not in timeline_parent_ids(build_timeline_rows([first,ping],now=1000))
+
+
+@pytest.mark.skipif(os.environ.get('RECHARGE_AI_TASK_GUI_TESTS')!='1',reason='Requires isolated GTK/X11')
+def test_timeline_tree_nests_dependencies_and_preserves_user_collapse():
+    from test_monitoring_status_ui import run_gui
+    run_gui(r'''
+from dataclasses import replace
+from recharge_ai_task.scheduler.lifecycle import ScheduledTask,TaskOperationKind,TaskLifecycleState
+from recharge_ai_task.timeline_ui import UpcomingTimelineView
+import subprocess
+w=make()
+window=Gtk.Window()
+view=UpcomingTimelineView()
+window.add(view);window.set_default_size(1200,450)
+def task(key,source='followup'):
+    return ScheduledTask(key,TaskOperationKind.SEND_MESSAGE,TaskLifecycleState.QUEUED,'codex','','chat','A chat',source=source)
+first=replace(task('one'),title='A very long chat title that should not hide the intended action ' * 3)
+second=replace(task('two'),depends_on=('one',))
+third=replace(task('three'),queue_after='two')
+ping=replace(task('ping','ping'),operation=TaskOperationKind.QUOTA_PING,session_key='ping')
+try:
+    window.show_all();view.apply_tasks([first,second,third,ping],now=1000);pump(w)
+    paths={}
+    view.store.foreach(lambda model,path,it,*_:paths.update({model[it][8]:path.copy()}))
+    assert paths['two'].get_depth()==paths['one'].get_depth()+1
+    assert paths['three'].get_depth()==paths['two'].get_depth()+1
+    assert paths['group:Messages & goals'].get_depth()==1 and paths['group:Quota pings'].get_depth()==1
+    assert paths['one'].get_depth()==2 and paths['ping'].get_depth()==2
+    assert paths['one'].get_indices()[:-1]==paths['group:Messages & goals'].get_indices()
+    assert paths['ping'].get_indices()[:-1]==paths['group:Quota pings'].get_indices()
+    assert len(paths)==6
+    assert list(view.store[paths['one']])[2:4]==['Send message',first.title]
+    assert first.title in view.store[paths['one']][6] and 'Operation: Send message' in view.store[paths['one']][6]
+    assert list(view.store[paths['ping']])[2:4]==['Quota ping','A chat']
+    column=view.tree.get_expander_column()
+    title_cell,action_cell=column.get_cells()
+    column.cell_set_cell_data(view.store,view.store.get_iter(paths['group:Messages & goals']),False,True)
+    assert title_cell.get_property('weight')==700 and not action_cell.get_property('visible')
+    column.cell_set_cell_data(view.store,view.store.get_iter(paths['one']),False,False)
+    assert title_cell.get_property('weight')==400 and action_cell.get_property('visible')
+    assert [column.get_title() for column in view.tree.get_columns()]==['Action','When','Provider','State','Conditions']
+    assert len(view.rows)==4 and view.summary_label.get_text().startswith('4 upcoming operations')
+    if os.environ.get('RECHARGE_TIMELINE_SCREENSHOT'):
+        image=Gdk.pixbuf_get_from_window(window.get_window(),0,0,window.get_allocated_width(),window.get_allocated_height())
+        assert image and image.savev(os.environ['RECHARGE_TIMELINE_SCREENSHOT'],'png',[],[])
+    view.tree.grab_focus();view.tree.set_cursor(paths['one'],view.tree.get_expander_column(),False)
+    xid=str(window.get_window().get_xid())
+    subprocess.run(['xdotool','windowactivate','--sync',xid],check=True,timeout=5);pump(w)
+    rect=view.tree.get_cell_area(paths['one'],view.tree.get_expander_column())
+    origin=view.tree.get_bin_window().get_origin();x,y=origin[-2:]
+    subprocess.run(['xdotool','mousemove',str(x+rect.x-10),str(y+rect.y+rect.height//2),'click','1'],check=True,timeout=5);pump(w)
+    assert not view.tree.row_expanded(paths['one'])
+    view.apply_tasks([first,second,third,ping],now=1000);pump(w)
+    assert not view.tree.row_expanded(paths['one'])
+    view.tree.collapse_row(paths['group:Quota pings'])
+    view.provider_filter.set_active_id('claude');pump(w)
+    view.provider_filter.set_active_id('all');pump(w)
+    paths={}
+    view.store.foreach(lambda model,path,it,*_:paths.update({model[it][8]:path.copy()}))
+    assert not view.tree.row_expanded(paths['one'])
+    assert not view.tree.row_expanded(paths['group:Quota pings'])
+    view.tree.grab_focus();view.tree.set_cursor(paths['one']);pump(w)
+    assert view.tree.has_focus()
+    subprocess.run(['xdotool','key','plus'],check=True,timeout=5);pump(w)
+    assert view.tree.row_expanded(paths['one'])
+finally:window.destroy();w.destroy()
+''')

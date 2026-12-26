@@ -231,3 +231,29 @@ def test_timeline_collects_enabled_pings_without_provider_requests(monkeypatch):
     assert tasks['ping:unknown-ping'].scheduled_at is None
     assert tasks['ping:running-ping'].state is TaskLifecycleState.CLAIMED
     assert all(ping.ping_count==0 for ping in store.list_pings())
+
+
+def test_timeline_projects_explicit_fifo_and_blocking_followup_dependencies(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from recharge_ai_task.scheduler.dependencies import DependencyKind, StepCondition
+    monkeypatch.setenv('RECHARGE_AI_TASK_CONFIG_DIR',str(tmp_path/'cfg'))
+    target=Target('thread','chain','Queue',provider='codex',instance=str(tmp_path))
+    first=followup_queue.add_followup(target,kind='message',text='First')
+    second=followup_queue.add_followup(target,kind='message',text='Second',
+        conditions=[StepCondition(kind=DependencyKind.FOLLOWUP_COMPLETED,depends_on_id=first.id)])
+    def project(items):
+        monkeypatch.setattr(followup_queue,'list_followups',lambda:items)
+        return {t.task_id:t for t in collect_scheduled_tasks(AppConfig(),now=1000)}
+    tasks=project([replace(first,status='failed'),second])
+    assert tasks[f'followup:{first.id}'].state is TaskLifecycleState.REJECTED
+    child=tasks[f'followup:{second.id}']
+    assert child.depends_on==(f'followup:{first.id}',)
+    assert child.queue_after==f'followup:{first.id}'
+    tasks=project([replace(first,status='sent'),second])
+    assert f'followup:{first.id}' not in tasks
+    assert tasks[f'followup:{second.id}'].depends_on==()
+    assert tasks[f'followup:{second.id}'].queue_after==''
+    tasks=project([replace(first,status='native_queued'),replace(second,conditions=())])
+    assert tasks[f'followup:{second.id}'].queue_after==''
+    tasks=project([second])
+    assert tasks[f'followup:{second.id}'].depends_on==(f'followup:{first.id}',)
