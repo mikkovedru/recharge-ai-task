@@ -563,7 +563,7 @@ class RecipientPanel(Gtk.Box):
         self.followup_trigger.connect("changed", self._followup_options_changed)
         self.followup_native = Gtk.CheckButton(label="Codex native queue")
         self.followup_native.set_active(True)
-        self.followup_native.set_tooltip_text("Push into Codex's native follow-up queue while a turn is running or right after Recharge starts one. Uncheck to let Recharge watch status instead (Space)")
+        self.followup_native.set_tooltip_text("Push into Codex's native follow-up queue while a turn is running or right after Recharge starts one. Uncheck to let Recharge watch status instead.")
         self.followup_native.set_no_show_all(True)
         for widget in (self.followup_kind, self.followup_trigger, self.followup_native):
             composer_options.add(widget)

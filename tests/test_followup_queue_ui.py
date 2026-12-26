@@ -503,3 +503,15 @@ try:
     assert 'currently being sent' in w.status.text()
 finally:w.destroy()
 ''')
+
+
+def test_codex_native_queue_tooltip_omits_space_hint():
+    run_gui(r'''
+w=make();p=w.recipient_panel
+try:
+    p.select_recipient(a.key);p.editor_tabs.set_current_page(1);pump(w)
+    tooltip=p.followup_native.get_tooltip_text()
+    assert "native follow-up queue" in tooltip
+    assert "Space" not in tooltip
+finally:w.destroy()
+''')
