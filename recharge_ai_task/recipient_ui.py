@@ -667,6 +667,8 @@ class RecipientPanel(Gtk.Box):
             .followup-strip .followup-strip-label {{ color: {strip_fg}; }}
             .followup-strip.followup-strip-error {{ background-color: {strip_err_bg}; border-left: 3px solid {colors['error']}; color: {strip_err_fg}; }}
             .followup-strip.followup-strip-error .followup-strip-label {{ color: {strip_err_fg}; }}
+            button.followup-remove:hover:not(:disabled) {{ background-image: none; background-color: {colors["error"]}; color: {"#38110b" if colors["error"] == DARK_COLORS["error"] else "#ffffff"}; border-color: {colors["error"]}; }}
+            button.followup-remove:hover:not(:disabled) image {{ color: {"#38110b" if colors["error"] == DARK_COLORS["error"] else "#ffffff"}; }}
             .followup-item {{ border-left: 3px solid {accent}; }}
             .followup-item.followup-item-error {{ border-left-color: {colors['error']}; }}
             .followup-item.followup-item-sent {{ border-left-color: {colors['success']}; }}

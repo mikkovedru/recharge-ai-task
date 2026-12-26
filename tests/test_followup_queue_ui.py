@@ -515,3 +515,39 @@ try:
     assert "Space" not in tooltip
 finally:w.destroy()
 ''')
+
+
+def test_followup_remove_hover_uses_destructive_colors_with_pointer():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+chat=replace(a,title='Hover queue',send_prompt=True)
+target_ui.discover_targets=lambda:Inventory([chat],providers=('codex',),installed_providers=('codex',))
+w=make();p=w.recipient_panel
+try:
+    w.update_recipient(chat);w._apply_inventory(target_ui.discover_targets());pump(w)
+    item=fq.add_followup(chat,text='Queued step')
+    native=fq.add_followup(chat,text='Native step')
+    fq._finish_item(native.id,status='native_queued',native_id='native')
+    p.select_recipient(chat.key);p.editor_tabs.set_current_page(1);w._followups_changed();pump(w)
+    w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
+    xid=str(w.get_window().get_xid());subprocess.run(['xdotool','windowactivate','--sync',xid],check=True)
+    Gtk.Settings.get_default().set_property('gtk-enable-animations',False)
+    for theme,dark in (('Mint-X',False),('Adwaita',False),('Adwaita',True)):
+        settings=Gtk.Settings.get_default();settings.set_property('gtk-theme-name',theme);settings.set_property('gtk-application-prefer-dark-theme',dark);pump(w)
+        for item_id,attribute in ((item.id,'delete_button'),(native.id,'stop_tracking_button')):
+            button=getattr(p.followup_item_rows[item_id],attribute)
+            p.followup_tab_scroller.get_vadjustment().set_value(pos(button,p.followup_tab)[1]-80);pump(w)
+            button=getattr(p.followup_item_rows[item_id],attribute)
+            p.editor_scroller.get_vadjustment().set_value(pos(button,p.editor_frame)[1]-120);pump(w)
+            button=getattr(p.followup_item_rows[item_id],attribute)
+            assert button.get_mapped()
+            x,y=pos(button,w)
+            subprocess.run(['xdotool','mousemove','--window',xid,str(x+button.get_allocated_width()//2),str(y+button.get_allocated_height()//2)],check=True);pump(w)
+            assert button.get_state_flags() & Gtk.StateFlags.PRELIGHT,(theme,dark,attribute)
+            expected=status_colors(p)['error']
+            assert close_color(button.get_style_context().get_background_color(button.get_state_flags()),rgba(expected)),(theme,dark,attribute,button.get_style_context().get_background_color(button.get_state_flags()).to_string(),expected)
+            button.set_sensitive(False);pump(w)
+            assert not close_color(button.get_style_context().get_background_color(button.get_state_flags()),rgba(expected))
+            button.set_sensitive(True)
+finally:w.destroy()
+''')

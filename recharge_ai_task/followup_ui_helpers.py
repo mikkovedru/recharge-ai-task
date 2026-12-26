@@ -520,6 +520,7 @@ def build_followup_item_row(
         stop_btn = Gtk.Button(label="Stop tracking")
         stop_btn.get_style_context().add_class("target-info")
         stop_btn.get_style_context().add_class("followup-action")
+        stop_btn.get_style_context().add_class("followup-remove")
         if item.status == "native_queued":
             stop_btn.get_accessible().set_name("Stop tracking item in Codex")
         else:
@@ -533,6 +534,7 @@ def build_followup_item_row(
         del_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.MENU)
         del_btn.get_style_context().add_class("target-info")
         del_btn.get_style_context().add_class("followup-action")
+        del_btn.get_style_context().add_class("followup-remove")
         del_btn.get_accessible().set_name("Delete queued item")
         del_btn.set_tooltip_text(cancel_info.tooltip + " (Enter / Space)")
         del_btn.set_sensitive(editable)
