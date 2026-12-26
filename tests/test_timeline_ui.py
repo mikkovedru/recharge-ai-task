@@ -186,3 +186,22 @@ try:
     assert store.get('timeline-ping').ping_count==0
 finally:w.destroy()
 ''')
+
+
+@pytest.mark.parametrize('source,state,conditions,prefix', [
+    ('recovery',TaskLifecycleState.WAITING_FOR_CONDITIONS,('Provider paused','Waiting for quota reset'),'Paused · time unknown'),
+    ('recovery',TaskLifecycleState.WAITING_FOR_CONDITIONS,('Waiting for quota reset',),'Forecast: '),
+    ('recovery',TaskLifecycleState.WAITING_FOR_CONDITIONS,('Waiting for backoff',),'Not before '),
+    ('new_chat',TaskLifecycleState.WAITING_FOR_CONDITIONS,('Waiting for grace period',),'Not before '),
+    ('followup',TaskLifecycleState.QUEUED,('Waiting for quota reset','Waiting for idle session'),'After work · time unknown'),
+    ('recovery',TaskLifecycleState.READY,('Ready',),'Ready · time unknown'),
+    ('recovery',TaskLifecycleState.UNCERTAIN,('Needs inspection',),'Needs inspection'),
+])
+def test_conditional_timeline_never_presents_a_precise_execution_promise(source,state,conditions,prefix):
+    now=1_700_000_000.0
+    task=_task('conditional',source=source,state=state,conditions=conditions,scheduled_at=now+600)
+    row,=build_timeline_rows([task],now=now)
+    assert row.when_text.startswith(prefix)
+    if 'unknown' in prefix:
+        assert 'In 10m' not in row.when_text
+        assert 'not a confirmed execution time' in row.tooltip_text

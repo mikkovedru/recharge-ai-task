@@ -106,6 +106,41 @@ def format_timeline_when(
     return f"In {days}d ({date_text})", ts
 
 
+def format_task_when(task: ScheduledTask, *, now: float) -> tuple[str, float]:
+    """Separate execution uncertainty from a schedule or an eligibility floor."""
+    text, sort_ts = format_timeline_when(task.scheduled_at, task.state, now=now)
+    if task.operation is TaskOperationKind.QUOTA_PING:
+        if task.state is TaskLifecycleState.CLAIMED:
+            return text, sort_ts
+        if task.scheduled_at is None:
+            return ("Awaiting quota observation" if task.timing_kind == "forecast" else "Time not confirmed"), sort_ts
+        if task.scheduled_at <= now:
+            return "Due; awaiting scheduler", sort_ts
+        return ("Forecast: " if task.timing_kind == "forecast" else "Scheduled: ") + text, sort_ts
+    if task.state is TaskLifecycleState.CLAIMED:
+        return "In progress", now
+    if task.state is TaskLifecycleState.DISPATCHED:
+        return "Awaiting completion", now
+    if task.state is TaskLifecycleState.UNCERTAIN:
+        return "Needs inspection", float("inf")
+    if task.state is TaskLifecycleState.REJECTED:
+        return "Requires review", float("inf")
+    if task.state is TaskLifecycleState.ACCEPTED:
+        return "Completed", float("inf")
+    if any("paused" in condition.lower() for condition in task.conditions):
+        return "Paused · time unknown", float("inf")
+    if task.source == "followup":
+        return "After work · time unknown", float("inf")
+    if task.state is TaskLifecycleState.READY:
+        return "Ready · time unknown", now
+    if task.scheduled_at is not None and task.scheduled_at > now:
+        if any(condition in ("Waiting for backoff", "Waiting for grace period") for condition in task.conditions):
+            return "Not before " + time.strftime("%d %b %H:%M", time.localtime(task.scheduled_at)), sort_ts
+        prefix = "Forecast: " if task.source in {"recovery", "new_chat"} else "Scheduled: "
+        return prefix + text, sort_ts
+    return "Waiting · time unknown", float("inf")
+
+
 def build_timeline_rows(
     tasks: Sequence[ScheduledTask],
     *,
@@ -119,14 +154,7 @@ def build_timeline_rows(
     for task in tasks:
         if selected_provider != "all" and task.provider.lower() != selected_provider:
             continue
-        when_text, sort_ts = format_timeline_when(task.scheduled_at, task.state, now=now_ts)
-        if task.operation is TaskOperationKind.QUOTA_PING and task.state is not TaskLifecycleState.CLAIMED:
-            if task.scheduled_at is None:
-                when_text = "Awaiting quota observation" if task.timing_kind == "forecast" else "Time not confirmed"
-            elif task.scheduled_at <= now_ts:
-                when_text = "Due; awaiting scheduler"
-            else:
-                when_text = ("Forecast: " if task.timing_kind == "forecast" else "Scheduled: ") + when_text
+        when_text, sort_ts = format_task_when(task, now=now_ts)
         provider_label = PROVIDER_SHORT_NAMES.get(task.provider, task.provider.title())
         operation_label = operation_display_label(task.operation)
         state_label, state_tone = lifecycle_state_display(task.state)
@@ -142,6 +170,9 @@ def build_timeline_rows(
             tooltip_lines.append(f"Source: {task.source}")
         if task.detail:
             tooltip_lines.append(f"Detail: {task.detail}")
+        if task.scheduled_at is not None and ("unknown" in when_text or task.state is TaskLifecycleState.READY):
+            reference = time.strftime("%Y-%m-%d %H:%M", time.localtime(task.scheduled_at))
+            tooltip_lines.append(f"Reference estimate: {reference}; this is not a confirmed execution time")
         rows.append(
             TimelineRow(
                 task_id=task.task_id,
@@ -230,6 +261,9 @@ def _build_gtk_classes() -> dict[str, type]:
             self.refresh_button.connect("clicked", lambda *_: self.refresh(use_worker=False))
             toolbar.pack_start(self.refresh_button, False, False, 0)
             self.pack_start(toolbar, False, False, 0)
+            self.timing_note = Gtk.Label(label="Forecasts are estimates. Conditional operations have no confirmed execution time.",
+                                         xalign=0, wrap=True)
+            self.pack_start(self.timing_note, False, False, 0)
 
             # Columns: when, provider, operation, target, state, conditions, tooltip, state_tone
             self.store = Gtk.ListStore(str, str, str, str, str, str, str, str)
@@ -239,7 +273,7 @@ def _build_gtk_classes() -> dict[str, type]:
             self.tree.get_accessible().set_name("Upcoming operations timeline")
 
             col_specs = (
-                ("When", 0, 145, False),
+                ("When", 0, 190, True),
                 ("Provider", 1, 95, False),
                 ("Operation", 2, 145, False),
                 ("Target", 3, 210, True),
