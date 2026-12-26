@@ -144,7 +144,7 @@ class TargetPicker(Gtk.Window):
         self.provider_pause_menu_button.set_halign(Gtk.Align.START)
         pause_menu_box = Gtk.Box(spacing=4)
         self.provider_pause_menu_icon = Gtk.Image.new_from_icon_name("media-playback-pause-symbolic", Gtk.IconSize.BUTTON)
-        self.provider_pause_menu_label = Gtk.Label(label="Pause providers")
+        self.provider_pause_menu_label = Gtk.Label(label="Pause providers...")
         pause_menu_box.pack_start(self.provider_pause_menu_icon, False, False, 0)
         pause_menu_box.pack_start(self.provider_pause_menu_label, False, False, 0)
         self.provider_pause_menu_button.add(pause_menu_box)
@@ -1284,7 +1284,7 @@ class TargetPicker(Gtk.Window):
                 )
                 menu_ctx.add_class("provider-pause-active")
             else:
-                self.provider_pause_menu_label.set_text("Pause providers")
+                self.provider_pause_menu_label.set_text("Pause providers...")
                 self.provider_pause_menu_button.set_tooltip_text(
                     "Pause automatic deliveries for individual providers without affecting others"
                 )

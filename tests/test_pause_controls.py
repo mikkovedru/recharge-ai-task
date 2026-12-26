@@ -239,7 +239,7 @@ try:
     # Unpause claude.
     claude_btn.set_active(False); pump(w)
     assert AppConfig.load().paused_providers == []
-    assert w.provider_pause_menu_label.get_text() == "Pause providers"
+    assert w.provider_pause_menu_label.get_text() == "Pause providers..."
 finally:
     w.destroy()
 ''')
