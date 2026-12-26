@@ -678,7 +678,7 @@ def test_sidebar_context_identity_rejects_a_preexisting_menu(monkeypatch):
 
 def test_sidebar_context_identity_rechecks_layout_before_click(monkeypatch):
     state, row, frame, menu = context_sidebar_fixture(monkeypatch)
-    attributes = iter([row.attributes, []])
+    attributes = iter([row.attributes, row.attributes, []])
     row.getAttributes = lambda: next(attributes, [])
     with pytest.raises(RuntimeError, match='layout changed'):
         ui.row_chat_id(123, row)
@@ -720,3 +720,55 @@ def test_sidebar_context_identity_never_uses_an_ordinary_copy_action(monkeypatch
     with pytest.raises(RuntimeError, match='context menu'):
         ui.row_chat_id(123, row)
     assert state['copied'] == 0
+
+
+def test_copied_identity_waits_for_context_menu_to_close(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch, grouped=False)
+    link = menu.children[0]
+    def copy(_):
+        state.update(copied=1, clipboard='codex://threads/chosen')
+        return True
+    link.action = copy
+    checks = []
+    def showing():
+        if state['copied']:
+            checks.append(True)
+            if len(checks) == 4:
+                state['menu'] = False
+        return state['menu']
+    menu.showing = showing
+    assert ui.row_chat_id(123, row) == 'chosen'
+    assert len(checks) == 4 and not state['menu']
+
+
+def test_copied_identity_rejects_context_menu_that_never_closes(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch, grouped=False)
+    menu.children[0].action = lambda _: state.update(copied=1, clipboard='codex://threads/chosen') or True
+    with pytest.raises(RuntimeError, match='identity menus to close'):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 1
+
+
+def test_copied_identity_rejects_changed_selected_row(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch, grouped=False)
+    row.attributes.append('current:page')
+    row.owner, row.path = ':fixture', '/chosen'
+    other = Node('Other')
+    other.owner, other.path = ':fixture', '/other'
+    other.getAttributes = lambda: ['current:page']
+    monkeypatch.setattr(ui, 'sidebar_rows', lambda _: [other])
+    with pytest.raises(RuntimeError, match='selected Codex chat changed'):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 1
+
+
+def test_copied_identity_rejects_focus_loss_during_menu_wait(monkeypatch):
+    state, row, frame, menu = context_sidebar_fixture(monkeypatch, grouped=False)
+    def copy(_):
+        state.update(copied=1, clipboard='codex://threads/chosen')
+        monkeypatch.setattr(ui, 'active_window', lambda _: (_ for _ in ()).throw(ui.FocusChanged('Focus changed')))
+        return True
+    menu.children[0].action = copy
+    with pytest.raises(ui.FocusChanged):
+        ui.row_chat_id(123, row)
+    assert state['copied'] == 1

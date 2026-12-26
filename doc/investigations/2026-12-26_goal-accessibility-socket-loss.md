@@ -31,3 +31,7 @@ The packaged regression passed through the enforced GUI runner. A read-only chec
 ## Separate native control compatibility defect
 
 The broader isolated Goal checks also found a [push-button role-name mismatch](2026-12-26_atspi-button-role-compatibility.md) with the installed AT-SPI 2.60 library. The adapter now normalizes numeric push-button roles for both tree traversal and Collection lookup. This is separate from restoring application registration on the repaired bus.
+
+## Identity menu settlement
+
+In a later registered desktop session, copying the canonical chat ID from the sidebar context menu returned before the menu and its Copy submenu closed. While both menus remained visible, the background accessibility tree exposed neither the selected sidebar row nor the Goal controls. In one observation the menus closed after approximately 3.6 seconds. The helper now waits for visible menus to close and checks that an originally selected row remains selected before returning the copied ID. It fails on timeout or lost foreground ownership and does not send Escape. This fixes the observed identity-menu race; it does not establish that the Goal control is present or that a Goal was resumed.

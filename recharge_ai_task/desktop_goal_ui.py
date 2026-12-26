@@ -277,6 +277,7 @@ def current_chat_id(pid):
 def row_chat_id(pid, row):
     frame = visible_frame(pid)
     active_window(pid)
+    was_current = "current:page" in row.getAttributes()
     component = row.queryComponent()
     if not row.getState().contains(Atspi.StateType.SHOWING):
         if not component.scrollTo(Atspi.ScrollType.ANYWHERE):
@@ -372,7 +373,7 @@ def row_chat_id(pid, row):
         def identity():
             parsed = urlparse(clipboard.wait_for_text() or "")
             return unquote(parsed.path.lstrip("/")) if parsed.scheme == "codex" and parsed.netloc == "threads" else None
-        return wait_for(identity, control="copied canonical chat ID")
+        copied_id = wait_for(identity, control="copied canonical chat ID")
     finally:
         try:
             active_window(pid)
@@ -384,6 +385,22 @@ def row_chat_id(pid, row):
                 action.queryAction().doAction(0)
         except RuntimeError:
             pass  # Leave a menu alone if another application gained focus.
+
+    def menus_closed():
+        active_window(pid)
+        current_frame = visible_frame(pid)
+        if any(node.getState().contains(Atspi.StateType.SHOWING)
+               for node in role_nodes(current_frame, "menu")):
+            return False
+        if was_current:
+            selected = [candidate for candidate in sidebar_rows(current_frame)
+                        if "current:page" in candidate.getAttributes()]
+            if (row.getState().contains(Atspi.StateType.DEFUNCT) or len(selected) != 1
+                    or (selected[0].owner, selected[0].path) != (row.owner, row.path)):
+                raise RuntimeError("The selected Codex chat changed during identity verification; no Goal action sent")
+        return True
+    wait_for(menus_closed, control="identity menus to close")
+    return copied_id
 
 
 
