@@ -195,10 +195,10 @@ def format_selection_summary(selected_targets: Iterable, followup_counts: dict[s
     return summary_text + ".", f"Send now\n({goals} goals, {prompts} messages)"
 
 
-def format_quota_window_markup(quota, window, colors: dict[str, str], *, now: float | None = None) -> str:
+def format_quota_window_markup(quota, window, colors: dict[str, str], *, now: float | None = None, label: str | None = None) -> str:
     """Format one quota rate window as Pango markup with countdown and severity color."""
     current_time = time.time() if now is None else now
-    label = window.label or (
+    label = label or window.label or (
         "5-hour"
         if window.window_duration_mins == 300
         else "Weekly"
@@ -224,6 +224,35 @@ def format_quota_window_markup(quota, window, colors: dict[str, str], *, now: fl
     return (f'<span foreground="{colors[level]}">{text}</span>' if level else text) + suffix
 
 
+def _provider_quota_row_windows(provider, quota):
+    windows = quota_windows(quota)
+    groups = ("Gemini", "Claude/GPT") if provider == "antigravity" else ("",)
+    return [(group, *(next((w for w in windows if w.window_duration_mins == duration and
+                     (not group or w.group == group or (not w.group and w.label.startswith(group + " ")))), None)
+                     for duration in (300, 10080))) for group in groups]
+
+
+def format_provider_quota_rows(provider, quota, colors: dict[str, str], *, now: float | None = None) -> list[tuple[str, str, str]]:
+    """Keep disabled windows in fixed 5h/weekly columns without changing other periods."""
+    return [(group, *(format_quota_window_markup(quota, window, colors, now=now, label=label)
+                     if window is not None else f"{label}: unavailable"
+                     for window, label in ((short, "5h"), (weekly, "Weekly"))))
+            for group, short, weekly in _provider_quota_row_windows(provider, quota)]
+
+
+def format_provider_quota_extras(provider, quota, colors: dict[str, str], *, now: float | None = None) -> str:
+    """Preserve additional windows and credit availability below the shared columns."""
+    shown = {id(window) for _, short, weekly in _provider_quota_row_windows(provider, quota)
+             for window in (short, weekly) if window is not None}
+    extras = [format_quota_window_markup(quota, window, colors, now=now) for window in quota_windows(quota)
+              if id(window) not in shown]
+    if quota.has_credits or quota.unlimited_credits:
+        extras.append("Additional credits are available · " + ("backend still reports a limit"
+            if quota.rate_limit_reached or quota.spend_control_reached else
+            "usable without waiting for the included window reset"))
+    return "\n".join(extras)
+
+
 def format_quota_summary_markup(
     *,
     inventory_seen: bool,
@@ -234,6 +263,7 @@ def format_quota_summary_markup(
     quota_error: str,
     colors: dict[str, str],
     providers: Sequence[str] = PROVIDERS,
+    include_refresh_note: bool = True,
     now: float | None = None,
 ) -> str:
     """Format the multi-provider quota summary block as Pango markup."""
@@ -277,10 +307,11 @@ def format_quota_summary_markup(
                 if quota.rate_limit_reached or quota.spend_control_reached
                 else " · usable without waiting for the included window reset"
             )
-    lines.append(
-        f"Quota checked per provider · automatic refresh every {quota_interval}s"
-        + (" · Latest refresh failed · see provider tabs" if quota_error else "")
-    )
+    if include_refresh_note:
+        lines.append(
+            f"Quota checked per provider · automatic refresh every {quota_interval}s"
+            + (" · Latest refresh failed · see provider tabs" if quota_error else "")
+        )
     return "\n".join(lines)
 
 

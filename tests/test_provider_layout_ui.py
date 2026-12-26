@@ -142,3 +142,80 @@ try:
     assert status_colors(w)['success'] in w.monitor_tabs.tab_labels['codex'].get_label()
 finally:w.destroy()
 ''')
+
+
+def test_antigravity_all_summary_aligns_pool_windows_and_wraps_when_narrow():
+    run_gui(r'''
+now=int(time.time())
+quota=Quota('Antigravity',
+    RateWindow(10,300,now+3600,'Gemini 5-hour',group='Gemini'),
+    RateWindow(25,10080,now+86400,'Gemini Weekly',group='Gemini'),False,
+    additional=(RateWindow(0,300,0,'Claude/GPT 5-hour',group='Claude/GPT',disabled=True),
+                RateWindow(100,10080,now+86400,'Claude/GPT Weekly',group='Claude/GPT')))
+target_ui.discover_targets=lambda:Inventory([a,b],providers=('codex','antigravity'),installed_providers=('codex','antigravity'))
+target_ui.fetch_antigravity_quota=lambda _=None:quota
+w=make()
+try:
+    w.installed_providers=('codex','claude','muse','antigravity')
+    for provider in ('codex','claude','muse'):
+        w.quotas[provider]=Quota('fixture',RateWindow(25,10080,now+86400),RateWindow(10,300,now+3600),False,
+            additional=(RateWindow(5,1440,now+6000,'Daily'),))
+        w.quota_errors.pop(provider,None)
+    w.render_quota();pump(w)
+    block=w.quota_label
+    for provider in ('codex','claude','muse'):
+        assert '5h: 90% left' in block.window_labels[provider,'',300].get_text()
+        assert 'Weekly: 75% left' in block.window_labels[provider,'',10080].get_text()
+        assert 'Daily' in block.extra_labels[provider].get_text()
+    assert block.provider_labels['antigravity'].get_visible()
+    assert 'Google Antigravity' in block.provider_labels['antigravity'].get_text()
+    assert 'OpenAI Codex' in w.quota_label.get_text()
+    assert 'OpenCode' in w.quota_label.get_text()
+    assert 'automatic refresh every' in w.quota_label.get_text()
+    for group in ('Gemini','Claude/GPT'):
+        assert block.pool_labels['antigravity',group].get_text().strip()=='• '+group
+    assert '5h: 90% left' in block.window_labels['antigravity','Gemini',300].get_text()
+    assert 'Weekly: 75% left' in block.window_labels['antigravity','Gemini',10080].get_text()
+    assert '5h: disabled' in block.window_labels['antigravity','Claude/GPT',300].get_text()
+    assert 'weekly limit reached' in block.window_labels['antigravity','Claude/GPT',300].get_text()
+    assert 'Weekly: 0% left' in block.window_labels['antigravity','Claude/GPT',10080].get_text()
+    for dark in (False,True):
+        Gtk.Settings.get_default().set_property('gtk-theme-name','Adwaita')
+        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme',dark)
+        for width in (1440,1120):
+            w.resize(width,820);pump(w)
+            assert w.get_size().width<=width and w.get_size().height<=820,w.get_size()
+            weekly_x=[]
+            rows=[('codex',''),('claude',''),('muse',''),('antigravity','Gemini'),('antigravity','Claude/GPT')]
+            for provider,group in rows:
+                short=block.window_labels[provider,group,300];weekly=block.window_labels[provider,group,10080]
+                x,y=pos(weekly,block);weekly_x.append(x)
+                assert x>=pos(short,block)[0]+short.get_allocated_width()+12
+                assert y==pos(short,block)[1]
+                for label in (short,weekly):
+                    assert label.get_visible() and label.get_allocated_width()>100
+                    assert label.get_layout().get_pixel_size()[0]<=label.get_allocated_width(),(label.get_text(),label.get_layout().get_pixel_size(),label.get_allocated_width())
+                    assert pos(label,block)[0]+label.get_allocated_width()<=block.get_allocated_width()
+            assert len(set(weekly_x))==1,weekly_x
+            assert pos(block.pool_labels['codex',''],block)[1]<pos(block.provider_labels['antigravity'],block)[1]<pos(block.provider_labels['opencode'],block)[1]
+        # Put the two pool rows in view before rendering the real narrow window.
+        adjustment=w.quota_scroller.get_vadjustment()
+        adjustment.set_value(pos(block.provider_labels['antigravity'],block)[1]);pump(w)
+        w.check_resize();surface=cairo.ImageSurface(cairo.FORMAT_ARGB32,*w.get_size());w.draw(cairo.Context(surface))
+        surface.write_to_png('/tmp/2026-12-26_antigravity-all-'+('dark' if dark else 'light')+'.png')
+    selected=block.window_labels['antigravity','Gemini',300]
+    selected.select_region(0,5)
+    w.render_quota();pump(w)
+    assert selected.get_selection_bounds()[0]
+    w.quota_errors['antigravity']='Fixture refresh failed';w.render_quota();pump(w)
+    assert 'last known quota' in block.provider_labels['antigravity'].get_text()
+    w.quotas['antigravity']=replace(quota,secondary=None,additional=())
+    w.render_quota();pump(w)
+    assert block.window_labels['antigravity','Gemini',10080].get_text()=='Weekly: unavailable'
+    assert block.window_labels['antigravity','Claude/GPT',300].get_text()=='5h: unavailable'
+    assert block.window_labels['antigravity','Claude/GPT',10080].get_text()=='Weekly: unavailable'
+    w.quotas.pop('antigravity');w.render_quota();pump(w)
+    assert not block.window_labels['antigravity','Gemini',300].get_visible()
+    assert 'Google Antigravity: quota unavailable' in block.provider_labels['antigravity'].get_text()
+finally:w.destroy()
+''')

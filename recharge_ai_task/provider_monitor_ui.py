@@ -3,6 +3,8 @@ from gi.repository import GLib, Gtk, Pango
 from .provider_monitor import NAMES
 from .provider_ui import ProviderNotice
 from .status_display import status_colors
+from .config import PROVIDERS, PROVIDER_LABELS, TERMINAL_PROVIDERS
+from .target_ui_helpers import format_provider_quota_rows, format_provider_quota_extras, format_quota_summary_markup
 
 
 def update_selectable_markup(label, markup):
@@ -13,6 +15,93 @@ def update_selectable_markup(label, markup):
     label.set_markup(markup)
     if selected:
         label.select_region(start, end)
+
+
+class QuotaSummary(Gtk.Grid):
+    """All providers share quota columns; Antigravity keeps its two pool bullets."""
+    def __init__(self):
+        super().__init__(column_spacing=16, row_spacing=2)
+        self.provider_labels = {}
+        self.pool_labels = {}
+        self.window_labels = {}
+        self.extra_labels = {}
+        self.labels = []
+        row = 0
+        for provider in PROVIDERS:
+            title = self._label()
+            self.provider_labels[provider] = title
+            self.attach(title, 0, row, 3, 1)
+            row += 1
+            for group in (("Gemini", "Claude/GPT") if provider == "antigravity" else ("",)):
+                pool = self._label(wrap=False)
+                self.pool_labels[provider, group] = pool
+                self.attach(pool, 0, row, 1, 1)
+                for column, duration in enumerate((300, 10080), start=1):
+                    label = self._label()
+                    self.window_labels[provider, group, duration] = label
+                    self.attach(label, column, row, 1, 1)
+                row += 1
+            extra = self._label()
+            self.extra_labels[provider] = extra
+            self.attach(extra, 0, row, 3, 1)
+            row += 1
+        self.footer = self._label()
+        self.attach(self.footer, 0, row, 3, 1)
+        for label in self.labels:
+            label.set_no_show_all(True)
+
+    def _label(self, *, wrap=True):
+        label = Gtk.Label(xalign=0, yalign=0, selectable=True, wrap=wrap)
+        if wrap:
+            label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            label.set_width_chars(1)
+            label.set_max_width_chars(1)
+            label.set_hexpand(True)
+        self.labels.append(label)
+        return label
+
+    @staticmethod
+    def _update(label, markup):
+        update_selectable_markup(label, markup)
+        label.set_visible(bool(markup))
+
+    def update(self, *, inventory_seen, installed_providers, quotas, quota_errors,
+               quota_interval, quota_error, now=None):
+        colors = status_colors(self)
+        options = dict(inventory_seen=inventory_seen, installed_providers=installed_providers,
+            quotas=quotas, quota_errors=quota_errors, quota_interval=quota_interval,
+            quota_error=quota_error, colors=colors, now=now)
+        for provider in PROVIDERS:
+            quota = quotas.get(provider) if inventory_seen and provider in installed_providers else None
+            available = quota is not None and provider not in (*TERMINAL_PROVIDERS, "gemini", "opencode")
+            title = self.provider_labels[provider]
+            if not available:
+                self._update(title, format_quota_summary_markup(**options, providers=(provider,),
+                    include_refresh_note=False))
+                for group in (("Gemini", "Claude/GPT") if provider == "antigravity" else ("",)):
+                    self._update(self.pool_labels[provider, group], "")
+                    for duration in (300, 10080):
+                        self._update(self.window_labels[provider, group, duration], "")
+                self._update(self.extra_labels[provider], "")
+                continue
+            heading = "• <b>" + GLib.markup_escape_text(PROVIDER_LABELS[provider]) + "</b>"
+            if quota_errors.get(provider):
+                heading += f' · <span foreground="{colors["error"]}">last known quota · refresh failed</span>'
+            self._update(title, heading if provider == "antigravity" else "")
+            for group, short, weekly in format_provider_quota_rows(provider, quota, colors, now=now):
+                caption = "  • <b>" + group + "</b>" if group else heading
+                self._update(self.pool_labels[provider, group], caption)
+                self._update(self.window_labels[provider, group, 300], short)
+                self._update(self.window_labels[provider, group, 10080], weekly)
+            extra = format_provider_quota_extras(provider, quota, colors, now=now)
+            self._update(self.extra_labels[provider], extra)
+        self._update(self.footer, format_quota_summary_markup(**options, providers=()))
+
+    def get_text(self):
+        return "\n".join(label.get_text() for label in self.labels if label.get_visible())
+
+    def get_label(self):
+        return "\n".join(label.get_label() for label in self.labels if label.get_visible())
 
 
 class ProviderDetails(Gtk.Box):

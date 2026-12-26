@@ -163,22 +163,19 @@ def check():
             window._sync_quota_display()
             markup = window.quota_label.get_label()
             plain = window.quota_label.get_text()
-            expected = []
-            for label, percent in (("5-hour", primary), ("Weekly", secondary)):
+            assert "<span" not in plain
+            for duration, label, percent in ((300, "5h", primary), (10080, "Weekly", secondary)):
+                cell = window.quota_label.window_labels['codex', '', duration]
                 text = f"{label}: {max(0,100-percent):g}% left"
-                assert text in plain
+                assert text in cell.get_text()
+                foregrounds = [line for line in cell.get_layout().get_attributes().to_string().splitlines() if " foreground " in line]
                 if percent >= 85:
                     color = COLORS["error" if percent >= 100 else "warning"]
-                    assert '<span foreground="' + color + '">' + text + '</span> · resets' in markup
+                    assert '<span foreground="' + color + '">' + text + '</span> · resets' in cell.get_label()
                     pango_color = "#" + "".join(color[i:i+2]*2 for i in (1,3,5))
-                    offset = len(plain[:plain.index(text)].encode('utf-8'))
-                    expected.append(f"{offset} {offset+len(text.encode('utf-8'))} foreground {pango_color}")
+                    assert foregrounds == [f"0 {len(text.encode('utf-8'))} foreground {pango_color}"]
                 else:
-                    assert not any('<span foreground="' + color + '">' + text in markup for color in COLORS.values())
-            assert "<span" not in plain
-            attributes = window.quota_label.get_layout().get_attributes()
-            foregrounds = [line for line in attributes.to_string().splitlines() if " foreground " in line]
-            assert foregrounds == expected, (foregrounds, expected)
+                    assert not foregrounds
         window.quotas['codex'] = current_quota
         window._sync_quota_display()
         from datetime import datetime

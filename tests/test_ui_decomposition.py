@@ -250,3 +250,33 @@ def test_gtk_ui_facade_reexport_parity():
     assert target_ui.goal_row_available is tuh.goal_row_available
     assert target_ui.target_signature is tuh.target_signature
     assert target_ui.TargetPicker._goal_row_available("thread", "codex") is True
+
+
+def test_antigravity_summary_keeps_pool_order_disabled_and_missing_windows():
+    now = 1_700_000_000
+    quota = Quota('Antigravity',
+        RateWindow(25, 10080, now + 86400, 'Gemini Weekly', group='Gemini'),
+        RateWindow(10, 300, now + 3600, 'Gemini 5-hour', group='Gemini'), False,
+        additional=(RateWindow(100, 10080, now + 86400, 'Claude/GPT Weekly', group='Claude/GPT'),
+                    RateWindow(0, 300, 0, 'Claude/GPT 5-hour', group='Claude/GPT', disabled=True)))
+    rows = tuh.format_provider_quota_rows("antigravity", quota, _COLORS, now=now)
+    assert [row[0] for row in rows] == ['Gemini', 'Claude/GPT']
+    assert rows[0][1].startswith('5h: 90% left')
+    assert rows[0][2].startswith('Weekly: 75% left')
+    assert '5h: disabled' in rows[1][1] and 'weekly limit reached' in rows[1][1]
+    assert 'Weekly: 0% left' in rows[1][2]
+    missing = replace(quota, secondary=None, additional=())
+    rows = tuh.format_provider_quota_rows("antigravity", missing, _COLORS, now=now)
+    assert rows[0][1] == '5h: unavailable'
+    assert rows[1] == ('Claude/GPT', '5h: unavailable', 'Weekly: unavailable')
+
+
+@pytest.mark.parametrize('provider', ['codex', 'claude', 'muse'])
+def test_provider_summary_aligns_5h_weekly_without_relabeling_extra_windows(provider):
+    now = 1_700_000_000
+    quota = Quota('test', RateWindow(25, 10080, now + 86400), RateWindow(10, 300, now + 3600), False,
+                  additional=(RateWindow(5, 1440, now + 6000, 'Daily'),))
+    row, = tuh.format_provider_quota_rows(provider, quota, _COLORS, now=now)
+    assert row[0] == '' and row[1].startswith('5h: 90% left') and row[2].startswith('Weekly: 75% left')
+    extra = tuh.format_provider_quota_extras(provider, quota, _COLORS, now=now)
+    assert 'Daily' in extra and '95% left' in extra and '5h:' not in extra

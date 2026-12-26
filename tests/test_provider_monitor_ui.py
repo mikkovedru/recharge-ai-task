@@ -79,12 +79,12 @@ try:
     pump(w,1.2)
     assert not any(label.get_selection_bounds()[0] for label in w.monitor_tabs.pages['muse'].labels)
     click(w.monitor_tabs.get_tab_label(w.monitor_tabs.get_nth_page(0)),w)
-    assert not w.quota_label.get_selection_bounds()[0]
+    assert not w.quota_label.pool_labels['codex',''].get_selection_bounds()[0]
     pump(w,1.2)
-    assert not w.quota_label.get_selection_bounds()[0]
+    assert not w.quota_label.pool_labels['codex',''].get_selection_bounds()[0]
     # Deliberate selections remain available for copying between updates.
-    w.quota_label.select_region(0,10);pump(w)
-    assert w.quota_label.get_selection_bounds()[0]
+    w.quota_label.pool_labels['codex',''].select_region(0,10);pump(w)
+    assert w.quota_label.pool_labels['codex',''].get_selection_bounds()[0]
     for dark in (False,True):
         Gtk.Settings.get_default().set_property('gtk-theme-name','Adwaita')
         Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme',dark)

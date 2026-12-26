@@ -97,6 +97,8 @@ try:
             x,y=pos(button,w.provider_filter)
             assert x>=0 and x+button.get_allocated_width()<=w.provider_filter.get_allocated_width(),(key,x,w.provider_filter.get_allocated_width())
         for key,header in w.monitor_tabs.tab_headers.items():
+            # Reveal scrollable notebook tabs before using their real pointer coordinates.
+            w.monitor_tabs.set_current_page(list(w.monitor_tabs.pages).index(key)+1);pump(w)
             click(header,w)
             assert w.monitor_tabs.get_current_page()==list(w.monitor_tabs.pages).index(key)+1,key
             x,y=pos(header,w.monitor_tabs)

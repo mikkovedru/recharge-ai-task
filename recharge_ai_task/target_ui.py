@@ -22,7 +22,7 @@ from .resizable_editor import ResizableEditor
 from .recipient_ui import RecipientPanel
 from .provider_ui import ProviderButtons
 from .provider_monitor import provider_status
-from .provider_monitor_ui import ProviderMonitor, update_selectable_markup
+from .provider_monitor_ui import QuotaSummary, ProviderMonitor, update_selectable_markup
 from .delivery_policy import invalid_messages, clear_consumed_custom_prompts
 from .config import AppConfig, config_path, PROVIDER_LABELS, PROVIDERS, TERMINAL_PROVIDERS
 from .quota import discover_codex, fetch_quota, quota_from_snapshot
@@ -46,7 +46,6 @@ from .target_ui_helpers import (
     evaluate_custom_message_status,
     followup_outcome_level,
     format_inventory_status,
-    format_quota_summary_markup,
     format_runtime_status,
     format_selection_summary,
     format_target_row_values,
@@ -131,8 +130,7 @@ class TargetPicker(Gtk.Window):
         monitoring_header = Gtk.Box(spacing=12)
         monitoring_header.pack_start(self.monitoring_heading, True, True, 0)
         monitoring_header.pack_end(self.watch_label, False, False, 0)
-        self.quota_label = Gtk.Label(label="Quota: loading…", xalign=0, selectable=True)
-        self.quota_label.set_line_wrap(True)
+        self.quota_label = QuotaSummary()
         self.watch_button = Gtk.Button(label="Start Desktop watch")
         self.watch_button.connect("clicked", self.toggle_watch)
         self.watch_button.set_sensitive(False)
@@ -1522,16 +1520,14 @@ class TargetPicker(Gtk.Window):
         return True
 
     def _render_quota_summary(self):
-        markup = format_quota_summary_markup(
+        self.quota_label.update(
             inventory_seen=self.inventory_seen,
             installed_providers=self.installed_providers,
             quotas=self.quotas,
             quota_errors=self.quota_errors,
             quota_interval=self.quota_interval,
             quota_error=self.quota_error,
-            colors=status_colors(self.quota_label),
         )
-        update_selectable_markup(self.quota_label, markup)
 
     def _apply_provider_config(self, config):
         self.config = config
