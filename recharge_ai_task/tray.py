@@ -429,7 +429,7 @@ class TrayApp:
                 self._picker.hide()
                 return False
             if self._picker is None or self._picker.closed:
-                self._picker = TargetPicker(quit_on_close=False)
+                self._picker = TargetPicker(quit_on_close=False, quit_app=lambda: self.exit_app(self._icon))
                 self._picker.show_all()
             self._picker.show()
             self._picker.present()

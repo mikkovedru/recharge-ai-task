@@ -64,8 +64,9 @@ from .target_ui_helpers import (
 
 
 class TargetPicker(Gtk.Window):
-    def __init__(self, *, quit_on_close=True):
+    def __init__(self, *, quit_on_close=True, quit_app=None):
         self.quit_on_close = quit_on_close
+        self.quit_app = quit_app
         super().__init__(title="Recharge AI-task")
         set_window_icon(self)
         install_readability(self)
@@ -240,6 +241,9 @@ class TargetPicker(Gtk.Window):
         self.quota_button.connect("clicked", self.refresh_quota)
         self.settings_button = Gtk.Button(label="Settings…")
         self.settings_button.connect("clicked", self.settings)
+        self.quit_button = Gtk.Button(label="Quit Recharge")
+        self.quit_button.set_tooltip_text("Quit Recharge completely, including the tray and monitoring")
+        self.quit_button.connect("clicked", self._quit_app)
         self.quota_button.set_halign(Gtk.Align.START)
         self.timeline_button = Gtk.Button(label="Timeline")
         self.timeline_button.set_image(Gtk.Image.new_from_icon_name("document-open-recent-symbolic", Gtk.IconSize.BUTTON))
@@ -271,6 +275,7 @@ class TargetPicker(Gtk.Window):
         self.brand_area.set_valign(Gtk.Align.START)
         self.brand_area.pack_start(self.logo_link, False, False, 0)
         self.brand_area.pack_start(self.settings_button, False, False, 0)
+        self.brand_area.pack_start(self.quit_button, False, False, 0)
         views_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         views_column.set_valign(Gtk.Align.START)
         views_column.pack_start(self.timeline_button, False, False, 0)
@@ -1021,6 +1026,12 @@ class TargetPicker(Gtk.Window):
         if hasattr(self, "recipient_panel"):
             self.recipient_panel.render(saved, only_changed=only_changed, _refresh_storage=(only_changed and _refresh_storage))
         self._render_runtime(saved)
+
+    def _quit_app(self, *_):
+        if self.quit_app is not None:
+            self.quit_app()
+        else:
+            self.destroy()
 
     def _destroy(self, *_):
         self.window_layout.close()
