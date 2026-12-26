@@ -499,6 +499,9 @@ class RecipientPanel(Gtk.Box):
         self.followup_tab.pack_start(self.followup_list_header, False, False, 0)
 
         self.followup_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        # The scroller opts out of show_all while empty. Its list must still
+        # be visible when the scroller is later enabled for stored messages.
+        self.followup_list.show()
         self.followup_empty_label = wrapped("No queued follow-ups yet. Add a message or goal below to send automatically after current work finishes.")
         self.followup_empty_label.set_margin_start(6)
         self.followup_empty_label.set_margin_end(6)

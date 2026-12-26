@@ -76,3 +76,7 @@ If the Codex daemon is offline or rejects `thread/queue/add` as unsupported (`Me
 - [Unified provider discovery and recovery](../architecture/2026-11-07_unified-provider-chats.md)
 - [New chat creation](../architecture/2026-12-01_new-chat-creation.md)
 - [2026-12-07 provider audit and fixes](../investigations/2026-12-07_provider-audit-and-fixes.md)
+
+## Queued-sequence visibility correction
+
+The queued-sequence scroller is deliberately excluded from `show_all()` while empty. Its `Gtk.ListBox` must be shown independently during construction. Otherwise making the populated scroller visible leaves its child list hidden: stored items and card previews exist, but the Queued next tab and Manage show no message rows. The list is now shown explicitly; empty-state visibility remains controlled by the parent scroller. A native regression verifies mapped rows, saved text, correct chat scope and the visible sequence after an actual pointer click on Manage.

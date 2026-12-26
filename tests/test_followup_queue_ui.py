@@ -49,6 +49,7 @@ target_ui.discover_targets = lambda: Inventory(
     providers=("codex", "antigravity", "claude"),
     installed_providers=("codex", "antigravity", "claude"),
 )
+target_ui.fetch_antigravity_quota=lambda _:Quota('fixture',RateWindow(10,300,9999999999),None,False)
 w = make()
 p = w.recipient_panel
 try:
@@ -424,4 +425,34 @@ try:
     assert fq.get_followup(dispatching_item.id) is not None
 finally:
     w.destroy()
+''')
+
+
+def test_queued_sequence_and_manage_show_saved_messages_in_the_selected_chat():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+first=fq.add_followup(a,kind='message',text='First saved queued message',trigger='after_turn')
+second=fq.add_followup(b,kind='message',text='Second chat queued message',trigger='after_turn')
+w=make();p=w.recipient_panel
+try:
+    def texts(widget):
+        if isinstance(widget,Gtk.Label):return widget.get_text()
+        return '\n'.join(texts(child) for child in widget.get_children()) if isinstance(widget,Gtk.Container) else ''
+    p.select_recipient(a.key);p.editor_tabs.set_current_page(1);pump(w)
+    assert p.followup_list.get_visible() and p.followup_list.get_mapped(), 'Queued sequence list is hidden'
+    assert first.id in p.followup_item_rows
+    assert p.followup_item_rows[first.id].get_mapped()
+    assert 'First saved queued message' in texts(p.followup_list)
+    # Manage must route to that card's chat and display its saved sequence.
+    p.editor_tabs.set_current_page(0);pump(w)
+    adjustment=p.list_scroller.get_vadjustment()
+    adjustment.set_value(pos(p.rows[b.key],p.list_container)[1]);pump(w)
+    click(p.rows[b.key].followup_manage,w);pump(w)
+    assert p.selected_key==b.key and p.editor_tabs.get_current_page()==1
+    assert second.id in p.followup_item_rows and p.followup_item_rows[second.id].get_mapped()
+    assert 'Second chat queued message' in texts(p.followup_list)
+    assert 'First saved queued message' not in texts(p.followup_list)
+    y=pos(p.followup_item_rows[second.id],p.editor_scroller)[1]
+    assert y<p.editor_scroller.get_allocated_height() and y+p.followup_item_rows[second.id].get_allocated_height()>0, ('Manage scrolled away from the sequence',y)
+finally:w.destroy()
 ''')
