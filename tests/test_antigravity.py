@@ -1062,7 +1062,9 @@ def test_antigravity_desktop_acp_errors_concurrency_and_active_tab_routing(tmp_p
 
 
 def test_antigravity_desktop_window_uses_mod_enter_and_logs_red_error_when_unsent(tmp_path, monkeypatch):
-    from recharge_ai_task import activity, target_delivery
+    from recharge_ai_task import activity, target_delivery, wayland_input
+
+    monkeypatch.setattr(wayland_input, "verify_focused_composer", lambda *_args, **_kwargs: None)
 
     app_home = tmp_path / "antigravity"
     desktop_cfg = tmp_path / "antigravity-desktop"

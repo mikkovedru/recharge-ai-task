@@ -606,6 +606,8 @@ def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None
     current = {w.key: w for w in windows}.get(target.key)
     if target.pid is None or current is None or current.pid != target.pid:
         raise ProviderUnavailable("Selected window closed or its ID was reused; refresh targets")
+    if target.provider == "antigravity" and current.title != target.title:
+        raise ProviderUnavailable("The selected Antigravity window changed chats; refresh targets")
     shortcut = _window_submit_shortcut(target) if submit_shortcut is None else submit_shortcut
     if sys.platform == "win32":
         import ctypes
@@ -631,10 +633,21 @@ def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None
             if active != target.id:
                 raise SessionBusy("Focus moved away from the selected AI window")
         check_focus()
+        if target.provider == "antigravity":
+            from .wayland_input import verify_focused_composer
+            try:
+                verify_focused_composer(current, focus_if_needed=True)
+            except Exception as exc:
+                raise ProviderUnavailable(f"Cannot verify the focused empty Antigravity composer: {exc}") from exc
         try:
             subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "5", "--", text], check=True, timeout=CODEX_IPC_TIMEOUTS.completion)
             if key_delay > 0:
                 time.sleep(max(key_delay, 0.25))
+            if target.provider == "antigravity":
+                try:
+                    verify_focused_composer(current, expected_text=text)
+                except Exception as exc:
+                    raise DeliveryUncertain(f"Cannot verify the Antigravity composer after entering text: {exc}") from exc
             _press_window_submit(target, shortcut, enter_presses, key_delay, check_focus=check_focus)
         except (OSError, subprocess.SubprocessError, SessionBusy, RuntimeError) as exc:
             raise DeliveryUncertain("Window input may have been entered; check its composer before retrying manually") from exc

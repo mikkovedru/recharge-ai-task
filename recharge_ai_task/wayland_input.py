@@ -81,6 +81,49 @@ def nodes(frame):
         pending.extend((child, depth + 1) for child in node)
 
 
+def verify_focused_composer(target, *, expected_text="", focus_if_needed=False):
+    """Verify a specific X11 chat composer, optionally focusing it before input."""
+    from .scoped_accessibility import ApplicationBus, AccessibilityUnavailable
+    from gi.repository import Atspi
+
+    if target.pid is None:
+        raise RuntimeError("The selected window has no verified process")
+    try:
+        connection = ApplicationBus()
+    except AccessibilityUnavailable as exc:
+        raise RuntimeError("Antigravity native accessibility is unavailable for the selected window") from exc
+    with closing(connection) as bus:
+        try:
+            selected = [frame for frame in frames(bus, target.pid) if frame.name == target.title]
+        except AccessibilityUnavailable as exc:
+            raise RuntimeError("Antigravity native accessibility is unavailable for the selected window") from exc
+        if len(selected) != 1:
+            raise RuntimeError("The selected window's accessibility frame is unavailable or ambiguous")
+        composers = []
+        for node in nodes(selected[0]):
+            state = node.getState()
+            if (state.contains(Atspi.StateType.SHOWING)
+                    and state.contains(Atspi.StateType.EDITABLE)
+                    and state.contains(Atspi.StateType.ENABLED)
+                    and node.getRoleName().strip().casefold() in {"combo box", "combobox"}
+                    and node.name.strip().casefold() == "message input"
+                    and "org.a11y.atspi.EditableText" in node.get_interfaces()):
+                composers.append(node)
+        if len(composers) != 1:
+            raise RuntimeError("The selected window needs one identified accessible chat composer")
+        composer = composers[0]
+        if composer.get_text() != expected_text:
+            raise RuntimeError("The selected composer text does not match the expected draft")
+        if focus_if_needed and not composer.getState().contains(Atspi.StateType.FOCUSED):
+            if ("org.a11y.atspi.Component" not in composer.get_interfaces()
+                    or not composer.queryComponent().grabFocus()):
+                raise RuntimeError("The selected composer refused focus")
+        if not composer.getState().contains(Atspi.StateType.FOCUSED):
+            raise RuntimeError("The selected composer is not focused")
+        if composer.get_text() != expected_text:
+            raise RuntimeError("The selected composer text does not match the expected draft")
+
+
 def send_window(target, text):
     from .scoped_accessibility import ApplicationBus
     from gi.repository import Atspi

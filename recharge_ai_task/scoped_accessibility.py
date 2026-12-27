@@ -258,6 +258,9 @@ class Accessible:
         values = self.call("org.a11y.atspi.Component", "GetExtents", "(u)", (int(coordinates),))[0]
         return SimpleNamespace(**dict(zip(("x", "y", "width", "height"), values)))
 
+    def grabFocus(self):
+        return self.call("org.a11y.atspi.Component", "GrabFocus")[0]
+
     def scrollTo(self, location):
         return self.call("org.a11y.atspi.Component", "ScrollTo", "(u)", (int(location),))[0]
 

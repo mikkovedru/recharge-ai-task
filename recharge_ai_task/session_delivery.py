@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -446,8 +447,16 @@ def _continue_antigravity_acp(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOU
 
 def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1, key_delay=0.12, verify_timeout=HEADLESS_SESSION_TIMEOUTS.verification):
     from .antigravity import antigravity_send_shortcut
+    from .session_catalog import _read_antigravity_sessions
     from .target_delivery import _press_window_submit, _send_window
 
+    prefix = re.sub(r"(?:\.{3}|…)\s*$", "", win.title.strip()).strip()
+    sessions = _read_antigravity_sessions(fresh.instance, desktop=True)
+    matching = [item for item in sessions if item.status == "Open in Antigravity Desktop"
+                and prefix and item.title.startswith(prefix)]
+    if (not prefix or prefix.lower() == "antigravity" or len(matching) != 1
+            or matching[0].id != fresh.id):
+        raise ProviderUnavailable("Cannot verify the exact active Antigravity chat for this window")
     before = _antigravity_delivery_snapshot(fresh.endpoint, fresh.instance, fresh.id)
     configured = antigravity_send_shortcut()
     if getattr(_send_window, "__module__", "") == "recharge_ai_task.target_delivery":
@@ -491,7 +500,6 @@ def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1,
 def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12, verify_timeout=HEADLESS_SESSION_TIMEOUTS.verification):
     from .antigravity import antigravity_app_home, match_window_session
     from .session_catalog import _read_antigravity_sessions
-    from .target_delivery import _send_window
 
     matched = None
     try:
@@ -505,8 +513,7 @@ def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12,
             win, matched, message,
             enter_presses=enter_presses, key_delay=key_delay, verify_timeout=verify_timeout,
         )
-    _send_window(win, message, enter_presses, key_delay)
-    return "Signal accepted"
+    raise ProviderUnavailable("Cannot verify the exact active Antigravity chat for this window")
 
 
 def _deliver_antigravity_desktop(fresh, message, *, manual=False, enter_presses=1, key_delay=0.12, timeout=HEADLESS_SESSION_TIMEOUTS.admission):
