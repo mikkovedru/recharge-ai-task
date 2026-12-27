@@ -363,14 +363,6 @@ class RecipientPanel(Gtk.Box):
         self.list_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.list_scroller.set_size_request(250, 60)
         self.list_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.targets_group_header = Gtk.Box(spacing=6)
-        self.targets_group_header.get_style_context().add_class("targets-group-header")
-        targets_group_label = Gtk.Label(xalign=0)
-        targets_group_label.set_markup("<b>Chats &amp; targets</b>")
-        self.targets_group_header.pack_start(targets_group_label, True, True, 0)
-        self.targets_group_header.show_all()
-        self.targets_group_header.set_no_show_all(True)
-        self.targets_group_header.hide()
         self.ping_group = PingGroupSection(
             get_provider_filter=lambda: self.provider_filter.get_active_id(),
             get_quota=lambda provider: self.picker.quotas.get(provider),
@@ -383,11 +375,24 @@ class RecipientPanel(Gtk.Box):
         self._ping_providers_sig = ()
         self.empty_label = Gtk.Label(label="No targets for this provider", margin=12, wrap=True)
         self.empty_label.set_no_show_all(True)
-        self.list_container.pack_start(self.targets_group_header, False, False, 0)
+        self.quota_empty_label = Gtk.Label(label="No quota pings for this provider", margin=12, wrap=True)
+        self.quota_empty_label.set_no_show_all(True)
         self.list_container.pack_start(self.list, False, False, 0)
-        self.list_container.pack_start(self.ping_group, False, False, 0)
         self.list_container.pack_start(self.empty_label, False, False, 0)
         self.list_scroller.add(self.list_container)
+        self.ping_scroller = Gtk.ScrolledWindow()
+        self.ping_scroller.set_shadow_type(Gtk.ShadowType.IN)
+        self.ping_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.ping_scroller.set_size_request(250, 60)
+        self.ping_scroller.add(self.ping_group)
+        self.ping_group.show()
+        self.ping_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.ping_page.pack_start(self.ping_scroller, True, True, 0)
+        self.ping_page.pack_start(self.quota_empty_label, False, False, 0)
+        self.target_subtabs = Gtk.Notebook()
+        self.target_subtabs.set_scrollable(False)
+        self.target_subtabs.set_show_border(True)
+        self.target_subtabs.get_accessible().set_name("Targets and actions sections")
         self.editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=4)
         self.actions = actions
@@ -641,7 +646,15 @@ class RecipientPanel(Gtk.Box):
         self.split.connect("button-press-event", self._recipient_pane_press)
         self.split.connect("key-press-event", self._recipient_pane_key)
         self.editor_tabs.connect("switch-page", self._recipient_tab_changed)
-        self.pack_start(self.split, True, True, 0)
+        self.chat_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.chat_page.pack_start(self.split, True, True, 0)
+        chats_label = Gtk.Label(label="Chats & targets")
+        pings_label = Gtk.Label(label="Quota pings")
+        chats_label.get_accessible().set_name("Chats and targets")
+        pings_label.get_accessible().set_name("Quota pings")
+        self.target_subtabs.append_page(self.chat_page, chats_label)
+        self.target_subtabs.append_page(self.ping_page, pings_label)
+        self.pack_start(self.target_subtabs, True, True, 0)
         self.ping_group.refresh()
         self._ping_providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
         self._sync_list_chrome()
@@ -1093,9 +1106,20 @@ class RecipientPanel(Gtk.Box):
     def _sync_list_chrome(self):
         has_pings = hasattr(self, "ping_group") and self.ping_group.has_visible_pings()
         has_rows = bool(self._visible_rows())
-        if hasattr(self, "targets_group_header"):
-            self.targets_group_header.set_visible(has_pings)
-        self.empty_label.set_visible((not has_rows) and (not has_pings))
+        self.empty_label.set_visible(not has_rows)
+        if hasattr(self, "quota_empty_label"):
+            self.quota_empty_label.set_visible(not has_pings)
+
+    def show_chat_tab(self):
+        """Show Chats & targets after an explicit chat action."""
+        self.target_subtabs.set_current_page(0)
+
+    def show_quota_pings_tab(self):
+        """Show Quota pings after an explicit ping action."""
+        self.target_subtabs.set_current_page(1)
+
+    def chat_tab_active(self):
+        return self.target_subtabs.get_current_page() == 0
 
     def _pings_changed(self):
         self._ping_providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
@@ -1295,9 +1319,11 @@ class RecipientPanel(Gtk.Box):
         if not self.updating:
             self.picker.remove_recipient(row.key)
 
-    def select_recipient(self, key, *, preserve_selection=False):
+    def select_recipient(self, key, *, preserve_selection=False, open_chat=True):
         if self.updating:
             return
+        if open_chat:
+            self.show_chat_tab()
         self.updating = True
         self.selection_initialized = True
         try:
@@ -1549,6 +1575,7 @@ class RecipientPanel(Gtk.Box):
             self.picker._message(str(exc), "error")
 
     def _open_followup_tab(self, key):
+        self.show_chat_tab()
         self.select_recipient(key)
         self.editor_tabs.set_current_page(1)
         if self.followup_composer.get_sensitive():

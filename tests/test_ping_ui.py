@@ -62,9 +62,8 @@ try:
     assert w.new_ping_button.get_always_show_image()
     assert "(Ctrl+P)" in w.new_ping_button.get_tooltip_text()
 
-    # With 0 pings, ping group and Chats & targets header stay hidden.
+    # An empty ping page retains its own empty state.
     assert not w.recipient_panel.ping_group.get_visible()
-    assert not w.recipient_panel.targets_group_header.get_visible()
 
     # Ctrl+P opens PingDialog via keyboard accelerator.
     w.set_accept_focus(True); w.set_focus_on_map(True); pump(w)
@@ -233,17 +232,13 @@ try:
     assert once.provider == "antigravity" and once.quota_group == "Claude/GPT"
     assert once.once_at == f"{tomorrow} 14:30" and once.message == "ping!"
 
-    # Verify layout order inside list_container:
-    # targets_group_header -> list -> ping_group -> empty_label
-    container_children = p.list_container.get_children()
-    assert container_children.index(p.targets_group_header) < container_children.index(p.list) < container_children.index(p.ping_group)
-    assert p.targets_group_header.get_visible()
-    assert p.ping_group.get_visible()
+    # Pings and chats have independent pages under the shared provider filter.
+    assert p.target_subtabs.get_current_page() == 1
+    assert p.ping_group.get_visible() and p.ping_scroller.get_mapped()
+    assert not p.split.get_mapped()
     assert not p.empty_label.get_visible()
     assert len(p.ping_group.rows) == 5
-    # Verify existing target rows are untouched.
     assert set(p.rows) == {a.key, b.key}
-    assert pos(p.targets_group_header, p.list_container)[1] < pos(p.list, p.list_container)[1] < pos(p.ping_group, p.list_container)[1]
     assert "5 on" in p.ping_group.count_label.get_text()
 finally:
     w.destroy()
@@ -349,6 +344,7 @@ p1 = store.save(PingConfig(id="p1", provider="codex", label="Alpha", mode="auto_
 p2 = store.save(PingConfig(id="p2", provider="codex", label="Beta", mode="auto_5h", enabled=True))
 
 w = make(); panel = w.recipient_panel; group = panel.ping_group
+panel.show_quota_pings_tab();pump(w)
 try:
     assert set(group.rows) == {"p1", "p2"}
     assert group.bulk_toggle_button.get_visible()
@@ -453,12 +449,12 @@ try:
     xid = str(w.get_window().get_xid())
     subprocess.run(["xdotool", "windowactivate", "--sync", xid], check=True, timeout=5)
     pump(w)
-    va = panel.list_scroller.get_vadjustment()
+    va = panel.ping_scroller.get_vadjustment()
     va.set_value(max(0.0, va.get_upper() - va.get_page_size()))
     pump(w)
     x, y = pos(del_btn, w)
-    sy = panel.list_scroller.translate_coordinates(w, 0, 0)[1]
-    sh = panel.list_scroller.get_allocated_height()
+    sy = panel.ping_scroller.translate_coordinates(w, 0, 0)[1]
+    sh = panel.ping_scroller.get_allocated_height()
     assert sy <= y and y + del_btn.get_allocated_height() <= sy + sh, (sy, sh, y, del_btn.get_allocated_height(), va.get_value(), va.get_upper(), va.get_page_size())
     subprocess.run(["xdotool", "mousemove", "--window", xid, "10", "10"], check=True, timeout=5)
     pump(w, .05)
@@ -489,19 +485,17 @@ try:
     # All filter: both chats and both pings visible.
     assert len(p._visible_rows()) == 2
     assert [x.id for x in group.visible_pings()] == ["cx1", "gm1"]
-    assert p.targets_group_header.get_visible()
     assert group.get_visible()
     assert not p.empty_label.get_visible()
     # Gemini provider filter button is visible because it has a ping.
     assert p.provider_filter.buttons["gemini"].get_parent().get_visible()
 
-    # Filter to Gemini (0 chat targets, 1 ping): empty_label stays HIDDEN.
+    # Filter to Gemini (0 chat targets, 1 ping): the chat page shows its empty state.
     click(p.provider_filter.buttons["gemini"], w)
     assert len(p._visible_rows()) == 0
     assert [x.id for x in group.visible_pings()] == ["gm1"]
-    assert p.targets_group_header.get_visible()
     assert group.get_visible()
-    assert not p.empty_label.get_visible()
+    assert p.empty_label.get_visible()
 
     # Filter to Codex (2 chat targets, 1 ping): only Codex ping shown.
     click(p.provider_filter.buttons["codex"], w)
@@ -514,7 +508,6 @@ try:
     assert group.delete_ping("cx1", confirm=False)
     pump(w)
     assert not group.get_visible()
-    assert not p.targets_group_header.get_visible()
     assert not p.empty_label.get_visible()
 
     # Also test main provider filter sets default provider for new_ping.
@@ -805,8 +798,9 @@ store=PingStore()
 for key in ('first','second'):
     store.save(PingConfig(id=key,provider='codex',label=key))
 w=make();panel=w.recipient_panel;group=panel.ping_group
+panel.show_quota_pings_tab();pump(w)
 try:
-    panel.select_recipient(a.key);pump(w)
+    panel.select_recipient(a.key);panel.show_quota_pings_tab();pump(w)
     selected_before=set(panel.selected_keys)
     targets_before=dict(w.selected)
     calls=[]
@@ -814,7 +808,7 @@ try:
     group.delete_ping=lambda *args,**kwargs:calls.append(('delete',args))
     group.ping_now=lambda *args,**kwargs:calls.append(('ping',args))
     row=group.rows['first'];other=group.rows['second']
-    adjustment=w.recipient_panel.list_scroller.get_vadjustment()
+    adjustment=w.recipient_panel.ping_scroller.get_vadjustment()
     adjustment.set_value(adjustment.get_upper()-adjustment.get_page_size());pump(w)
     w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
     xid=str(w.get_window().get_xid())
@@ -859,17 +853,18 @@ for key in ('collapse-a','collapse-b'):
     store.save(PingConfig(id=key,provider='codex',label=key))
 ping_delivery.send_ping=lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('Collapse sent a ping'))
 w=make();panel=w.recipient_panel;group=panel.ping_group
+panel.show_quota_pings_tab();pump(w)
 try:
     def reveal_header():
-        adjustment=panel.list_scroller.get_vadjustment()
-        adjustment.set_value(pos(group.header_bar,panel.list_container)[1]);pump(w)
+        adjustment=panel.ping_scroller.get_vadjustment()
+        adjustment.set_value(pos(group.header_bar,group)[1]);pump(w)
     reveal_header()
-    initial_height=group.get_allocated_height()
+    initial_height=group.list_revealer.get_allocated_height()
     assert group.expanded and group.list_revealer.get_child_revealed()
     assert 'Collapse' in group.header_toggle_button.get_tooltip_text()
     click(group.header_title,w);pump(w,.3)
     assert not group.expanded and not group.list_revealer.get_child_revealed()
-    assert group.get_allocated_height()<initial_height-30
+    assert group.list_revealer.get_allocated_height()<initial_height-30
     assert group.header_disclosure.get_icon_name()[0]=='pan-end-symbolic'
     assert group.header_toggle_button.get_accessible().get_name()=='Expand quota pings'
     assert all(p.enabled and p.ping_count==0 for p in store.list_pings())
@@ -900,6 +895,7 @@ def test_ping_toggle_and_delete_hover_feedback_in_light_and_dark():
     run_ui(r'''
 store=PingStore();store.save(PingConfig(id='hover',provider='codex',label='Hover feedback'))
 w=make();group=w.recipient_panel.ping_group
+w.recipient_panel.show_quota_pings_tab();pump(w)
 try:
     w.set_accept_focus(True);w.set_focus_on_map(True);pump(w)
     xid=str(w.get_window().get_xid())
@@ -920,7 +916,7 @@ try:
         for enabled in (True,False):
             row=group.rows['hover']
             (row.on_button if enabled else row.pause_button).clicked();pump(w)
-            adjustment=w.recipient_panel.list_scroller.get_vadjustment()
+            adjustment=w.recipient_panel.ping_scroller.get_vadjustment()
             adjustment.set_value(adjustment.get_upper()-adjustment.get_page_size());pump(w)
             for button in (row.on_button,row.pause_button,row.delete_button):
                 leave();before=background(button)

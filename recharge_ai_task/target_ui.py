@@ -298,10 +298,16 @@ class TargetPicker(Gtk.Window):
         self.search.connect("search-changed", lambda _: self.filtered.refilter())
         search_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         filter_toolbar = Gtk.Box(spacing=10)
+        self.filter_toolbar = filter_toolbar
+        self.search_row = search_row
+        self._compact_filter_layout = False
+        self._filter_layout_pending = False
         search_row.pack_start(filter_toolbar, False, False, 0)
         self.provider_filter = ProviderButtons(active=self.config.chat_provider_filter,
             purpose="")
         filter_box = Gtk.Box(spacing=6, margin=4)
+        self.filter_box = filter_box
+        self.provider_scroll = None
         filter_label = Gtk.Label.new_with_mnemonic("_Provider:")
         filter_label.set_mnemonic_widget(self.provider_filter.buttons[self.provider_filter.get_active_id()])
         filter_box.pack_start(filter_label, False, False, 0)
@@ -320,6 +326,7 @@ class TargetPicker(Gtk.Window):
         self.filtered = self.store.filter_new()
         self.filtered.set_visible_func(self._visible)
         self.provider_filter.connect("changed", self._provider_filter_changed)
+        self.provider_filter.connect("changed", self._schedule_active_provider_scroll)
         self.table = Gtk.TreeView(model=self.filtered)
         self._selection_pending = False
         self.table.get_selection().connect("changed", self._queue_selection_sync)
@@ -528,8 +535,10 @@ class TargetPicker(Gtk.Window):
         self.recipient_frame.get_accessible().set_name("Target actions and overrides")
         self.recipient_frame.add(self.recipient_panel)
         self.main_split = self.window_layout.pane("targets", self.list_area, self.message_area, position=.50)
-        self.main_split.child_set_property(self.list_area, "shrink", False)
+        # Permit the window to contract while retaining a usable divider range.
+        self.main_split.child_set_property(self.list_area, "shrink", True)
         self.main_split.child_set_property(self.message_area, "shrink", False)
+        self.main_split.connect("notify::position", self._clamp_main_split)
         self.left_workspace = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.left_workspace.pack_start(self.main_split, True, True, 0)
         self.right_workspace = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -552,6 +561,7 @@ class TargetPicker(Gtk.Window):
         self.default_editor.set_valign(Gtk.Align.FILL)
         self.connect("delete-event", lambda *_: self.busy)
         self.connect("destroy", self._destroy)
+        self.connect("size-allocate", self._schedule_filter_layout)
         self._timers = [GLib.timeout_add_seconds(2, self.poll_runtime),
                         GLib.timeout_add_seconds(1, self.render_quota),
                         GLib.timeout_add_seconds(15, self.refresh_statuses)]
@@ -601,6 +611,79 @@ class TargetPicker(Gtk.Window):
     @staticmethod
     def _wrap_button_label(button):
         wrap_button_label(button)
+
+    def _schedule_filter_layout(self, *_):
+        if not self._filter_layout_pending:
+            self._filter_layout_pending = True
+            GLib.idle_add(self._update_filter_layout)
+
+    def _update_filter_layout(self):
+        self._filter_layout_pending = False
+        if self.closed:
+            return False
+        compact = self.get_allocated_height() <= 800
+        if compact == self._compact_filter_layout:
+            return False
+        focus = self.get_focus()
+        self._compact_filter_layout = compact
+        if compact:
+            self.search_row.remove(self.search)
+            self.search.set_size_request(100, -1)
+            self.filter_toolbar.pack_start(self.search, True, True, 0)
+            self.filter_toolbar.reorder_child(self.search, 1)
+            self.filter_box.remove(self.provider_filter)
+            self.provider_filter.set_min_children_per_line(len(self.provider_filter.buttons))
+            self.provider_scroll = Gtk.ScrolledWindow()
+            self.provider_scroll.set_overlay_scrolling(False)
+            self.provider_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            self.provider_scroll.set_size_request(110, -1)
+            self.provider_scroll.add(self.provider_filter)
+            self.filter_box.pack_start(self.provider_scroll, False, False, 0)
+            self.provider_scroll.show_all()
+            self.list_area.set_spacing(4)
+            self._schedule_active_provider_scroll()
+        else:
+            self.filter_toolbar.remove(self.search)
+            self.search.set_size_request(-1, -1)
+            self.search_row.pack_start(self.search, True, True, 0)
+            viewport = self.provider_scroll.get_child()
+            viewport.remove(self.provider_filter)
+            self.filter_box.remove(self.provider_scroll)
+            self.provider_scroll.destroy()
+            self.provider_scroll = None
+            self.provider_filter.set_min_children_per_line(4)
+            self.filter_box.pack_start(self.provider_filter, False, False, 0)
+            self.list_area.set_spacing(6)
+        self.search.show()
+        self.provider_filter.show()
+        if focus is not None and (focus is self.search or focus.is_ancestor(self.provider_filter)):
+            focus.grab_focus()
+        return False
+
+    def _schedule_active_provider_scroll(self, *_):
+        def show_active():
+            if self.closed or self.provider_scroll is None:
+                return False
+            button = self.provider_filter.buttons[self.provider_filter.get_active_id()]
+            point = button.translate_coordinates(self.provider_filter, 0, 0)
+            if point is not None:
+                self.provider_scroll.get_hadjustment().clamp_page(point[0], point[0] + button.get_allocated_width())
+            return False
+        GLib.idle_add(show_active)
+
+    def _clamp_main_split(self, pane, *_):
+        extent = pane.get_allocated_height()
+        if extent <= 1:
+            return
+        width = max(1, pane.get_allocated_width())
+        list_min = self.list_area.get_preferred_height_for_width(width)[0]
+        message_min = self.message_area.get_preferred_height_for_width(width)[0]
+        handle = max(0, extent - self.list_area.get_allocated_height() - self.message_area.get_allocated_height())
+        upper = max(0, extent - message_min - handle)
+        lower = min(list_min, upper)
+        position = max(lower, min(pane.get_position(), upper))
+        if pane.get_position() != position:
+            pane.set_position(position)
 
     def _resize_default_message(self, editor):
         # Consume spare log space first; enlarge the lower panel when necessary.
@@ -930,6 +1013,7 @@ class TargetPicker(Gtk.Window):
 
     def _add_recipient(self, _table, path, _column):
         if not self.busy:
+            self.recipient_panel.show_chat_tab()
             row = self.filtered[path]
             target = self.targets[row[17]]
             if target.key in self.selected:
@@ -939,7 +1023,7 @@ class TargetPicker(Gtk.Window):
                 self.recipient_panel.select_recipient(target.key)
 
     def remove_recipient(self, key):
-        if self.busy or key not in self.selected:
+        if self.busy or key not in self.selected or not self.recipient_panel.chat_tab_active():
             return
         from .followup_store import clear_target_queue, list_followups, STOP_TRACKING_STATUSES
         target = self.selected[key]
@@ -1777,7 +1861,7 @@ class TargetPicker(Gtk.Window):
             target = self._row_target()
         except ValueError:
             return
-        self.recipient_panel.select_recipient(target.key, preserve_selection=True)
+        self.recipient_panel.select_recipient(target.key, preserve_selection=True, open_chat=False)
 
     def _update_recipient_transfer(self):
         if not hasattr(self, "recipient_panel"):
@@ -1802,7 +1886,7 @@ class TargetPicker(Gtk.Window):
         button.set_sensitive(not self.busy)
 
     def transfer_recipient(self, *_):
-        if self.busy:
+        if self.busy or not self.recipient_panel.chat_tab_active():
             return
         try:
             target = self._row_target()
@@ -1847,6 +1931,7 @@ class TargetPicker(Gtk.Window):
 
     def open_row(self, *_):
         try:
+            self.recipient_panel.show_chat_tab()
             target = self._row_target()
             self._work(lambda: open_target(target), lambda _: self._message("Chat opened. Refresh to update the list.", provider=target.provider), provider=target.provider)
         except Exception as exc:
@@ -1854,6 +1939,7 @@ class TargetPicker(Gtk.Window):
 
     def new_chat(self, *_):
         from .new_chat_ui import NewChatDialog
+        self.recipient_panel.show_chat_tab()
         existing = getattr(self, "new_chat_dialog", None)
         if existing is not None and not existing.closed:
             existing.present()
@@ -1883,6 +1969,7 @@ class TargetPicker(Gtk.Window):
 
     def new_ping(self, *_, ping=None):
         from .ping_ui import PingDialog
+        self.recipient_panel.show_quota_pings_tab()
         existing = getattr(self, "ping_dialog", None)
         if existing is not None and not existing.closed:
             if ping is None and not existing.editing:
@@ -2039,6 +2126,8 @@ class TargetPicker(Gtk.Window):
         return True
 
     def send(self, *_):
+        if not self.recipient_panel.chat_tab_active():
+            return
         if not any(any(t.signal_actions()) for t in self.selected.values()):
             self._message("Enable at least one target action before sending.", "warning")
             return
