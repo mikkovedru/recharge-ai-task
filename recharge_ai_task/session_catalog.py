@@ -167,6 +167,44 @@ def _antigravity_status(value):
     return status_label(_ANTIGRAVITY_STATUS_MAP.get(value, TaskStatus.SAVED))
 
 
+def _antigravity_running_parents(rows, archived_ids=()):
+    """Return parents with an explicitly running, non-archived descendant.
+
+    Antigravity can leave a parent run idle while its subagent conversations
+    continue. Only the native RUNNING lifecycle value counts as live work.
+    Malformed relations and cycles are ignored.
+    """
+    by_id = {}
+    for row in rows:
+        cid = row.get("conversation_id")
+        if not isinstance(cid, str) or row.get("killed") or cid in archived_ids:
+            continue
+        try:
+            uuid.UUID(cid)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        by_id[cid] = row
+
+    running_parents = set()
+    for cid, row in by_id.items():
+        if row.get("status") != "CASCADE_RUN_STATUS_RUNNING":
+            continue
+        path = []
+        seen = {cid}
+        parent_id = row.get("parent_conversation_id")
+        while isinstance(parent_id, str) and parent_id:
+            if parent_id in seen:
+                path = []
+                break
+            seen.add(parent_id)
+            if parent_id not in by_id:
+                break
+            path.append(parent_id)
+            parent_id = by_id[parent_id].get("parent_conversation_id")
+        running_parents.update(path)
+    return running_parents
+
+
 def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
     from .antigravity import (
         is_presence_locked,
@@ -191,11 +229,7 @@ def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
             "workspace_uris", "status", "project_id", "source", "parent_conversation_id", "killed",
         ) if col in columns]
         query = f"SELECT {','.join(wanted)} FROM conversation_summaries"
-        params = ()
-        if conversation_id is not None:
-            query += " WHERE conversation_id=?"
-            params = (conversation_id,)
-        rows = [dict(row) for row in db.execute(query, params)]
+        rows = [dict(row) for row in db.execute(query)]
         fts_meta = {}
         try:
             fts_cols = {row[1] for row in db.execute("PRAGMA table_info(conversations_fts)")}
@@ -218,12 +252,28 @@ def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
             except OSError:
                 root_to_project[root] = proj.name
 
+    archived_ids = {cid for cid, meta in fts_meta.items() if meta.get("archived")}
+    from .antigravity import read_annotation
+    for row in rows:
+        cid = row.get("conversation_id")
+        if not isinstance(cid, str):
+            continue
+        try:
+            uuid.UUID(cid)
+        except ValueError:
+            continue
+        if read_annotation(home, cid).get("archived"):
+            archived_ids.add(cid)
+    running_parents = _antigravity_running_parents(rows, archived_ids)
+
     targets = []
     resolved_home = home.resolve()
     resolved_conv_dir = conversations_dir.resolve()
     for row in rows:
         cid = row.get("conversation_id")
         if not isinstance(cid, str):
+            continue
+        if conversation_id is not None and cid != conversation_id:
             continue
         try:
             uuid.UUID(cid)
@@ -277,6 +327,8 @@ def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
         except OSError:
             db_mtime = None
         run_status = row.get("status") or ""
+        if run_status == "CASCADE_RUN_STATUS_IDLE" and cid in running_parents:
+            run_status = "CASCADE_RUN_STATUS_RUNNING"
         if db_mtime is not None and (
             not candidates
             or run_status == "CASCADE_RUN_STATUS_RUNNING"

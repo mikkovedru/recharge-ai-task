@@ -360,6 +360,89 @@ def test_antigravity_session_discovery_filters_subagents_archived_and_symlinks(t
         session_catalog.validate_session(replace(target, endpoint=str(link)))
 
 
+def test_antigravity_idle_parent_stays_running_while_live_descendant_works(tmp_path, monkeypatch):
+    home, main_id, cwd = _make_agy_home(tmp_path, title="Parent", status="CASCADE_RUN_STATUS_IDLE")
+    child_id = str(uuid.uuid4())
+    _make_agy_home(tmp_path, cid=child_id, cwd=cwd, title="Worker", status="CASCADE_RUN_STATUS_RUNNING",
+                   parent_id=main_id)
+    finished_id = str(uuid.uuid4())
+    _make_agy_home(tmp_path, cid=finished_id, cwd=cwd, title="Finished worker",
+                   status="CASCADE_RUN_STATUS_IDLE", parent_id=main_id)
+    archived_id = str(uuid.uuid4())
+    _make_agy_home(tmp_path, cid=archived_id, cwd=cwd, title="Archived worker",
+                   status="CASCADE_RUN_STATUS_RUNNING", parent_id=main_id, archived=1)
+    _make_steps_db(home / "conversations" / f"{main_id}.db", [])
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+
+    target = next(item for item in session_catalog.discover_sessions("antigravity").targets
+                  if item.id == main_id)
+    assert target.task_status == "Running"
+    assert target.goal_status == "No goal"
+
+    # A specific-session lookup still reads child lifecycle rows from the same profile.
+    scoped = session_catalog._read_antigravity_sessions(home, conversation_id=main_id)
+    assert len(scoped) == 1 and scoped[0].task_status == "Running"
+
+
+def test_antigravity_running_parent_aggregation_ignores_killed_and_cyclic_rows():
+    root = str(uuid.uuid4())
+    worker = str(uuid.uuid4())
+    killed = str(uuid.uuid4())
+    a = str(uuid.uuid4())
+    b = str(uuid.uuid4())
+    rows = [
+        {"conversation_id": root, "parent_conversation_id": "", "status": "CASCADE_RUN_STATUS_IDLE"},
+        {"conversation_id": worker, "parent_conversation_id": root, "status": "CASCADE_RUN_STATUS_RUNNING"},
+        {"conversation_id": killed, "parent_conversation_id": root, "status": "CASCADE_RUN_STATUS_RUNNING", "killed": 1},
+        {"conversation_id": a, "parent_conversation_id": b, "status": "CASCADE_RUN_STATUS_RUNNING"},
+        {"conversation_id": b, "parent_conversation_id": a, "status": "CASCADE_RUN_STATUS_IDLE"},
+    ]
+
+    assert session_catalog._antigravity_running_parents(rows) == {root}
+    assert session_catalog._antigravity_running_parents(rows, {worker}) == set()
+
+
+def test_antigravity_running_parent_aggregation_follows_nested_active_descendant():
+    root = str(uuid.uuid4())
+    child = str(uuid.uuid4())
+    grandchild = str(uuid.uuid4())
+    rows = [
+        {"conversation_id": root, "parent_conversation_id": "", "status": "CASCADE_RUN_STATUS_IDLE"},
+        {"conversation_id": child, "parent_conversation_id": root, "status": "CASCADE_RUN_STATUS_IDLE"},
+        {"conversation_id": grandchild, "parent_conversation_id": child, "status": "CASCADE_RUN_STATUS_RUNNING"},
+    ]
+
+    assert session_catalog._antigravity_running_parents(rows) == {root, child}
+
+
+def test_antigravity_finished_and_archived_children_do_not_keep_parent_running(tmp_path, monkeypatch):
+    home, main_id, cwd = _make_agy_home(tmp_path, title="Idle parent", status="CASCADE_RUN_STATUS_IDLE")
+    _make_agy_home(tmp_path, cid=str(uuid.uuid4()), cwd=cwd, title="Finished child",
+                   status="CASCADE_RUN_STATUS_IDLE", parent_id=main_id)
+    _make_agy_home(tmp_path, cid=str(uuid.uuid4()), cwd=cwd, title="Archived child",
+                   status="CASCADE_RUN_STATUS_RUNNING", parent_id=main_id, archived=1)
+    _make_steps_db(home / "conversations" / f"{main_id}.db", [])
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+
+    target = next(item for item in session_catalog.discover_sessions("antigravity").targets
+                  if item.id == main_id)
+    assert target.task_status == "Idle"
+    assert target.goal_status == "No goal"
+
+
+def test_antigravity_running_child_does_not_replace_protected_parent_state(tmp_path, monkeypatch):
+    home, parent_id, cwd = _make_agy_home(tmp_path, title="Cancelling parent",
+                                          status="CASCADE_RUN_STATUS_CANCELLING")
+    _make_agy_home(tmp_path, cid=str(uuid.uuid4()), cwd=cwd, title="Active child",
+                   status="CASCADE_RUN_STATUS_RUNNING", parent_id=parent_id)
+    _make_steps_db(home / "conversations" / f"{parent_id}.db", [])
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+
+    target = session_catalog.discover_sessions("antigravity").targets[0]
+    assert target.task_status == "Stopping"
+    assert target.goal_status == "No goal"
+
+
 def test_antigravity_session_command_and_stream_json_acceptance(tmp_path, monkeypatch):
     home, cid, cwd = _make_agy_home(tmp_path, title="Resume target")
     monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
