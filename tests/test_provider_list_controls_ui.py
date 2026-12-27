@@ -19,7 +19,7 @@ try:
     assert p.heading.get_parent().get_parent() is p.heading_row
     assert p.provider_filter.get_parent().get_parent() is p.heading_row
     assert set(p.provider_filter.buttons)=={'all','codex','claude','muse','gemini','antigravity','opencode'}
-    assert [button.caption.get_text() for button in p.provider_filter.buttons.values()]==['All (4)','Codex (2)','Claude (1)','Muse (1)','Gemini (0)','Antigravity (0)','OpenCode (0)']
+    assert {key:button.caption.get_text() for key,button in p.provider_filter.buttons.items()}=={'all':'All (4)','codex':'Codex (2)','claude':'Claude (1)','muse':'Muse (1)','gemini':'Gemini (0)','antigravity':'Antigravity (0)','opencode':'OpenCode (0)'}
     assert [column.get_title() for column in w.table.get_columns()[:2]]==['Provider','Project']
     stored=tray_control.watch_settings(AppConfig.load())
     main_filter=w.provider_filter.get_active_id()
@@ -45,7 +45,7 @@ try:
     click(p.provider_filter.buttons['all'],w)
     assert len(p._visible_rows())==4 and len(w.selected)==4
     w.update_recipient(replace(c,send_prompt=False,send_goal=False));pump(w)
-    assert [button.caption.get_text() for button in p.provider_filter.buttons.values()]==['All (4)','Codex (2)','Claude (1)','Muse (1)','Gemini (0)','Antigravity (0)','OpenCode (0)']
+    assert {key:button.caption.get_text() for key,button in p.provider_filter.buttons.items()}=={'all':'All (4)','codex':'Codex (2)','claude':'Claude (1)','muse':'Muse (1)','gemini':'Gemini (0)','antigravity':'Antigravity (0)','opencode':'OpenCode (0)'}
     for dark in (False,True):
         Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme',dark)
         w.resize(1120,820);pump(w)

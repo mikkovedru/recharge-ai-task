@@ -1,4 +1,5 @@
 """Editable target plans, effective messages and continuation allowances."""
+from collections import Counter
 from dataclasses import replace
 from uuid import uuid4
 from gi.repository import Gdk, GLib, Gtk, Pango
@@ -1078,10 +1079,12 @@ class RecipientPanel(Gtk.Box):
             self.updating = False
 
     def _update_provider_filter_counts(self):
-        providers = [target.provider for target in self.picker.selected.values()]
+        target_providers = [target.provider for target in self.picker.selected.values()]
+        providers = list(target_providers)
         if hasattr(self, "ping_group"):
             providers.extend(ping.provider for ping in self.ping_group.all_pings())
         self.provider_filter.set_counts(providers)
+        self.provider_filter.set_provider_order(Counter(providers), Counter(target_providers))
 
     def _sync_list_chrome(self):
         has_pings = hasattr(self, "ping_group") and self.ping_group.has_visible_pings()

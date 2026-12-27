@@ -21,6 +21,8 @@ target_ui.fetch_muse_quota=lambda _:(_ for _ in ()).throw(RuntimeError(muse_erro
 w=make()
 try:
     assert w.monitor_tabs.get_n_pages()==7
+    assert [w.monitor_tabs.get_tab_label(w.monitor_tabs.get_nth_page(page)).get_children()[0].get_text()
+            for page in range(1,7)]==['Antigravity','Claude','Codex','Gemini','Muse','OpenCode']
     assert error not in w.status.text() and muse_error not in w.status.text()
     assert 'Codex daemon fallback' not in w.status.text()
     assert error in w.monitor_tabs.pages['claude'].get_text()
@@ -43,6 +45,7 @@ try:
     # Real tab click; provider names are retained when an error changes its icon.
     click(w.monitor_tabs.tab_labels['claude'],w)
     assert w.monitor_tabs.get_current_page()==2
+    assert w.monitor_tabs.get_tab_label(w.monitor_tabs.get_nth_page(2)) is w.monitor_tabs.tab_headers['claude']
     assert w.monitor_tabs.pages['claude'].get_mapped()
     assert not any(label.get_selection_bounds()[0] for label in w.monitor_tabs.pages['claude'].labels)
     header=w.monitor_tabs.tab_headers['claude']
@@ -75,9 +78,10 @@ try:
     pump(w);w.monitor_tabs.grab_focus();pump(w)
     subprocess.run(['xdotool','key','ctrl+Page_Down'],check=True);pump(w)
     assert w.monitor_tabs.get_current_page()==3
-    assert not any(label.get_selection_bounds()[0] for label in w.monitor_tabs.pages['muse'].labels)
+    assert w.monitor_tabs.get_tab_label(w.monitor_tabs.get_nth_page(3)) is w.monitor_tabs.tab_headers['codex']
+    assert not any(label.get_selection_bounds()[0] for label in w.monitor_tabs.pages['codex'].labels)
     pump(w,1.2)
-    assert not any(label.get_selection_bounds()[0] for label in w.monitor_tabs.pages['muse'].labels)
+    assert not any(label.get_selection_bounds()[0] for label in w.monitor_tabs.pages['codex'].labels)
     click(w.monitor_tabs.get_tab_label(w.monitor_tabs.get_nth_page(0)),w)
     assert not w.quota_label.pool_labels['codex',''].get_selection_bounds()[0]
     pump(w,1.2)
@@ -124,7 +128,7 @@ try:
     assert w.provider_filter.buttons['claude'].get_sensitive()
     w.provider_filter.buttons['claude'].grab_focus();pump(w)
     subprocess.run(['xdotool','key','Right'],check=True);pump(w)
-    assert w.provider_filter.get_active_id()=='all'  # Skip uninstalled Muse.
+    assert w.provider_filter.get_active_id()=='codex'  # Alphabetical order: All, Claude, Codex.
     subprocess.run(['xdotool','key','Left'],check=True);pump(w)
     assert w.provider_filter.get_active_id()=='claude'
     config=AppConfig.load();config.prompt_limit=0;config.goal_limit=0;config.save()

@@ -1,7 +1,7 @@
 """Framed provider tabs for quota availability, recovery schedules and statistics."""
 from gi.repository import GLib, Gtk, Pango
 from .provider_monitor import NAMES
-from .provider_ui import ProviderNotice
+from .provider_ui import ProviderNotice, ordered_provider_keys
 from .status_display import status_colors
 from .config import PROVIDERS, PROVIDER_LABELS, TERMINAL_PROVIDERS
 from .target_ui_helpers import format_provider_quota_rows, format_provider_quota_extras, format_quota_summary_markup
@@ -177,7 +177,8 @@ class ProviderMonitor(Gtk.Notebook):
         register_labels(summary)
         self.all_tab = Gtk.Label(label='All')
         self.append_page(self._scroll(summary), self.all_tab)
-        for provider, caption in NAMES.items():
+        for provider in ordered_provider_keys(NAMES):
+            caption = NAMES[provider]
             body = ProviderDetails()
             self.selection_labels.extend(body.labels)
             tab=Gtk.Label(label=caption)

@@ -2,6 +2,7 @@
 from gi.repository import Gdk, GObject, Gtk
 from .status_display import status_colors
 from .config import PROVIDER_SHORT_NAMES
+from .provider_ordering import ordered_provider_keys
 
 PROVIDER_NAMES = {'all': 'All', **PROVIDER_SHORT_NAMES}
 
@@ -41,6 +42,9 @@ class ProviderButtons(Gtk.FlowBox):
         self.set_column_spacing(2)
         self.get_style_context().add_class('provider-buttons')
         self.names = PROVIDER_NAMES if include_all else PROVIDER_SHORT_NAMES
+        self.order = ordered_provider_keys(self.names)
+        self._order_positions = {key: position for position, key in enumerate(self.order)}
+        self.set_sort_func(self._sort_children)
         self.fallback = next(iter(self.names))
         self.buttons = {}
         self.purpose = purpose
@@ -50,8 +54,10 @@ class ProviderButtons(Gtk.FlowBox):
         self.connect('style-updated', self._colors)
         self.connect('destroy', lambda *_: Gtk.StyleContext.remove_provider_for_screen(self.get_screen(), self.css))
         group = None
-        for key, caption in self.names.items():
+        for key in self.order:
+            caption = self.names[key]
             button = Gtk.RadioButton.new_with_label_from_widget(group, caption)
+            button.provider_key = key
             group = group or button
             button.set_mode(False)
             if compact:
@@ -76,6 +82,26 @@ class ProviderButtons(Gtk.FlowBox):
             self.add(button)
             button.get_parent().set_can_focus(False)
             self.buttons[key] = button
+        self.set_active_id(active)
+
+    def _sort_children(self, left, right, *_user_data):
+        left_key = left.get_child().provider_key
+        right_key = right.get_child().provider_key
+        return self._order_positions[left_key] - self._order_positions[right_key]
+
+    def set_provider_order(self, total_counts=None, target_counts=None):
+        """Reorder tabs without changing the selected provider filter.
+
+        Omit counts for alphabetical provider-name order. For count order,
+        totals include quota pings and target counts exclude them.
+        """
+        active = self.get_active_id()
+        order = ordered_provider_keys(self.names, total_counts, target_counts)
+        if order == self.order:
+            return
+        self.order = order
+        self._order_positions = {key: position for position, key in enumerate(order)}
+        self.invalidate_sort()
         self.set_active_id(active)
 
     def _colors(self, *_):
@@ -154,7 +180,8 @@ class ProviderButtons(Gtk.FlowBox):
         self.buttons[selected].set_active(True)
 
     def _keys(self, _button, event, key):
-        keys = [key for key, button in self.buttons.items()
+        keys = [key for key in self.order
+                for button in (self.buttons[key],)
                 if button.get_sensitive() and not button.get_parent().get_no_show_all()]
         if not keys:
             return False

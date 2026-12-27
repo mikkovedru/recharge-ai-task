@@ -93,6 +93,37 @@ finally:
     )
 
 
+def test_target_provider_order_uses_target_and_ping_counts_and_keeps_filter():
+    run_ui(
+        r"""
+from recharge_ai_task.targets import Target
+store=PingStore()
+for provider,count in (("codex",1),("claude",2),("gemini",3),("muse",2)):
+    for index in range(count):
+        store.save(PingConfig(id=f"{provider}-{index}",provider=provider,label=f"{provider} {index}"))
+w=make();p=w.recipient_panel
+try:
+    claude_target=Target("session","claude-target","Claude target",provider="claude",
+        send_prompt=True,send_goal=False)
+    w.update_recipient(claude_target)
+    p.refresh_pings()
+    p.provider_filter.set_active_id("claude")
+    p._update_provider_filter_counts()
+    assert p.provider_filter.get_active_id()=="claude"
+    assert p.provider_filter.order==[
+        "all","codex","claude","gemini","muse","antigravity","opencode"]
+    assert [child.get_child().provider_key for child in p.provider_filter.get_children()]==p.provider_filter.order
+    assert p.provider_filter.buttons["all"].caption.get_text()=="All (11)"
+    assert p.provider_filter.buttons["codex"].caption.get_text()=="Codex (3)"
+    assert p.provider_filter.buttons["claude"].caption.get_text()=="Claude (3)"
+    assert p.provider_filter.buttons["gemini"].caption.get_text()=="Gemini (3)"
+    assert p.provider_filter.buttons["muse"].caption.get_text()=="Muse (2)"
+finally:
+    w.destroy()
+"""
+    )
+
+
 def test_create_all_three_modes_provider_adaptations_and_persistence():
     run_ui(
         r"""
