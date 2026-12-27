@@ -357,7 +357,8 @@ class RecipientPanel(Gtk.Box):
         self.list.set_activate_on_single_click(False)
         self.list.connect("selected-rows-changed", self._row_selected)
         self.list.connect("row-activated", self._row_activated)
-        self.list.set_tooltip_text("Choose a target to edit it. Ctrl+click toggles selection; Shift+click selects a range. Double-click or Enter removes a target and turns both actions off (Up / Down)")
+        self.list.connect("button-press-event", self._target_context_press)
+        self.list.set_tooltip_text("Choose a target to edit it. Ctrl+click toggles selection; Shift+click selects a range. Double-click or Enter removes a target and turns both actions off. Right-click opens target-only sending options (Up / Down)")
         self.list_scroller = Gtk.ScrolledWindow()
         self.list_scroller.set_shadow_type(Gtk.ShadowType.IN)
         self.list_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -1324,6 +1325,31 @@ class RecipientPanel(Gtk.Box):
             self._update_reset_help(config)
         finally:
             self.updating = False
+
+    def _target_context_press(self, _list, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 3:
+            return False
+        window = self.get_toplevel()
+        origin = window.get_window().get_origin()
+        list_position = self.list.translate_coordinates(window, 0, 0)
+        if list_position is None:
+            return False
+        row = self.list.get_row_at_y(int(event.y_root - origin[-1] - list_position[1]))
+        if row is None:
+            return False
+        target = self.picker.selected.get(row.key)
+        if target is None:
+            return False
+        menu = Gtk.Menu()
+        item = Gtk.MenuItem(label="Send signals to current target only")
+        item.set_sensitive(not self.picker.busy and any(target.signal_actions()))
+        item.connect("activate", lambda *_: self.picker.send_recipient(row.key))
+        menu.append(item)
+        menu.show_all()
+        menu.connect("selection-done", lambda *_: menu.destroy())
+        self.target_context_menu = menu
+        menu.popup_at_pointer(event)
+        return True
 
     def _row_activated(self, _list, row):
         if not self.updating:

@@ -2187,9 +2187,9 @@ class TargetPicker(Gtk.Window):
             watch_restart_settings_fn=tray_control.watch_restart_settings,
         )
 
-    def _messages_ready(self):
+    def _messages_ready(self, targets=None):
         try:
-            invalid = invalid_messages(self.selected.values(), self._prompt_text(), AppConfig.load())
+            invalid = invalid_messages(self.selected.values() if targets is None else targets, self._prompt_text(), AppConfig.load())
         except Exception as exc:
             self._message(f"Cannot validate delivery settings: {exc}", "error")
             return False
@@ -2201,17 +2201,25 @@ class TargetPicker(Gtk.Window):
         return True
 
     def send(self, *_):
+        self._send_targets()
+
+    def send_recipient(self, key):
+        self._send_targets(key)
+
+    def _send_targets(self, key=None):
         self._flush_message_edit()
-        if not self.recipient_panel.chat_tab_active():
+        if self.busy or not self.recipient_panel.chat_tab_active():
             return
-        if not any(any(t.signal_actions()) for t in self.selected.values()):
+        targets = list(self.selected.values()) if key is None else [self.selected[key]] if key in self.selected else []
+        selected = [t for t in targets if any(t.signal_actions())]
+        if not selected:
             self._message("Enable at least one target action before sending.", "warning")
             return
-        selected = [t for t in self.selected.values() if any(t.signal_actions())]
         text = self._prompt_text()
-        if not self._messages_ready():
+        if not self._messages_ready(selected):
             return
-        self._message(f"Sending now to {len(selected)} selected targets…", "success")
+        progress = f"Sending now to {selected[0].title}…" if key is not None else f"Sending now to {len(selected)} selected targets…"
+        self._message(progress, "success")
         def deliver_and_push():
             from .followup_queue import push_ready_native_followups
             from .manual_goal_continuation import capture_goals
