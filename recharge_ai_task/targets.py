@@ -496,7 +496,7 @@ def discover_windows(provider="codex", *, x11=False):
                     identities = {part.lower() for part in (window.get_wm_class() or ())}
                     matched = (bool(identities & {"claude", "claude-desktop", "claude desktop", "com.anthropic.claudefordesktop"})
                                if provider == "claude" else
-                               bool(identities & {"antigravity", "antigravity-ide", "google-antigravity"})
+                               bool(identities & {"antigravity", "antigravity-app", "antigravity-ide", "google-antigravity"})
                                if provider == "antigravity" else
                                any(token in wmclass.lower() for token in ("chatgpt", "codex")))
                     if not matched or "recharge-ai-task" in wmclass.lower():

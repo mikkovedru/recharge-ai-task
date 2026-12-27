@@ -4,6 +4,7 @@ import sqlite3
 import struct
 import threading
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,44 @@ from recharge_ai_task.codex_ipc import DesktopIPC
 from recharge_ai_task.config import AppConfig
 from recharge_ai_task.quota import RateWindow
 from recharge_ai_task.targets import Target
+
+
+def test_x11_antigravity_app_class_is_discovered_without_matching_browser_titles(monkeypatch):
+    from Xlib import display
+
+    class FakeWindow:
+        def __init__(self, identity):
+            self.identity = identity
+
+        def get_wm_class(self):
+            return (self.identity, self.identity)
+
+        def get_full_property(self, atom, _kind):
+            if atom == "_NET_WM_PID":
+                return SimpleNamespace(value=[123])
+            if atom == "_NET_WM_NAME":
+                return SimpleNamespace(value=b"Improving Presentation An...")
+            return None
+
+    class FakeDisplay:
+        def screen(self):
+            return SimpleNamespace(root=SimpleNamespace(get_full_property=lambda *_: SimpleNamespace(value=[1, 2])))
+
+        def intern_atom(self, name):
+            return name
+
+        def create_resource_object(self, _kind, xid):
+            return FakeWindow("antigravity-app" if xid == 1 else "browser")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(targets.sys, "platform", "linux")
+    monkeypatch.setattr(display, "Display", FakeDisplay)
+    windows = targets.discover_windows("antigravity", x11=True)
+    assert [(window.id, window.pid, window.title) for window in windows] == [
+        ("1", 123, "Improving Presentation An...")
+    ]
 
 
 def test_saved_metadata_read_only_and_distinct_ids(tmp_path):
