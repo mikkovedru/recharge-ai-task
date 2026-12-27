@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import sqlite3
 import subprocess
 import sys
@@ -58,6 +59,200 @@ from .pty_backend import StopEvent
 
 _log = logging.getLogger("recharge-ai-task.watch")
 
+GOAL_CONTINUATION_DELAYS = (5, 10, 20, 30, 30)
+GOAL_CONTINUATION_WINDOW = 120
+
+
+def _goal_continuation_record(profile, fingerprint, started_at):
+    """Create persisted due-time state after Message acceptance and Goal rejection."""
+    return {
+        "state": "pending",
+        "profile": str(profile or ""),
+        "fingerprint": dict(fingerprint),
+        "started_at": float(started_at),
+        "deadline": float(started_at) + GOAL_CONTINUATION_WINDOW,
+        "next_at": float(started_at) + GOAL_CONTINUATION_DELAYS[0],
+        "attempts": 0,
+    }
+
+
+def _goal_continuation_delay(attempts):
+    if not isinstance(attempts, int) or attempts < 0 or attempts >= len(GOAL_CONTINUATION_DELAYS):
+        return None
+    return GOAL_CONTINUATION_DELAYS[attempts]
+
+
+def _next_goal_continuation_at(records):
+    due = [
+        value.get("next_at") for value in records.values()
+        if isinstance(value, dict) and value.get("state", "pending") == "pending"
+        and isinstance(value.get("next_at"), (int, float))
+        and math.isfinite(float(value["next_at"]))
+    ]
+    return min(due) if due else None
+
+
+def _retain_pending_goal_continuations(state):
+    # Terminal records suppress repeat delivery only within the current quota cycle.
+    state.goal_continuations = {
+        key: record for key, record in state.goal_continuations.items()
+        if isinstance(record, dict) and record.get("state", "pending") == "pending"
+    }
+
+
+def run_due_goal_continuations(now, state, config, signal_targets, status, checkpoint):
+    """Retry only a previously rejected native Goal; never repeat its accepted Message."""
+    if not state.goal_continuations or config.provider != "codex":
+        return
+    from .goal_control import GOAL_IDENTITY_FIELDS, NativeGoals
+    from .recovery_rules import goal_allowed
+    from .domain.statuses import TaskStatus, parse_task_status
+
+    def finish(key, record, state_name, detail, *, satisfied=False):
+        record.update(state=state_name, detail=detail)
+        state.goal_continuations[key] = record
+        state.delivered.add(key)
+        if satisfied:
+            state.completed_actions[key] = sorted(set(state.completed_actions.get(key, ())) | {"goal"})
+        if not satisfied and state_name in {"expired", "retry_cap"}:
+            status(f"Goal was not verified resumed: {detail}")
+        checkpoint()
+
+    live_by_key = {target.key: target for target in signal_targets}
+    settings_readable = True
+    if config.settings_provider is not None:
+        try:
+            settings = config.settings_provider()
+            live_by_key = {target.key: target for target in settings.monitored_targets(config.provider)}
+        except (OSError, ValueError, RuntimeError):
+            settings_readable = False
+
+    for key, record in tuple(state.goal_continuations.items()):
+        if not isinstance(record, dict):
+            state.goal_continuations[key] = {"state": "invalid", "detail": "Goal retry state was invalid"}
+            state.delivered.add(key)
+            checkpoint()
+            continue
+        if record.get("state", "pending") != "pending":
+            continue
+        if not settings_readable:
+            deadline, next_at, attempts = record.get("deadline"), record.get("next_at"), record.get("attempts")
+            fingerprint = record.get("fingerprint")
+            if (not record.get("profile") or not isinstance(fingerprint, dict)
+                    or not all(field in fingerprint for field in GOAL_IDENTITY_FIELDS)
+                    or not isinstance(deadline, (int, float)) or not isinstance(next_at, (int, float))
+                    or not math.isfinite(float(deadline)) or not math.isfinite(float(next_at))
+                    or type(attempts) is not int or attempts < 0 or attempts > len(GOAL_CONTINUATION_DELAYS)):
+                finish(key, record, "invalid", "Goal retry state was invalid")
+            elif now >= deadline:
+                finish(key, record, "expired", "Goal retry window expired while settings were unavailable")
+            elif now >= next_at:
+                attempts += 1
+                record["attempts"] = attempts
+                delay = _goal_continuation_delay(attempts)
+                if delay is None or now + delay >= deadline:
+                    finish(key, record, "retry_cap", "Goal retry limit reached while settings were unavailable")
+                else:
+                    record["next_at"] = now + delay
+                    checkpoint()
+            continue
+        target = live_by_key.get(key)
+        if target is None or not target.send_goal or target.provider != "codex" or target.kind != "thread":
+            state.goal_continuations.pop(key, None)
+            if target is not None:
+                state.delivered.add(key)
+            checkpoint()
+            continue
+        profile = str(target.instance or "")
+        fingerprint = record.get("fingerprint")
+        deadline, next_at, attempts = record.get("deadline"), record.get("next_at"), record.get("attempts")
+        if (not profile or profile != record.get("profile") or not isinstance(fingerprint, dict)
+                or not all(field in fingerprint for field in GOAL_IDENTITY_FIELDS)
+                or not isinstance(deadline, (int, float)) or not isinstance(next_at, (int, float))
+                or not math.isfinite(float(deadline)) or not math.isfinite(float(next_at))
+                or type(attempts) is not int or attempts < 0 or attempts > len(GOAL_CONTINUATION_DELAYS)):
+            finish(key, record, "invalid", "Goal retry state was invalid")
+            continue
+        if now >= deadline:
+            finish(key, record, "expired", "Goal retry window expired")
+            checkpoint()
+            continue
+        if now < next_at:
+            continue
+        try:
+            with NativeGoals(profile) as goals:
+                goal = goals.get(target.id)
+            if goal is None or any(goal.get(field) != fingerprint.get(field) for field in GOAL_IDENTITY_FIELDS):
+                terminal = "replaced"
+            else:
+                parsed = parse_task_status(goal.get("status"))
+                terminal = ("active" if parsed == TaskStatus.ACTIVE else
+                            "paused_or_protected" if not goal_allowed(goal.get("status")) else "")
+        except Exception:
+            # A failed or incomplete read cannot authorize activation or infer absence.
+            previous_reads = record.get("read_failures", 0)
+            record["read_failures"] = min(1000, previous_reads + 1) if type(previous_reads) is int and previous_reads >= 0 else 1
+            attempts += 1
+            record["attempts"] = attempts
+            delay = _goal_continuation_delay(attempts)
+            if delay is None or now + delay >= deadline:
+                finish(key, record, "retry_cap", "Goal retry limit reached")
+            else:
+                record["next_at"] = now + delay
+            checkpoint()
+            continue
+        if terminal == "active":
+            finish(key, record, "satisfied", "Matching native Goal is already active", satisfied=True)
+            continue
+        if terminal:
+            finish(key, record, terminal, "Goal changed or entered a protected state")
+            continue
+        goal_only = target.with_policy(replace(target.policy, send_prompt=False, send_goal=True))
+        result = send_signals([goal_only], "",
+                              enter_presses=config.enter_presses, key_delay=config.key_delay,
+                              expected_goals={key: fingerprint})[0]
+        if result.outcome == DeliveryOutcome.ACCEPTED or "goal" in result.completed_actions:
+            finish(key, record, "satisfied", result.detail, satisfied=True)
+        elif result.outcome == DeliveryOutcome.ALREADY_SATISFIED:
+            try:
+                with NativeGoals(profile) as goals:
+                    current = goals.get(target.id)
+                if current is not None and all(current.get(field) == fingerprint.get(field) for field in GOAL_IDENTITY_FIELDS):
+                    current_status = parse_task_status(current.get("status"))
+                    if current_status == TaskStatus.ACTIVE:
+                        finish(key, record, "satisfied", "Matching native Goal is already active", satisfied=True)
+                        continue
+                    if not goal_allowed(current.get("status")):
+                        finish(key, record, "paused_or_protected", "Goal changed or entered a protected state")
+                        continue
+                else:
+                    finish(key, record, "replaced", "Goal changed before scheduled recovery")
+                    continue
+            except Exception:
+                previous_reads = record.get("read_failures", 0)
+                record["read_failures"] = min(1000, previous_reads + 1) if type(previous_reads) is int and previous_reads >= 0 else 1
+            attempts += 1
+            record["attempts"] = attempts
+            delay = _goal_continuation_delay(attempts)
+            if delay is None or now + delay >= deadline:
+                finish(key, record, "retry_cap", "Goal retry limit reached")
+            else:
+                record["next_at"] = now + delay
+        elif result.outcome in (DeliveryOutcome.UNCERTAIN, DeliveryOutcome.PERMANENTLY_REJECTED):
+            finish(key, record, result.outcome.value, "Goal recovery stopped without verified activation")
+        else:
+            attempts += 1
+            record["attempts"] = attempts
+            delay = _goal_continuation_delay(attempts)
+            if delay is None or now + delay >= deadline:
+                finish(key, record, "retry_cap", "Goal retry limit reached")
+            else:
+                record["attempts"] = attempts
+                record["next_at"] = now + delay
+        checkpoint()
+        status(f"{target_label(result.target)} [{result.target.id}]: {result.detail}")
+
+
 
 @dataclass
 class WatchState:
@@ -80,6 +275,7 @@ class WatchState:
     provider_states: dict = field(default_factory=dict)
     awaiting_initial_block: bool = False
     noquota_attempts: dict = field(default_factory=dict)
+    goal_continuations: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -585,6 +781,9 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
     network_monitor = NetworkMonitor()
 
     def wait(seconds, phase):
+        due = _next_goal_continuation_at(state.goal_continuations) if config.provider == "codex" else None
+        if due is not None:
+            seconds = min(seconds, max(0.0, due - time.time()))
         state.progress = observation(phase, time.time() + seconds)
         checkpoint()
         stop.wait(seconds)
@@ -599,6 +798,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
 
     try:
       while not stop.is_set():
+        run_due_goal_continuations(time.time(), state, config, signal_targets, status, checkpoint)
         state.progress = observation("checking_quota")
         try:
             if config.provider == "claude":
@@ -643,6 +843,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             state.pending = False
             state.delivered.clear()
             state.completed_actions.clear()
+            _retain_pending_goal_continuations(state)
             state.seen_resets.clear()
         missed_keys = set()
         near_windows = {}
@@ -666,6 +867,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             state.pending = True
             state.delivered.clear()
             state.completed_actions.clear()
+            _retain_pending_goal_continuations(state)
             state.waiting_for_quota = True
             status("Quota recovered between polls near the limit; scheduling selected signals.")
         if not state.pending:
@@ -694,6 +896,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 state.seen_resets.update(keys)
                 state.delivered.clear()
                 state.completed_actions.clear()
+                _retain_pending_goal_continuations(state)
                 state.pending = True
             if state.pending:
                 state.waiting_for_quota = True
@@ -793,6 +996,10 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             if active_budget.target_priorities
             else signal_targets
         )
+        ordered_signal_targets = [
+            target for target in ordered_signal_targets
+            if target.key not in state.goal_continuations
+        ]
         admitted_total = 0
         admitted_by_project: dict[str, int] = {}
         prepared_deliveries: dict[str, tuple[Target, Target, str]] = {}
@@ -934,6 +1141,7 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             coordinator = DeliveryCoordinator(policy)
             state_lock = threading.Lock()
             active_in_flight: dict[str, tuple[str, str, str]] = {}
+            goal_fingerprints: dict[str, dict] = {}
 
             def _execute_ready(target: Target) -> DeliveryResult:
                 _orig, delivery_target, message = prepared_deliveries[target.key]
@@ -952,11 +1160,24 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                             startup_only=target.key in queued,
                         )
                     if target.send_goal is not None or target.send_prompt is not None:
+                        if target.send_goal and target.send_prompt and target.provider == "codex" and target.kind == "thread":
+                            try:
+                                from .goal_control import GOAL_IDENTITY_FIELDS, NativeGoals
+                                with NativeGoals(target.instance) as goals:
+                                    before_goal = goals.get(target.id)
+                                if before_goal is not None:
+                                    goal_fingerprints[target.key] = {
+                                        field: before_goal.get(field) for field in GOAL_IDENTITY_FIELDS
+                                    }
+                            except Exception:
+                                pass
                         return send_signals(
                             [remaining_target(delivery_target)],
                             message,
                             enter_presses=config.enter_presses,
                             key_delay=config.key_delay,
+                            expected_goals=({target.key: goal_fingerprints[target.key]}
+                                            if target.key in goal_fingerprints else None),
                         )[0]
                     if config.goal_mode and provider_capabilities(config.provider).native_goals:
                         return recover_target(
@@ -1007,6 +1228,17 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                 with state_lock:
                     completed = set(state.completed_actions.get(target.key, [])) | set(result.completed_actions)
                     state.completed_actions[target.key] = sorted(completed)
+                    outcomes = {item.action: item.outcome for item in result.action_outcomes}
+                    fingerprint = goal_fingerprints.get(target.key)
+                    if (target.provider == "codex" and target.send_goal and target.send_prompt
+                            and fingerprint is not None
+                            and outcomes.get("goal") == DeliveryOutcome.TEMPORARILY_WITHHELD
+                            and outcomes.get("prompt") == DeliveryOutcome.ACCEPTED):
+                        state.goal_continuations[target.key] = _goal_continuation_record(
+                            target.instance, fingerprint, result.prompt_accepted_at or time.time())
+                        # The accepted Message remains complete while the Goal
+                        # continuation runs on its own due-time schedule.
+                        state.completed_actions[target.key] = sorted(set(state.completed_actions[target.key]) | {"prompt"})
                     if result.outcome in FINAL_DELIVERY_OUTCOMES:
                         state.delivered.add(target.key)
                     active_in_flight.pop(target.key, None)

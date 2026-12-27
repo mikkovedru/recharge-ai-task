@@ -4,6 +4,7 @@ import pytest
 
 from recharge_ai_task.quota import Quota, RateWindow
 from recharge_ai_task import watch
+from recharge_ai_task.domain.outcomes import DeliveryOutcome
 from recharge_ai_task.targets import Target
 from recharge_ai_task.target_delivery import DeliveryResult
 
@@ -166,6 +167,103 @@ def test_each_reset_uses_native_recovery(monkeypatch):
     sent, _ = run_snapshots(monkeypatch, [BLOCKED, AVAILABLE, AVAILABLE, blocked_again, available_again], goal=True, recovery_calls=calls)
     assert [text for _, text, _ in sent] == ["Continue, and ping subagents if needed.", "Continue, and ping subagents if needed."]
     assert calls == ["a", "a"]
+
+
+def test_watch_retries_goal_only_after_accepted_message_and_restart(monkeypatch):
+    from recharge_ai_task import goal_control, watch_state
+    from recharge_ai_task.domain.outcomes import ActionOutcome, DeliveryOutcome
+
+    target=Target('thread','chosen','Chat',instance='/profile',provider='codex',send_prompt=True,send_goal=True)
+    state=watch.WatchState(startup_checked=True,pending=True,seen_resets={(300,100)})
+    clock=[100.0]
+    sends=[]
+    goal={'threadId':'chosen','goalId':'g','objective':'Keep working','createdAt':10,
+          'createdAtMs':10000,'tokenBudget':200,'status':'usageLimited'}
+    class Goals:
+        def __init__(self,*args): pass
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def get(self,thread): assert thread=='chosen'; return dict(goal)
+    monkeypatch.setattr(goal_control,'NativeGoals',Goals)
+    def send(targets,text,**kwargs):
+        current=targets[0]
+        sends.append((current.send_prompt,current.send_goal,kwargs.get('expected_goals')))
+        if current.send_prompt:
+            return [DeliveryResult(current,False,'Goal failed before activation; Message accepted',
+                action_outcomes=(
+                    ActionOutcome('goal',DeliveryOutcome.TEMPORARILY_WITHHELD,'pre-activation failure'),
+                    ActionOutcome('prompt',DeliveryOutcome.ACCEPTED,'message accepted')))]
+        goal['status']='active'
+        return [DeliveryResult(current,True,'Goal active',completed_actions=('goal',),
+            action_outcomes=(ActionOutcome('goal',DeliveryOutcome.ACCEPTED,'Goal active'),))]
+    monkeypatch.setattr(watch,'send_signals',send)
+    monkeypatch.setattr(watch,'discover_codex',lambda _:'codex')
+    monkeypatch.setattr(watch,'fetch_quota',lambda *args,**kwargs:AVAILABLE)
+    monkeypatch.setattr(watch.time,'time',lambda:clock[0])
+    class OneWait:
+        def __init__(self): self.waits=0
+        def is_set(self): return self.waits>=1
+        def wait(self,seconds): self.waits+=1; clock[0]+=seconds
+
+    assert watch.run_desktop_watch(watch.WatchConfig(desktop_targets=(target,),state=state,poll_seconds=60,profile='/profile'),OneWait())==0
+    assert sends==[(True,True,{target.key:{key:goal[key] for key in goal_control.GOAL_IDENTITY_FIELDS}})]
+    assert state.completed_actions[target.key]==['prompt']
+    assert state.goal_continuations[target.key]['next_at']==105.0
+    state=watch_state.from_dict(watch_state.to_dict(state))
+    clock[0]=105.0
+    assert watch.run_desktop_watch(watch.WatchConfig(desktop_targets=(target,),state=state,poll_seconds=60,profile='/profile'),OneWait())==0
+    assert sends[1][0:2]==(False,True)
+    assert sends[1][2]=={target.key:{key:goal[key] for key in goal_control.GOAL_IDENTITY_FIELDS}}
+    assert state.completed_actions[target.key]==['goal','prompt']
+    assert state.goal_continuations[target.key]['state']=='satisfied'
+
+
+@pytest.mark.parametrize('outcome,skipped,expected_state,next_wait', [
+    (DeliveryOutcome.ALREADY_SATISFIED,True,'pending',10),
+    (DeliveryOutcome.UNCERTAIN,False,'uncertain',60),
+])
+def test_watch_goal_continuation_does_not_mark_skips_or_uncertainty_complete(
+        monkeypatch,outcome,skipped,expected_state,next_wait):
+    from recharge_ai_task import goal_control
+    from recharge_ai_task.domain.outcomes import ActionOutcome, DeliveryOutcome
+
+    target=Target('thread','chosen','Chat',instance='/profile',provider='codex',send_prompt=True,send_goal=True)
+    fingerprint={'threadId':'chosen','goalId':'g','objective':'Keep working','createdAt':10,
+                 'createdAtMs':10000,'tokenBudget':200}
+    record=watch._goal_continuation_record('/profile',fingerprint,95.0)
+    record['next_at']=100.0
+    state=watch.WatchState(startup_checked=True,pending=True,completed_actions={target.key:['prompt']},
+        goal_continuations={target.key:record},seen_resets={(300,100)})
+    goal={'threadId':'chosen','goalId':'g','objective':'Keep working','createdAt':10,
+          'createdAtMs':10000,'tokenBudget':200,'status':'usageLimited'}
+    class Goals:
+        def __init__(self,*args): pass
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def get(self,thread): return dict(goal)
+    monkeypatch.setattr(goal_control,'NativeGoals',Goals)
+    calls=[]
+    def send(targets,text,**kwargs):
+        calls.append((targets[0].send_prompt,targets[0].send_goal))
+        return [DeliveryResult(targets[0],False,'Goal result',skipped=skipped,
+            uncertain=outcome==DeliveryOutcome.UNCERTAIN,
+            action_outcomes=(ActionOutcome('goal',outcome,'Goal result'),))]
+    monkeypatch.setattr(watch,'send_signals',send)
+    monkeypatch.setattr(watch,'discover_codex',lambda _:'codex')
+    monkeypatch.setattr(watch,'fetch_quota',lambda *args,**kwargs:AVAILABLE)
+    now=[100.0]
+    monkeypatch.setattr(watch.time,'time',lambda:now[0])
+    class OneWait:
+        def __init__(self): self.waits=[]
+        def is_set(self): return bool(self.waits)
+        def wait(self,seconds): self.waits.append(seconds); now[0]+=seconds
+
+    worker=OneWait()
+    watch.run_desktop_watch(watch.WatchConfig(desktop_targets=(target,),state=state,poll_seconds=60,profile='/profile'),worker)
+    assert calls==[(False,True)]
+    assert worker.waits==[next_wait]
+    assert state.goal_continuations[target.key]['state']==expected_state
+    assert state.completed_actions[target.key]==['prompt']
 
 
 def test_cli_can_disable_native_recovery_and_describes_it(monkeypatch, capsys):
@@ -537,3 +635,128 @@ def test_desktop_watch_withholds_execution_when_live_settings_unreadable(monkeyp
     assert not [row for row in ActivityLog().read() if row["status"] == "failed"]
     assert "Could not load live targets" in caplog.text
     assert "Could not load live settings" in caplog.text
+
+
+@pytest.mark.parametrize('goal_status,identity_change,attempts,deadline,expected,send_count', [
+    ('active',False,0,200,'satisfied',0),
+    ('usageLimited',True,0,200,'replaced',0),
+    ('usageLimited',False,0,100,'expired',0),
+    ('usageLimited',False,4,200,'retry_cap',1),
+    ('paused',False,0,200,'paused_or_protected',0),
+])
+def test_due_goal_continuation_terminal_states(monkeypatch,goal_status,identity_change,attempts,deadline,expected,send_count):
+    from recharge_ai_task import goal_control
+    from recharge_ai_task.domain.outcomes import DeliveryOutcome
+    target=Target('thread','chosen','Chat',instance='/profile',provider='codex',send_prompt=True,send_goal=True)
+    goal={'threadId':'chosen','goalId':'g','objective':'Keep working','createdAt':10,
+          'createdAtMs':10000,'tokenBudget':200,'status':goal_status}
+    fingerprint={field:goal[field] for field in goal_control.GOAL_IDENTITY_FIELDS}
+    if identity_change:
+        goal['goalId']='replacement'
+    record=watch._goal_continuation_record('/profile',fingerprint,90)
+    record.update(next_at=100,deadline=deadline,attempts=attempts)
+    state=watch.WatchState(goal_continuations={target.key:record},completed_actions={target.key:['prompt']})
+    class Goals:
+        def __init__(self,*args): pass
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def get(self,_): return dict(goal)
+    monkeypatch.setattr(goal_control,'NativeGoals',Goals)
+    calls=[]
+    def send(targets,text,**kwargs):
+        calls.append((targets[0].send_prompt,text))
+        return [DeliveryResult(targets[0],outcome=DeliveryOutcome.ALREADY_SATISFIED)]
+    monkeypatch.setattr(watch,'send_signals',send)
+    watch.run_due_goal_continuations(100,state,watch.WatchConfig(provider='codex'),[target],lambda _:None,lambda:None)
+    assert record['state']==expected
+    assert len(calls)==send_count
+    assert state.completed_actions[target.key]==(['goal','prompt'] if expected=='satisfied' else ['prompt'])
+    assert watch._next_goal_continuation_at(state.goal_continuations) is None
+
+
+def test_watch_does_not_retry_replacement_after_initial_goal_failure(monkeypatch):
+    from recharge_ai_task import goal_control
+    from recharge_ai_task.domain.outcomes import ActionOutcome, DeliveryOutcome
+    target=Target('thread','chosen','Chat',instance='/profile',provider='codex',send_prompt=True,send_goal=True)
+    goal={'threadId':'chosen','goalId':'original','objective':'Keep working','createdAt':10,
+          'createdAtMs':10000,'tokenBudget':200,'status':'usageLimited'}
+    class Goals:
+        def __init__(self,*args): pass
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def get(self,_): return dict(goal)
+    monkeypatch.setattr(goal_control,'NativeGoals',Goals)
+    sends=[]
+    def send(items,text,**kwargs):
+        sends.append(kwargs['expected_goals'])
+        goal['goalId']='replacement'
+        return [DeliveryResult(items[0],action_outcomes=(
+            ActionOutcome('goal',DeliveryOutcome.TEMPORARILY_WITHHELD,'focus lost'),
+            ActionOutcome('prompt',DeliveryOutcome.ACCEPTED,'sent')))]
+    monkeypatch.setattr(watch,'send_signals',send)
+    monkeypatch.setattr(watch,'discover_codex',lambda _:'codex')
+    monkeypatch.setattr(watch,'fetch_quota',lambda *a,**k:AVAILABLE)
+    clock=[100.0]
+    monkeypatch.setattr(watch.time,'time',lambda:clock[0])
+    class Wait:
+        def __init__(self): self.waits=0
+        def is_set(self): return self.waits>=2
+        def wait(self,seconds): self.waits+=1; clock[0]+=seconds
+    state=watch.WatchState(startup_checked=True,pending=True,seen_resets={(300,100)})
+    watch.run_desktop_watch(watch.WatchConfig(desktop_targets=(target,),state=state,poll_seconds=60,profile='/profile'),Wait())
+    assert len(sends)==1 and sends[0][target.key]['goalId']=='original'
+    assert state.goal_continuations[target.key]['state']=='replaced'
+    assert state.completed_actions[target.key]==['prompt']
+
+
+def test_goal_continuation_settings_read_failure_is_bounded(monkeypatch):
+    from recharge_ai_task.goal_control import GOAL_IDENTITY_FIELDS
+    target = Target('thread', 'chosen', 'Chat', instance='/profile', send_goal=True, send_prompt=True)
+    record = watch._goal_continuation_record('/profile', {field: field for field in GOAL_IDENTITY_FIELDS}, 100)
+    state = watch.WatchState(goal_continuations={target.key: record}, completed_actions={target.key: ['prompt']})
+    config = watch.WatchConfig(settings_provider=lambda: (_ for _ in ()).throw(OSError('unreadable')))
+    monkeypatch.setattr(watch, 'send_signals', lambda *args, **kwargs: pytest.fail('must not send'))
+    for due in (105, 115, 135, 165, 195, 220):
+        watch.run_due_goal_continuations(due, state, config, [target], lambda _: None, lambda: None)
+    assert record['state'] == 'retry_cap' and record['attempts'] == 5
+    assert watch._next_goal_continuation_at(state.goal_continuations) is None
+    assert state.completed_actions[target.key] == ['prompt']
+
+
+def test_goal_continuation_bad_read_failure_counter_does_not_crash(monkeypatch):
+    from recharge_ai_task import goal_control
+    goal = {field: field for field in goal_control.GOAL_IDENTITY_FIELDS}
+    goal['status'] = 'usageLimited'
+    target = Target('thread', 'chosen', 'Chat', instance='/profile', send_goal=True, send_prompt=True)
+    record = watch._goal_continuation_record('/profile', goal, 100)
+    record['read_failures'] = 'invalid'
+    state = watch.WatchState(goal_continuations={target.key: record}, completed_actions={target.key: ['prompt']})
+    reads = []
+    class Goals:
+        def __init__(self, *_): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def get(self, _):
+            reads.append(1)
+            if len(reads) > 1: raise OSError('unavailable')
+            return goal
+    monkeypatch.setattr(goal_control, 'NativeGoals', Goals)
+    monkeypatch.setattr(watch, 'send_signals', lambda items, *_args, **_kwargs:
+        [DeliveryResult(items[0], outcome=DeliveryOutcome.ALREADY_SATISFIED)])
+    watch.run_due_goal_continuations(105, state, watch.WatchConfig(), [target], lambda _: None, lambda: None)
+    assert record['read_failures'] == 1 and record['attempts'] == 1
+    assert record['next_at'] == 115 and state.completed_actions[target.key] == ['prompt']
+
+
+@pytest.mark.parametrize('bad_field,value,expected', [('deadline', 100, 'expired'), ('deadline', float('nan'), 'invalid')])
+def test_goal_continuation_settings_failure_checks_deadline_and_state(bad_field, value, expected):
+    from recharge_ai_task.goal_control import GOAL_IDENTITY_FIELDS
+    target = Target('thread', 'chosen', 'Chat', instance='/profile', send_goal=True, send_prompt=True)
+    record = watch._goal_continuation_record('/profile', {field: field for field in GOAL_IDENTITY_FIELDS}, 100)
+    record[bad_field] = value
+    state = watch.WatchState(goal_continuations={target.key: record}, completed_actions={target.key: ['prompt']})
+    config = watch.WatchConfig(settings_provider=lambda: (_ for _ in ()).throw(OSError('unreadable')))
+    watch.run_due_goal_continuations(105, state, config, [target], lambda _: None, lambda: None)
+    assert record['state'] == expected
+    assert watch._next_goal_continuation_at(state.goal_continuations) is None
+    assert state.completed_actions[target.key] == ['prompt']

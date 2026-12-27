@@ -164,3 +164,28 @@ def test_legacy_combined_checkpoint_migrates_to_per_scope_files(tmp_path, monkey
     assert only_codex.delivered == {codex_target.key}
     assert only_codex.seen_resets == {(300, 777)}
     assert only_codex.expected_reset_at == 888
+
+
+def test_goal_continuation_state_survives_watch_restart_roundtrip():
+    target=Target('thread','chosen','Chat',instance='/profile',provider='codex')
+    record=watch._goal_continuation_record('/profile',{'threadId':'chosen','goalId':'g'},100.0)
+    original=watch.WatchState(
+        completed_actions={target.key:['prompt']},
+        goal_continuations={target.key:record},
+    )
+    restored=watch_state.from_dict(watch_state.to_dict(original))
+    assert restored.completed_actions=={target.key:['prompt']}
+    assert restored.goal_continuations=={target.key:record}
+    assert [watch._goal_continuation_delay(i) for i in range(5)]==[5,10,20,30,30]
+    assert watch._goal_continuation_delay(5) is None
+    assert watch._next_goal_continuation_at(restored.goal_continuations)==105.0
+    restored.goal_continuations[target.key].update(state='uncertain',attempts=5)
+    assert watch._next_goal_continuation_at(restored.goal_continuations) is None
+
+
+def test_new_quota_cycle_discards_only_terminal_goal_continuations():
+    pending = watch._goal_continuation_record('/profile', {'goalId': 'g'}, 100)
+    terminal = dict(pending, state='expired')
+    state = watch.WatchState(goal_continuations={'pending': pending, 'terminal': terminal})
+    watch._retain_pending_goal_continuations(state)
+    assert state.goal_continuations == {'pending': pending}

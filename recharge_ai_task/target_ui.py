@@ -91,6 +91,7 @@ class TargetPicker(Gtk.Window):
         self.targets = dict(self.selected)
         self.busy = False
         self.closed = False
+        self._manual_goal_continuations = []
         self.runtime = None
         self.runtime_busy = False
         self.activity_busy = False
@@ -474,6 +475,7 @@ class TargetPicker(Gtk.Window):
         self.default_group.pack_start(self.default_editor, True, True, 0)
         box.pack_start(prompt, False, False, 0)
         self.signal_buffer.connect("changed", self._preferences_changed)
+        self._manual_goal_settings_signature = self._manual_goal_settings()
         self.summary = Gtk.Label(xalign=0)
         self.summary.set_line_wrap(True)
         self.summary.set_max_width_chars(80)
@@ -1047,6 +1049,7 @@ class TargetPicker(Gtk.Window):
                           "warning", provider=target.provider)
 
     def update_recipient(self, target, *, include=True):
+        self._cancel_manual_goal_continuations()
         self.preferences[target.key] = target
         self.targets[target.key] = target
         if include:
@@ -1060,7 +1063,16 @@ class TargetPicker(Gtk.Window):
         self._main_selection_changed()
 
     def _preferences_changed(self, *_):
+        settings_signature = self._manual_goal_settings()
+        if settings_signature != self._manual_goal_settings_signature:
+            self._cancel_manual_goal_continuations()
+            self._manual_goal_settings_signature = settings_signature
         return self.save()
+
+    def _manual_goal_settings(self):
+        if not hasattr(self, "signal_buffer"):
+            return None
+        return self._signature(self.selected.values(), self._prompt_text())
 
     def _prompt_text(self):
         return self.signal_buffer.get_text(*self.signal_buffer.get_bounds(), True)
@@ -1092,6 +1104,8 @@ class TargetPicker(Gtk.Window):
                 if identity in self.targets:
                     self.targets[identity] = self.targets[identity].with_preferences(normalized)
         if consumed_settings is not None:
+            # Consuming an accepted one-use Message is not a user policy change.
+            self._manual_goal_settings_signature = self._manual_goal_settings()
             self.saved_signature = self._signature(consumed_settings.chosen_targets(), consumed_settings.continue_prompt)
         if only_changed:
             if _refresh_storage:
@@ -1121,6 +1135,7 @@ class TargetPicker(Gtk.Window):
             self.destroy()
 
     def _destroy(self, *_):
+        self._cancel_manual_goal_continuations()
         self.window_layout.close()
         self.table_layout.close()
         self.closed = True
@@ -1643,8 +1658,28 @@ class TargetPicker(Gtk.Window):
         )
 
     def _apply_provider_config(self, config):
+        self._cancel_manual_goal_continuations()
         self.config = config
         self.set_title("Recharge AI-task")
+
+    def _cancel_manual_goal_continuations(self):
+        workers, self._manual_goal_continuations = self._manual_goal_continuations, []
+        for worker in workers:
+            worker.cancel()
+
+    def _manual_goal_targets(self):
+        if self.closed:
+            return ()
+        return tuple(self.selected.values())
+
+    def _manual_goal_status(self, message):
+        if self.closed:
+            return
+        def show():
+            if not self.closed:
+                self._message(message, "warning", provider="codex")
+            return False
+        GLib.idle_add(show)
 
     def settings(self, *_):
         from .settings_ui import SettingsDialog
@@ -1854,6 +1889,10 @@ class TargetPicker(Gtk.Window):
         GLib.idle_add(sync)
 
     def _main_selection_changed(self, *_):
+        selection_signature = self._manual_goal_settings()
+        if selection_signature != self._manual_goal_settings_signature:
+            self._cancel_manual_goal_continuations()
+            self._manual_goal_settings_signature = selection_signature
         self._update_recipient_transfer()
         if not hasattr(self, "recipient_panel") or self.recipient_panel.updating:
             return
@@ -2138,17 +2177,21 @@ class TargetPicker(Gtk.Window):
         self._message(f"Sending now to {len(selected)} selected targets…", "success")
         def deliver_and_push():
             from .followup_queue import push_ready_native_followups
-            results = send_signals(selected, text, manual=True)
+            from .manual_goal_continuation import capture_goals
+            fingerprints = capture_goals(selected)
+            results = send_signals(selected, text, manual=True, expected_goals=fingerprints)
             native_notes = []
             for result in results:
                 if (result.success and not result.skipped and result.target.provider == "codex"
                         and "goal" not in result.completed_actions and result.target.goal_status != "Active"):
                     for outcome in push_ready_native_followups(result.target, source="manual", require_active=False):
                         native_notes.append((result.target, outcome))
-            return results, native_notes
+            return results, native_notes, fingerprints
 
         def show(payload):
-            results, native_notes = payload
+            if self.closed:
+                return
+            results, native_notes, fingerprints = payload
             accepted = sum(r.success and not r.skipped for r in results)
             skipped = sum(r.skipped for r in results)
             failed = sum(not r.success for r in results)
@@ -2164,6 +2207,15 @@ class TargetPicker(Gtk.Window):
             self.request_storage_refresh(force=True)
             self.poll_activity()
             self.refresh_statuses()
+            from .manual_goal_continuation import ManualGoalContinuations
+            worker = ManualGoalContinuations(
+                selected,
+                fingerprints,
+                results,
+                lambda: tuple(self.selected.values()),
+                status=self._manual_goal_status,
+            ).start()
+            self._manual_goal_continuations.append(worker)
         self._work(deliver_and_push, show)
 
 

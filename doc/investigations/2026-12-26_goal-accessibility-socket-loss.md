@@ -55,3 +55,5 @@ The normal strict Goal-only action then reported acceptance without uncertainty.
 ## Null owner Goal status
 
 A desktop owner can return a null Goal while the persisted Goal remains active. A null owner snapshot alone does not verify that the Goal is absent. Recovery status reconciles a fresh persisted active Goal only when its full identity matches the Goal selected for the operation. The `goal_current` flag still describes the owner view and remains false when that view has not loaded the Goal. An unavailable Goal read is reported as unavailable, not as verified absence.
+
+For bounded Goal recovery after a confirmed Message, see [Goal recovery continuations](../architecture/2026-12-27_goal-recovery-continuations.md).

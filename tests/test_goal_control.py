@@ -231,6 +231,14 @@ def test_already_active_persisted_goal_with_null_owner_snapshot_is_satisfied(mon
     assert state["resumes"] == 0 and state["sent"] == []
 
 
+def test_scheduled_goal_identity_change_is_rejected_before_activation(monkeypatch):
+    state = install_recovery(monkeypatch, task="systemError")
+    expected = {**GOAL, "goalId": "old-goal"}
+    result = delivery.recover_target(TARGET, "Continue", send_prompt=False, expected_goal=expected)
+    assert not result.success and result.retryable
+    assert state["resumes"] == 0 and state["sent"] == []
+
+
 def test_running_tasks_and_completed_cache_are_not_disturbed(monkeypatch):
     state = install_recovery(monkeypatch, task="active")
     assert "already running" in delivery.recover_target(TARGET, "Continue").detail
@@ -738,6 +746,32 @@ def test_definite_pre_click_goal_failure_stays_retryable_and_not_uncertain(monke
     assert all(e['project_name']=='A project' for e in events)
 
 
+def test_accepted_message_can_be_followed_by_goal_only_retry(monkeypatch):
+    import time
+    from recharge_ai_task.config import AppConfig
+    AppConfig(goal_limit=1, prompt_limit=1).save()
+    state=install_recovery(monkeypatch,task='error')
+    def reject(self,target,expected):
+        raise RuntimeError('Could not open the exact selected chat ID; no Goal action sent')
+    monkeypatch.setattr(delivery.DesktopIPC,'resume_goal',reject)
+    target=replace(TARGET,send_prompt=True,send_goal=True)
+    before=time.time()
+    first=delivery.send_signals([target],'Continue')[0]
+    assert before <= first.prompt_accepted_at <= time.time()
+    assert first.action_outcomes[0].outcome.value=='temporarily_withheld'
+    assert first.action_outcomes[1].outcome.value=='accepted'
+    assert first.completed_actions==('prompt',)
+    def activate(self,target,expected):
+        state['resumes']+=1
+        state['goal']['status']='active'
+        state['desktop_goal']='active'
+    monkeypatch.setattr(delivery.DesktopIPC,'resume_goal',activate)
+    goal_only=replace(target,send_prompt=False,send_goal=True)
+    retried=delivery.send_signals([goal_only],'Continue',expected_goals={target.key:GOAL})[0]
+    assert retried.success and state['goal']['status']=='active'
+    assert state['sent']==['Continue']
+
+
 def test_acknowledged_goal_with_failed_state_read_remains_uncertain(monkeypatch):
     from recharge_ai_task.config import AppConfig
     from recharge_ai_task.delivery_policy import UsageLedger
@@ -826,3 +860,51 @@ def test_goal_only_manual_recovery_handles_pause_stop_race_without_touching_turn
     assert result.success and state['resumes']==1
     assert state['goal']['status']=='active' and len(snapshots)==2
     assert state['goal']['tokenBudget']==GOAL['tokenBudget']
+
+
+def test_watcher_continues_goal_after_focus_failure_and_one_accepted_message(monkeypatch):
+    from recharge_ai_task import watch
+    from recharge_ai_task.config import AppConfig
+    from recharge_ai_task.delivery_policy import UsageLedger
+    from recharge_ai_task.quota import Quota, RateWindow
+
+    AppConfig(goal_limit=1, prompt_limit=1).save()
+    native = install_recovery(monkeypatch, task='systemError')
+    attempted = []
+    def resume(self, target, expected):
+        attempted.append(deepcopy(expected))
+        if len(attempted) == 1:
+            raise RuntimeError('Focus lost before Goal activation; no Goal action sent')
+        native['resumes'] += 1
+        native['goal']['status'] = 'active'
+        native['desktop_goal'] = 'active'
+    monkeypatch.setattr(delivery.DesktopIPC, 'resume_goal', resume)
+    monkeypatch.setattr(watch, 'discover_codex', lambda _: 'fixture')
+    monkeypatch.setattr(watch, 'fetch_quota', lambda *args, **kwargs:
+        Quota('fixture', RateWindow(0, 300, 100), None, False))
+    now = [100.0]
+    monkeypatch.setattr(watch.time, 'time', lambda: now[0])
+    target = replace(TARGET, send_prompt=True, send_goal=True)
+    state = watch.WatchState(startup_checked=True, pending=True, seen_resets={(300, 100)})
+    waits = []
+    class Stop:
+        def is_set(self): return len(waits) >= 2
+        def wait(self, seconds):
+            waits.append(seconds)
+            if len(waits) == 1:
+                assert state.completed_actions[target.key] == ['prompt']
+                assert state.goal_continuations[target.key]['next_at'] == 105.0
+                assert native['sent'] == ['Continue']
+            now[0] += seconds
+    config = watch.WatchConfig(desktop_targets=(target,), state=state, poll_seconds=60,
+                               profile='/profile', continue_prompt='Continue')
+    assert watch.run_desktop_watch(config, Stop()) == 0
+    assert waits[0] == 5
+    assert len(attempted) == 2
+    for goal in attempted:
+        assert all(goal.get(field) == GOAL.get(field) for field in goal_control.GOAL_IDENTITY_FIELDS)
+    assert native['resumes'] == 1 and native['sent'] == ['Continue']
+    assert state.completed_actions[target.key] == ['goal', 'prompt']
+    assert state.goal_continuations[target.key]['state'] == 'satisfied'
+    assert UsageLedger().usage(target.key, 'goal').used == 1
+    assert UsageLedger().usage(target.key, 'prompt').used == 1

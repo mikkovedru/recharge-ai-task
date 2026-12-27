@@ -64,6 +64,7 @@ class DeliveryResult:
     terminal_state: str = ""
     outcome: DeliveryOutcome | None = None
     action_outcomes: tuple[ActionOutcome, ...] = ()
+    prompt_accepted_at: float | None = None
 
     def __post_init__(self) -> None:
         if self.outcome is None:
@@ -322,7 +323,7 @@ def _recover_antigravity_session(target, text, *, manual=False, send_prompt=True
         return DeliveryResult(target, detail=str(exc), outcome=outcome)
 
 
-def recover_target(target, text, *, manual=False, send_prompt=True, require_goal=False, enter_presses=1, key_delay=.12, actions=None):
+def recover_target(target, text, *, manual=False, send_prompt=True, require_goal=False, enter_presses=1, key_delay=.12, actions=None, expected_goal=None):
     """Activate quota-stopped goals, then continue in the desktop owner.
 
     Explicit manual recovery may also resume paused goals. Automatic recovery
@@ -360,6 +361,9 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
             raise DefinitiveRejection("Signal text cannot be empty", retryable=True)
         with NativeGoals(target.instance) as goals:
             goal = goals.get(target.id)
+            if expected_goal is not None and (goal is None or any(
+                    goal.get(field) != expected_goal.get(field) for field in GOAL_IDENTITY_FIELDS)):
+                return DeliveryResult(target, detail="Goal changed before scheduled recovery", outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
             with _desktop_connection(target) as desktop:
                 owner = _owner_for_delivery(desktop, target)
                 from .delivery_status import load_status, log_decision, with_snapshot
@@ -697,7 +701,7 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
     return results
 
 
-def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12, initial_goal=False, recovery_cycle=""):
+def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12, initial_goal=False, recovery_cycle="", expected_goals=None):
     """Honor each target's actions, overrides and persistent allowances."""
     from .config import AppConfig
     from .activity import record
@@ -746,7 +750,8 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
             elif goal:
                 try:
                     result = recover_target(target, message, manual=manual or initial_goal, send_prompt=prompt,
-                        require_goal=True, enter_presses=enter_presses, key_delay=key_delay, actions=budget)
+                        require_goal=True, enter_presses=enter_presses, key_delay=key_delay, actions=budget,
+                        expected_goal=(expected_goals or {}).get(target.key))
                 except DeliveryUncertain as exc:
                     result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
                 except RechargeError as exc:
@@ -771,13 +776,18 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                 try:
                     sent = budget.perform("prompt", lambda: deliver_targets([current_target], budget.message,
                         enter_presses=enter_presses, key_delay=key_delay, manual=manual, initial_goal=initial_goal)[0])
+                    accepted_at = time.time() if sent.outcome == DeliveryOutcome.ACCEPTED else None
                 except DeliveryUncertain as exc:
+                    accepted_at = None
                     sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
                 except EmptyMessageDraft as exc:
+                    accepted_at = None
                     sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
                 except RechargeError as exc:
+                    accepted_at = None
                     sent = DeliveryResult(current_target, detail=str(exc), outcome=classify_execution_error(exc))
                 except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+                    accepted_at = None
                     sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.PERMANENTLY_REJECTED)
                 goal_outcomes = result.action_outcomes or (ActionOutcome("goal", result.outcome, result.detail),)
                 prompt_outcomes = sent.action_outcomes or (ActionOutcome("prompt", sent.outcome, sent.detail),)
@@ -790,6 +800,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                     uncertain=result.uncertain or sent.uncertain,
                     terminal_state=sent.terminal_state or result.terminal_state,
                     action_outcomes=goal_outcomes + prompt_outcomes,
+                    prompt_accepted_at=accepted_at,
                 )
             if withheld:
                 existing_outcomes = result.action_outcomes or ((ActionOutcome("goal", result.outcome, result.detail),) if goal else ())

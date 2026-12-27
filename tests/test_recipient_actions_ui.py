@@ -102,6 +102,51 @@ finally:w.destroy()
 ''')
 
 
+def test_manual_goal_continuation_hook_captures_identity_and_cancels_on_target_change():
+    run_gui(r'''
+from dataclasses import replace
+from recharge_ai_task import manual_goal_continuation as manual, target_ui
+from recharge_ai_task.domain.outcomes import ActionOutcome, DeliveryOutcome
+from recharge_ai_task.target_delivery import DeliveryResult
+target=replace(a,send_prompt=True,send_goal=True,goal_status='Paused',custom_prompt='Manual message')
+w=make()
+calls={}
+class Worker:
+    def __init__(self, targets, fingerprints, results, live_targets, status):
+        calls['args']=(tuple(targets),fingerprints,tuple(results),live_targets,status)
+        self.cancelled=False
+    def start(self):
+        calls['started']=True
+        return self
+    def cancel(self):
+        self.cancelled=True
+        calls['cancelled']=True
+manual.capture_goals=lambda targets:{target.key:{'threadId':'native','goalId':'original'}}
+manual.ManualGoalContinuations=Worker
+def fake_send(targets,text,**kwargs):
+    calls['send']=(tuple(targets),text,kwargs)
+    return [DeliveryResult(targets[0],True,'Signal accepted',completed_actions=('goal','prompt'),
+        action_outcomes=(ActionOutcome('goal',DeliveryOutcome.ACCEPTED,'accepted'),
+                         ActionOutcome('prompt',DeliveryOutcome.ACCEPTED,'accepted')))]
+target_ui.send_signals=fake_send
+try:
+    w.update_recipient(target);w.send();pump(w)
+    assert calls['send'][2]['expected_goals']=={target.key:{'threadId':'native','goalId':'original'}}
+    assert calls['started'] and len(w._manual_goal_continuations)==1
+    assert calls['args'][3]() == tuple(w.selected.values())
+    w._main_selection_changed()
+    assert len(w._manual_goal_continuations)==1
+    w._apply_inventory(Inventory([target,b]));pump(w)
+    assert len(w._manual_goal_continuations)==1
+    calls['args'][4]('Goal recovery status')
+    pump(w)
+    assert 'Goal recovery status' in w.status.text()
+    w.update_recipient(replace(target,custom_prompt='Changed message'))
+    assert calls['cancelled'] and not w._manual_goal_continuations
+finally:w.destroy()
+''')
+
+
 def test_pointer_double_click_multiselect_trash_and_narrow_window():
     run_gui(r'''
 w=make();p=w.recipient_panel
@@ -172,5 +217,29 @@ try:
     subprocess.run(['xdotool','key','Return'],check=True,timeout=5);pump(w)
     assert b.key not in w.selected
     assert not {'start-watch','start-watch-blocked'}.intersection(commands)
+finally:w.destroy()
+''')
+
+
+def test_manual_goal_continuation_survives_consumed_one_use_message():
+    run_gui(r'''
+from recharge_ai_task import target_ui
+target=replace(a,send_prompt=True,send_goal=True,custom_prompt='Once',custom_prompt_once='once-token')
+w=make()
+class Worker:
+    cancelled=False
+    def cancel(self):self.cancelled=True
+worker=Worker()
+try:
+    w.update_recipient(target);w._manual_goal_continuations.append(worker)
+    normalized=replace(target,custom_prompt=None,custom_prompt_once='')
+    saved=AppConfig(desktop_targets=[normalized.to_dict(),b.to_dict()],continue_prompt='Default')
+    original=target_ui.clear_consumed_custom_prompts
+    target_ui.clear_consumed_custom_prompts=lambda targets: [normalized if t.key==target.key else t for t in targets]
+    try:w._summary(saved);w._main_selection_changed();pump(w)
+    finally:target_ui.clear_consumed_custom_prompts=original
+    assert not worker.cancelled and worker in w._manual_goal_continuations
+    w.update_recipient(replace(w.selected[target.key],send_goal=False))
+    assert worker.cancelled
 finally:w.destroy()
 ''')
