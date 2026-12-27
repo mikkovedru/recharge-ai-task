@@ -8,6 +8,12 @@ Recharge now treats a parent as Running when a non-killed, non-archived descenda
 
 A read-only inspection of the configured local CLI and Desktop summary databases found no running descendant ancestors at the time of inspection, so it did not reproduce the reported live wait. The source projection returned no Running targets in those profiles. This is a point-in-time observation, not evidence that the original report was absent or that provider behavior is unaffected.
 
+A later read-only inspection of the reported Desktop chat, `Improving Presentation And Navigation Performance` in `overhype`, found the parent and all 18 descendants idle. Three descendants were not killed; the others were killed. Both discovery and `validate_session` returned Idle and No goal. The latest persisted step was a 429 `RESOURCE_EXHAUSTED` error for the chat's model; the previous error was also a quota error. No native Goal was found by the existing Goal parser. These observations confirm the state at inspection, not the state at the earlier automatic skip.
+
+On 2026-12-27, a single authorized Desktop continuation returned an uncertain outcome because Desktop did not confirm acceptance. The latest persisted step remained the same quota error immediately after the attempt. This does not establish whether the text remained in the composer or reached another input. Keep the one-shot attempt marker and do not resubmit until the outcome is reconciled.
+
+The normal automatic watch path originally captured targets once when the watcher started and evaluated that captured status at the execution gate. A formerly Running target could therefore remain blocked after becoming idle. This explains a possible mismatch between the automatic skip and current status, but the historical snapshot cannot establish whether it caused this particular skip. The summary database does not establish whether an explicitly running child can remain stale after a parent terminal error. A child summary modification timestamp does not prove that the child stopped, so Recharge keeps an explicitly running descendant busy even when its timestamp precedes the parent error. For an idle parent without a running descendant, the last persisted step identifies quota exhaustion or another turn error; a later step or native Running state supersedes that terminal error. This leaves stale Running child summaries unresolved until reliable lifecycle evidence is available.
+
 ## Other provider adapters inspected
 
 | Provider | Status source inspected | Finding and limit |

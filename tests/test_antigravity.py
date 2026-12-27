@@ -571,6 +571,74 @@ def _make_steps_db(path: Path, steps: list[tuple[int, int, bytes]]) -> None:
         db.executemany("INSERT INTO steps VALUES (?,?,?)", steps)
 
 
+@pytest.mark.parametrize("error, expected", [
+    (b"RESOURCE_EXHAUSTED (code 429): quota reached", "Stopped by quota"),
+    (b"Provider connection failed", "Error"),
+])
+def test_antigravity_idle_terminal_error_is_projected_without_a_goal(tmp_path, monkeypatch, error, expected):
+    home, cid, _ = _make_agy_home(tmp_path)
+    db_file = home / "conversations" / f"{cid}.db"
+    _make_steps_db(db_file, [(0, 14, b"input"), (1, 17, error)])
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    target = session_catalog.discover_sessions("antigravity").targets[0]
+    assert (target.task_status, target.goal_status) == (expected, "No goal")
+    assert session_catalog.validate_session(target).task_status == expected
+
+
+@pytest.mark.parametrize("error, expected", [
+    (b"RESOURCE_EXHAUSTED (code 429)", "Stopped by quota"),
+    (b"Individual quota reached", "Stopped by quota"),
+    (b"Rate limit exceeded", "Stopped by quota"),
+    (b'{"error":{"code":429}}', "Stopped by quota"),
+    (b"HTTP 429 Too Many Requests", "Stopped by quota"),
+    (b"Failed to load quota settings", "Error"),
+    (b"Task 429 failed", "Error"),
+    (b"Quota is available, but network connection failed", "Error"),
+])
+def test_antigravity_terminal_error_requires_specific_quota_evidence(tmp_path, error, expected):
+    db_file = tmp_path / "conversation.db"
+    _make_steps_db(db_file, [(0, 17, error)])
+    assert antigravity.read_terminal_status(db_file) == expected
+
+
+def test_antigravity_new_parent_work_supersedes_terminal_error(tmp_path, monkeypatch):
+    home, cid, _ = _make_agy_home(tmp_path)
+    db_file = home / "conversations" / f"{cid}.db"
+    _make_steps_db(db_file, [(0, 17, b"quota reached"), (1, 14, b"new input")])
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    assert session_catalog.discover_sessions("antigravity").targets[0].task_status == "Idle"
+    with _sqlite(home / "conversation_summaries.db") as db:
+        db.execute("UPDATE conversation_summaries SET status = ? WHERE conversation_id = ?",
+                   ("CASCADE_RUN_STATUS_RUNNING", cid))
+    _make_steps_db(db_file, [(0, 17, b"quota reached")])
+    assert session_catalog.discover_sessions("antigravity").targets[0].task_status == "Running"
+
+
+@pytest.mark.parametrize("child_time, expected", [
+    ("2026-12-27 03:12:10+00:00", "Running"),
+    ("2026-12-27 03:12:31+00:00", "Running"),
+    ("", "Running"),
+])
+def test_antigravity_terminal_error_keeps_running_child_despite_timestamp(tmp_path, monkeypatch, child_time, expected):
+    home, cid, cwd = _make_agy_home(tmp_path)
+    _make_agy_home(tmp_path, cid=str(uuid.uuid4()), cwd=cwd,
+                   status="CASCADE_RUN_STATUS_RUNNING", parent_id=cid)
+    with _sqlite(home / "conversation_summaries.db") as db:
+        db.execute("UPDATE conversation_summaries SET last_modified_time = ? WHERE parent_conversation_id = ?",
+                   (child_time, cid))
+    db_file = home / "conversations" / f"{cid}.db"
+    _make_steps_db(db_file, [(0, 17, b"quota reached")])
+    # Native metadata field 1 holds the step creation timestamp.
+    seconds = 1798341150  # 2026-12-27 03:12:30 UTC
+    metadata = _pb_bytes(1, _pb_varint(8) + _pb_varint(seconds))
+    with _sqlite(db_file) as db:
+        db.execute("ALTER TABLE steps ADD COLUMN metadata BLOB")
+        db.execute("UPDATE steps SET metadata = ?", (metadata,))
+    monkeypatch.setenv("ANTIGRAVITY_CLI_HOME", str(home))
+    target = session_catalog.discover_sessions("antigravity").targets[0]
+    assert (target.task_status, target.goal_status) == (expected, "No goal")
+
+
 def test_antigravity_desktop_and_cli_discovery_titles_projects_and_last_active(tmp_path, monkeypatch):
     from recharge_ai_task import projects
 

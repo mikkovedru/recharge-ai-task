@@ -37,6 +37,15 @@ NONINTERACTIVE_SUBCOMMANDS = frozenset({
 })
 
 _goal_status_cache: dict[tuple[str, tuple[int, int, int], tuple[int, int], str], str] = {}
+_terminal_status_cache: dict[tuple, str | None] = {}
+_QUOTA_ERROR_MARKERS = (
+    re.compile(rb"\bresource_exhausted\b", re.I),
+    re.compile(rb"\bquota(?:\s+(?:has\s+been|is))?\s+(?:reached|exceeded|exhausted)\b", re.I),
+    re.compile(rb"\bquota[_ -]exhausted\b", re.I),
+    re.compile(rb"\brate\s+limit(?:\s+(?:has\s+been|is))?\s+(?:reached|exceeded|exhausted)\b", re.I),
+    re.compile(rb"\b(?:http|code)\s*[:=]?\s*429\b", re.I),
+    re.compile(rb'"code"\s*:\s*429\b', re.I),
+)
 
 
 @dataclass(frozen=True)
@@ -410,6 +419,36 @@ def _system_message_starts_goal(payload: bytes) -> bool:
         if text.lstrip().startswith("The user has marked this task with /goal"):
             return True
     return False
+
+
+def read_terminal_status(db_file: Path) -> str | None:
+    """Return a terminal error only when it is the latest persisted step."""
+    try:
+        st = db_file.stat()
+        wal = db_file.with_name(db_file.name + "-wal")
+        try:
+            wst = wal.stat()
+            wal_sig = (wst.st_size, wst.st_mtime_ns)
+        except OSError:
+            wal_sig = (0, 0)
+        key = (str(db_file), st.st_ino, st.st_size, st.st_mtime_ns, wal_sig)
+        if key in _terminal_status_cache:
+            return _terminal_status_cache[key]
+        with closing(sqlite3.connect(f"file:{quote(str(db_file))}?mode=ro", uri=True, timeout=1)) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(steps)")}
+            if not {"idx", "step_type", "step_payload"} <= columns:
+                return None
+            row = db.execute("SELECT step_type, step_payload FROM steps ORDER BY idx DESC LIMIT 1").fetchone()
+        result = None
+        if row and row[0] == 17 and isinstance(row[1], (bytes, bytearray)):
+            quota = any(marker.search(row[1]) for marker in _QUOTA_ERROR_MARKERS)
+            result = "Stopped by quota" if quota else "Error"
+        if len(_terminal_status_cache) > 5000:
+            _terminal_status_cache.clear()
+        _terminal_status_cache[key] = result
+        return result
+    except (OSError, sqlite3.Error, ValueError):
+        return None
 
 
 def read_goal_status(db_file: Path, run_status: str = "") -> str:

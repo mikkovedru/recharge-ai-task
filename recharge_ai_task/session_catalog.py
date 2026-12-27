@@ -211,6 +211,7 @@ def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
         load_antigravity_projects,
         read_annotation,
         read_goal_status,
+        read_terminal_status,
         select_primary_cwd,
     )
 
@@ -327,6 +328,7 @@ def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
         except OSError:
             db_mtime = None
         run_status = row.get("status") or ""
+        terminal = read_terminal_status(db_file) if run_status == "CASCADE_RUN_STATUS_IDLE" else None
         if run_status == "CASCADE_RUN_STATUS_IDLE" and cid in running_parents:
             run_status = "CASCADE_RUN_STATUS_RUNNING"
         if db_mtime is not None and (
@@ -365,7 +367,8 @@ def _read_antigravity_sessions(home, *, conversation_id=None, desktop=False):
             endpoint=str(db_file.resolve()),
             cwd=cwd,
             status=session_status,
-            task_status=_antigravity_status(run_status),
+            task_status=(terminal if terminal and run_status == "CASCADE_RUN_STATUS_IDLE"
+                         else _antigravity_status(run_status)),
             goal_status=read_goal_status(db_file, run_status),
             last_active_at=updated,
             provider="antigravity",
