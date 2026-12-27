@@ -22,6 +22,8 @@ Green denotes available/ready or enabled states, yellow denotes warnings/waiting
 
 ## Shared controls
 
+History is centered in the Program log header between the title and Save log. Its existing keyboard shortcut remains available.
+
 Target membership is independent of enabled actions. The main model stores membership separately from the Goal/Message checkboxes; both its pinned sort group and separator use that field. A passive target remains pinned and saved. Main-list titles retain their exact text and normal font. The action list uses a compact red Off badge without enlarging its row; the empty allowance box is hidden and the off explanation replaces the enabled allowance line. Passive text is not italic. Selection uses the theme selection background and a contrasting black/white foreground independently of passive state. Message status presents readable turn labels and message-routing guidance. The saved table key and recovery state still use the provider values. Goal status keeps its own eligibility guidance. The transfer arrow acts on the selected main-list stable identity: add with both actions off, or remove through the existing removal path while retaining preferences and counts. The arrow and Send now form one toolbar group so they cannot wrap apart.
 
 The three target action buttons have wrapping captions and a shared measured height, including when the toolbar itself wraps. GTK's actual allocated widths and theme insets determine caption height. Whole buttons move to another row only after the compact captions cannot fit, and widening must shrink both buttons and their row again. Hard-coded height allowances and a fixed wide caption request must not determine the row break.
