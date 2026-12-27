@@ -2231,28 +2231,21 @@ class PingGroupSection(Gtk.Box):
 
     def _sync_header_and_visibility(self) -> None:
         visible = self.visible_pings()
-        self.set_visible(bool(visible))
-        if not visible:
-            return
+        self.set_visible(True)
         on_count = sum(1 for p in visible if p.enabled)
         paused_count = len(visible) - on_count
-        parts = []
+        self.count_label.set_text(f"{on_count} on · {paused_count} paused")
         if on_count:
-            parts.append(f"{on_count} on")
-        if paused_count:
-            parts.append(f"{paused_count} paused")
-        self.count_label.set_text(" · ".join(parts))
-
-        if len(visible) >= 2:
-            if on_count > 0:
-                self.bulk_toggle_button.set_label("Pause all")
-                self.bulk_toggle_button.set_tooltip_text("Pause all visible quota pings")
-            else:
-                self.bulk_toggle_button.set_label("Resume all")
-                self.bulk_toggle_button.set_tooltip_text("Resume all visible quota pings")
-            self.bulk_toggle_button.set_visible(True)
+            self.bulk_toggle_button.set_label("Pause all")
+            self.bulk_toggle_button.set_tooltip_text("Pause all visible quota pings")
+        elif paused_count:
+            self.bulk_toggle_button.set_label("Resume all")
+            self.bulk_toggle_button.set_tooltip_text("Resume all visible quota pings")
         else:
-            self.bulk_toggle_button.set_visible(False)
+            self.bulk_toggle_button.set_label("Pause all")
+            self.bulk_toggle_button.set_tooltip_text("No visible quota pings to pause")
+        self.bulk_toggle_button.set_visible(True)
+        self.bulk_toggle_button.set_sensitive(bool(visible))
 
     def update_countdowns(self, now_ts: float | None = None) -> None:
         """Refresh countdown labels in memory only (no disk reads or writes)."""

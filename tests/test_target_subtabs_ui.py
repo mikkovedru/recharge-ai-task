@@ -14,7 +14,7 @@ try:
     selected=set(p.selected_keys)
     assert p.target_subtabs.get_n_pages()==2
     assert p.target_subtabs.get_tab_label_text(p.chat_page)=='Chats & targets'
-    assert p.target_subtabs.get_tab_label_text(p.ping_page)=='Quota pings'
+    assert p.target_subtabs.get_tab_label_text(p.ping_page)=='Quota pings (0 on · 0 paused)'
     click(p.target_subtabs.get_tab_label(p.ping_page),w)
     assert p.target_subtabs.get_current_page()==1
     assert p.ping_scroller.get_mapped() and not p.split.get_mapped()

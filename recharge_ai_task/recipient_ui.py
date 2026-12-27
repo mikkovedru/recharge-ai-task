@@ -391,7 +391,7 @@ class RecipientPanel(Gtk.Box):
         self.ping_page.pack_start(self.ping_scroller, True, True, 0)
         self.ping_page.pack_start(self.quota_empty_label, False, False, 0)
         self.target_subtabs = Gtk.Notebook()
-        self.target_subtabs.set_scrollable(False)
+        self.target_subtabs.set_scrollable(True)
         self.target_subtabs.set_show_border(True)
         self.target_subtabs.get_accessible().set_name("Targets and actions sections")
         self.editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -650,7 +650,8 @@ class RecipientPanel(Gtk.Box):
         self.chat_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.chat_page.pack_start(self.split, True, True, 0)
         chats_label = Gtk.Label(label="Chats & targets")
-        pings_label = Gtk.Label(label="Quota pings")
+        pings_label = Gtk.Label(label="Quota pings (0 on · 0 paused)")
+        self.pings_tab_label = pings_label
         chats_label.get_accessible().set_name("Chats and targets")
         pings_label.get_accessible().set_name("Quota pings")
         self.target_subtabs.append_page(self.chat_page, chats_label)
@@ -1110,6 +1111,12 @@ class RecipientPanel(Gtk.Box):
         self.empty_label.set_visible(not has_rows)
         if hasattr(self, "quota_empty_label"):
             self.quota_empty_label.set_visible(not has_pings)
+        if hasattr(self, "pings_tab_label"):
+            visible = self.ping_group.visible_pings()
+            on = sum(1 for ping in visible if ping.enabled)
+            caption = f"Quota pings ({on} on · {len(visible) - on} paused)"
+            self.pings_tab_label.set_text(caption)
+            self.pings_tab_label.get_accessible().set_name(caption)
 
     def show_chat_tab(self):
         """Show Chats & targets after an explicit chat action."""

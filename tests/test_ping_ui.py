@@ -62,8 +62,9 @@ try:
     assert w.new_ping_button.get_always_show_image()
     assert "(Ctrl+P)" in w.new_ping_button.get_tooltip_text()
 
-    # An empty ping page retains its own empty state.
-    assert not w.recipient_panel.ping_group.get_visible()
+    # An empty ping page retains its toolbar and empty state.
+    assert w.recipient_panel.ping_group.get_visible()
+    assert not w.recipient_panel.ping_group.bulk_toggle_button.get_sensitive()
 
     # Ctrl+P opens PingDialog via keyboard accelerator.
     w.set_accept_focus(True); w.set_focus_on_map(True); pump(w)
@@ -410,7 +411,7 @@ try:
     assert group.delete_ping("p2", confirm=False)
     assert store.get("p2") is None
     assert len(group.rows) == 1
-    assert not group.bulk_toggle_button.get_visible()
+    assert group.bulk_toggle_button.get_visible() and group.bulk_toggle_button.get_sensitive()
 
     # Confirmed delete dialog test via real ConfirmDeleteDialog + Delete/Cancel buttons.
     confirm_dlg = ping_ui.ConfirmDeleteDialog(w, store.get("p1"))
@@ -504,11 +505,11 @@ try:
     assert group.get_visible()
     assert not p.empty_label.get_visible()
 
-    # Delete Codex ping while filtered to Codex -> header and group hide, chats remain.
+    # Delete Codex ping while filtered to Codex -> empty toolbar remains, chats remain.
     assert group.delete_ping("cx1", confirm=False)
     pump(w)
-    assert not group.get_visible()
-    assert not p.empty_label.get_visible()
+    assert group.get_visible() and not group.bulk_toggle_button.get_sensitive()
+    assert p.quota_empty_label.get_visible() and not p.empty_label.get_visible()
 
     # Also test main provider filter sets default provider for new_ping.
     click(w.provider_filter.buttons["all"], w)
