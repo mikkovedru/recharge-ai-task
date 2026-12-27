@@ -583,3 +583,73 @@ def test_single_session_read_filters_messages_and_preserves_parity(tmp_path, mon
     queries.clear()
     assert session_catalog._read_opencode_sessions(home, session_id='ses_missing') == []
     assert not any('FROM session_message' in sql or 'FROM project' in sql for sql, _ in queries)
+
+
+def test_opencode_idle_parent_stays_running_for_active_started_grandchild(tmp_path):
+    import sqlite3
+    import time
+    from recharge_ai_task import session_catalog
+
+    home = tmp_path / 'opencode-subagents'
+    home.mkdir()
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    now_ms = int(time.time() * 1000)
+    sessions = [
+        ('root', None, 'Root', now_ms - 10000, now_ms - 1000, now_ms - 1000, 'succeeded', None),
+        ('worker', 'root', 'Finished worker', now_ms - 9000, now_ms - 2000, now_ms - 2000, 'succeeded', None),
+        ('grandchild', 'worker', 'Active nested worker', now_ms - 8000, now_ms - 500, None, None, None),
+        ('archived', 'root', 'Archived active worker', now_ms - 7000, now_ms - 100, None, None, now_ms - 50),
+        ('never_started', 'root', 'Never started', now_ms - 6000, now_ms - 3000, None, None, None),
+        ('failed_root', None, 'Failed parent', now_ms - 5000, now_ms - 1000, now_ms - 1000, 'failed', None),
+        ('failed_child', 'failed_root', 'Child after failure', now_ms - 4000, now_ms - 500, None, None, None),
+    ]
+    with sqlite3.connect(home / 'opencode.db') as db:
+        db.execute("CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT, name TEXT)")
+        db.execute("INSERT INTO project VALUES ('p', ?, 'Project')", (str(repo),))
+        db.execute("""CREATE TABLE session_v2 (
+            id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT,
+            directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER,
+            time_idle INTEGER, idle_outcome TEXT, time_archived INTEGER)""")
+        db.execute("""CREATE TABLE session_message (
+            id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)""")
+        db.executemany("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+            (sid, 'p', parent, sid, str(repo), title, created, updated, idle, outcome, archived)
+            for sid, parent, title, created, updated, idle, outcome, archived in sessions
+        ])
+        db.executemany("INSERT INTO session_message VALUES (?,?,?,?,?)", [
+            (f'm-{sid}', sid, 'user', created, '{broken-json')
+            for sid, _parent, _title, created, _updated, _idle, _outcome, _archived in sessions
+            if sid != 'never_started'
+        ])
+
+    targets = {target.id: target for target in session_catalog._read_opencode_sessions(home)}
+    assert set(targets) == {'root', 'failed_root'}
+    assert targets['root'].task_status == 'Running'
+    assert targets['failed_root'].task_status == 'Error'
+    scoped = session_catalog._read_opencode_sessions(home, session_id='root')
+    assert len(scoped) == 1 and scoped[0].task_status == 'Running'
+
+
+def test_opencode_parent_aggregation_ignores_finished_or_archived_children():
+    from recharge_ai_task import session_catalog
+
+    rows = [
+        {'id': 'root', 'parent_id': None, 'time_idle': 1, 'time_archived': None},
+        {'id': 'finished', 'parent_id': 'root', 'time_idle': 2, 'time_archived': None},
+        {'id': 'archived', 'parent_id': 'root', 'time_idle': None, 'time_archived': 3},
+    ]
+
+    assert session_catalog._opencode_running_parents(rows, {'finished', 'archived'}) == set()
+
+
+def test_opencode_parent_aggregation_ignores_cycles():
+    from recharge_ai_task import session_catalog
+
+    rows = [
+        {'id': 'a', 'parent_id': 'b', 'time_idle': None, 'time_archived': None},
+        {'id': 'b', 'parent_id': 'a', 'time_idle': None, 'time_archived': None},
+        {'id': 'worker', 'parent_id': 'a', 'time_idle': None, 'time_archived': None},
+    ]
+
+    assert session_catalog._opencode_running_parents(rows, {'worker'}) == set()

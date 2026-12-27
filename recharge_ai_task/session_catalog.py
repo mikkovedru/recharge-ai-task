@@ -503,6 +503,37 @@ def _opencode_user_title(data):
 _OPENCODE_SQL_IN_LIMIT = 500
 
 
+def _opencode_running_parents(rows, started_sessions):
+    """Return parents with an active, started descendant in this OpenCode DB."""
+    by_id = {}
+    for row in rows:
+        sid = row.get("id")
+        if not isinstance(sid, str) or not sid or row.get("time_archived") is not None:
+            continue
+        by_id[sid] = row
+
+    running_parents = set()
+    for sid in started_sessions:
+        row = by_id.get(sid)
+        if row is None or row.get("time_idle") is not None:
+            continue
+        path = []
+        seen = {sid}
+        parent_id = row.get("parent_id")
+        while isinstance(parent_id, str) and parent_id:
+            if parent_id in seen:
+                path = []
+                break
+            seen.add(parent_id)
+            parent = by_id.get(parent_id)
+            if parent is None:
+                break
+            path.append(parent_id)
+            parent_id = parent.get("parent_id")
+        running_parents.update(path)
+    return running_parents
+
+
 def _read_opencode_sessions(home, *, session_id=None):
     """Read top-level OpenCode sessions from opencode.db (V2 session_v2, V1 session).
 
@@ -531,12 +562,12 @@ def _read_opencode_sessions(home, *, session_id=None):
             "time_created", "time_updated", "time_idle", "idle_outcome", "time_archived",
         ) if c in columns]
         query = f"SELECT {','.join(wanted)} FROM {table}"
-        params = ()
         clauses = []
         if "parent_id" in columns:
             clauses.append("(parent_id IS NULL OR parent_id='')")
         if "time_archived" in columns:
             clauses.append("time_archived IS NULL")
+        params = ()
         if session_id is not None:
             clauses.append("id=?")
             params = (session_id,)
@@ -547,6 +578,10 @@ def _read_opencode_sessions(home, *, session_id=None):
         rows = [dict(zip(wanted, row)) for row in db.execute(query, params)]
         if not rows:
             return []
+
+        relation_columns = [c for c in ("id", "parent_id", "time_idle", "time_archived") if c in columns]
+        relation_rows = [dict(zip(relation_columns, row)) for row in
+                         db.execute(f"SELECT {','.join(relation_columns)} FROM {table}")]
 
         projects = {}
         project_ids = {
@@ -571,9 +606,29 @@ def _read_opencode_sessions(home, *, session_id=None):
                     if isinstance(record.get("id"), str):
                         projects[record["id"]] = record
 
+        relation_rows = [row for row in relation_rows if row.get("time_archived") is None]
         candidates = []
         need_title = set()
         need_started = set()
+        candidate_ids = {row.get("id") for row in rows}
+        descendants = set()
+        if "parent_id" in columns:
+            children = {}
+            for relation_row in relation_rows:
+                parent_id = relation_row.get("parent_id")
+                child_id = relation_row.get("id")
+                if isinstance(parent_id, str) and parent_id and isinstance(child_id, str):
+                    children.setdefault(parent_id, []).append(child_id)
+            for candidate_id in candidate_ids:
+                stack = list(children.get(candidate_id, ()))
+                seen = {candidate_id}
+                while stack:
+                    child_id = stack.pop()
+                    if child_id in seen:
+                        continue
+                    seen.add(child_id)
+                    descendants.add(child_id)
+                    stack.extend(children.get(child_id, ()))
         for row in rows:
             sid = row.get("id")
             if not isinstance(sid, str) or not sid:
@@ -589,6 +644,10 @@ def _read_opencode_sessions(home, *, session_id=None):
             if not isinstance(row.get("title"), str):
                 need_title.add(sid)
             if idle_at is None and "time_idle" in columns:
+                need_started.add(sid)
+        for row in relation_rows:
+            sid = row.get("id")
+            if sid in descendants and row.get("time_idle") is None and "time_idle" in columns:
                 need_started.add(sid)
 
         first_user = {}
@@ -654,6 +713,7 @@ def _read_opencode_sessions(home, *, session_id=None):
     finally:
         db.close()
 
+    running_parents = _opencode_running_parents(relation_rows, started_sessions)
     for row, sid, cwd, project, idle_at in candidates:
         proj_name = _title(project.get("name")) if isinstance(project.get("name"), str) else ""
         if not proj_name and isinstance(project.get("worktree"), str) and project["worktree"].strip("/"):
@@ -674,6 +734,8 @@ def _read_opencode_sessions(home, *, session_id=None):
             task_status = status_label(TaskStatus.SAVED)
         else:
             task_status = status_label(TaskStatus.SAVED)
+        if task_status == status_label(TaskStatus.SAVED) and sid in running_parents:
+            task_status = status_label(TaskStatus.RUNNING)
         targets.append(Target(
             "session", sid, title,
             instance=str(home.resolve()), endpoint=str(db_path.resolve()), cwd=cwd,
