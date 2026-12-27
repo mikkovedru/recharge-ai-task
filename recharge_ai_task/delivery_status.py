@@ -8,19 +8,29 @@ from .activity import record
 LOAD_SECONDS = 8
 
 
-def snapshot_statuses(snapshot):
+def snapshot_statuses(snapshot, fallback=None):
     from .targets import task_status, goal_status
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     task_text = task_status(snapshot.get("task"))
     goal = snapshot.get("goal")
-    goal_text = (goal_status(goal) if goal is not None else "No goal") if snapshot.get("goal_available", "goal" in snapshot) else "Unavailable"
+    if goal is not None:
+        goal_text = goal_status(goal)
+    elif not snapshot.get("goal_available", "goal" in snapshot):
+        goal_text = "Unavailable"
+    elif snapshot.get("goal_current") is False:
+        # A null owner snapshot can mean that its cached thread state has not
+        # hydrated the Goal. Preserve a known persisted status; otherwise keep
+        # the answer unavailable instead of claiming that no Goal exists.
+        goal_text = getattr(fallback, "goal_status", None) or "Unavailable"
+    else:
+        goal_text = "No goal"
     return task_text, goal_text
 
 
 def with_snapshot(target, snapshot):
     if not isinstance(snapshot, dict) or not snapshot:
         return target
-    task_text, goal_text = snapshot_statuses(snapshot)
+    task_text, goal_text = snapshot_statuses(snapshot, target)
     if hasattr(target, "with_snapshot") and hasattr(target, "snapshot"):
         return target.with_snapshot(replace(target.snapshot, task_status=task_text, goal_status=goal_text))
     return replace(target, task_status=task_text, goal_status=goal_text)
@@ -29,7 +39,9 @@ def with_snapshot(target, snapshot):
 def status_summary(target, *, snapshot=None):
     from .status_display import message_status_label
     if isinstance(snapshot, dict) and snapshot:
-        task_text, goal_text = snapshot_statuses(snapshot)
+        task_text, goal_text = snapshot_statuses(snapshot, target)
+        if snapshot.get("goal_source") == "persisted":
+            goal_text += " (saved Goal state; Codex view not loaded)"
     else:
         task_text = getattr(target, "task_status", None) or "Unavailable"
         goal_text = getattr(target, "goal_status", None) or "Unavailable"
@@ -78,9 +90,10 @@ def log_decision(target, snapshot, decision, *, source="automatic", action="deci
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     task = snapshot.get("task")
     goal = snapshot.get("goal")
-    task_text, goal_text = snapshot_statuses(snapshot)
+    task_text, goal_text = snapshot_statuses(snapshot, target)
     raw_task = task.get("type") if isinstance(task, dict) else None
-    detail = f"Message/task status: {task_text} ({raw_task or 'unavailable'}); Goal status: {goal_text} ({goal or 'none'}). Decision: {decision}"
+    goal_source = " (saved Goal state; Codex view not loaded)" if snapshot.get("goal_source") == "persisted" else ""
+    detail = f"Message/task status: {task_text} ({raw_task or 'unavailable'}); Goal status: {goal_text}{goal_source} ({goal or 'none'}). Decision: {decision}"
     record(target, source, action, status, detail)
     logging.getLogger("recharge-ai-task.delivery").info("[%s] %s [%s]: %s", target.provider, target.title, target.id, detail)
 

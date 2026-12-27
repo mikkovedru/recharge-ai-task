@@ -337,6 +337,20 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
         return DeliveryResult(target, False,
             "Native goal recovery requires a chat ID; select a chat or turn off Goal for this target", retryable=False)
     from .goal_control import NativeGoals, GOAL_IDENTITY_FIELDS
+    def reconcile_goal_snapshot(snapshot, expected):
+        """Keep a stale owner null from hiding a matching persisted active Goal."""
+        if (not isinstance(snapshot, dict) or snapshot.get("goal") is not None
+                or not snapshot.get("goal_available", "goal" in snapshot)):
+            return snapshot
+        current = goals.get(target.id)
+        if (current is None or any(current.get(field) != expected.get(field) for field in GOAL_IDENTITY_FIELDS)
+                or not activation_verified(current.get("status"))):
+            return snapshot
+        reconciled = dict(snapshot)
+        # Preserve goal_current from the owner snapshot. The persisted row proves
+        # the Goal exists; it does not prove that the owner has hydrated it.
+        reconciled.update(goal=current["status"], goal_available=True, goal_source="persisted")
+        return reconciled
     def perform(action, operation):
         return operation() if actions is None else actions.perform(action, operation)
     try:
@@ -352,6 +366,8 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                 source = actions.source if actions is not None else "manual" if manual else "automatic"
                 owner, snapshot = load_status(desktop, target, owner, open_chat=open_target,
                                               find_owner=desktop.owner, source=source)
+                if goal is not None:
+                    snapshot = reconcile_goal_snapshot(snapshot, goal)
                 target = with_snapshot(target, snapshot)
                 if actions is not None:
                     actions.target = target
@@ -413,6 +429,8 @@ def recover_target(target, text, *, manual=False, send_prompt=True, require_goal
                 if goal is not None:
                     owner, snapshot = load_status(desktop, target, owner, open_chat=open_target,
                                                   find_owner=desktop.owner, source=source)
+                    if goal is not None:
+                        snapshot = reconcile_goal_snapshot(snapshot, goal)
                     target = with_snapshot(target, snapshot)
                     if actions is not None:
                         actions.target = target

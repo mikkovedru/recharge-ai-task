@@ -199,6 +199,38 @@ def test_no_goal_and_active_goal_use_normal_continuation(monkeypatch, status):
     assert state["sent"] == ["Custom signal"] and not state["resumes"]
 
 
+def test_stale_null_owner_goal_snapshot_keeps_matching_persisted_active_goal(monkeypatch):
+    state = install_recovery(monkeypatch, task="systemError")
+    monkeypatch.setattr(
+        delivery.DesktopIPC,
+        "status_snapshot",
+        lambda self, thread, owner: {
+            "task": {"type": "systemError"}, "goal": None,
+            "goal_available": True, "goal_current": False,
+        },
+    )
+    result = delivery.recover_target(TARGET, "Continue")
+    assert result.success and state["goal"]["status"] == "active"
+    assert result.target.goal_status == "Active"
+    assert state["resumes"] == 1 and state["sent"] == ["Continue"]
+
+
+def test_already_active_persisted_goal_with_null_owner_snapshot_is_satisfied(monkeypatch):
+    state = install_recovery(monkeypatch, status="active", task="idle")
+    monkeypatch.setattr(
+        delivery.DesktopIPC,
+        "status_snapshot",
+        lambda self, thread, owner: {
+            "task": {"type": "idle"}, "goal": None,
+            "goal_available": True, "goal_current": False,
+        },
+    )
+    result = delivery.recover_target(TARGET, "", send_prompt=False)
+    assert result.success and result.skipped
+    assert result.target.goal_status == "Active"
+    assert state["resumes"] == 0 and state["sent"] == []
+
+
 def test_running_tasks_and_completed_cache_are_not_disturbed(monkeypatch):
     state = install_recovery(monkeypatch, task="active")
     assert "already running" in delivery.recover_target(TARGET, "Continue").detail

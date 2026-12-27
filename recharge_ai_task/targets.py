@@ -703,8 +703,6 @@ def discover_targets(provider="codex"):
                                     TaskStatus.NO_GOAL, TaskStatus.UNAVAILABLE, TaskStatus.COMPLETED
                                 }:
                                     current_goal = goal_status(snapshot["goal"])
-                            elif goals is None and snapshot.get("goal_available"):
-                                current_goal = status_label(TaskStatus.NO_GOAL)
                             targets[index] = replace(target,
                                 task_status=task_status(snapshot["task"]), goal_status=current_goal)
                         except Exception as exc:

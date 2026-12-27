@@ -300,3 +300,24 @@ def test_live_unloaded_chat_is_distinct_from_unreachable_desktop(monkeypatch, tm
     action, = recipient_readiness(target, AppConfig(), {}, "Continue").actions
     assert action.state == "uncertain" and action.issue == "task_status"
     assert "load and verify" in action.reason
+
+
+@pytest.mark.parametrize('saved,expected', [(None, 'Unavailable'), ({'one': 'active'}, 'Active')])
+def test_inventory_null_unloaded_owner_goal_preserves_saved_status(monkeypatch, tmp_path, saved, expected):
+    from recharge_ai_task import codex_ipc
+    monkeypatch.setattr(targets.sys, 'platform', 'linux')
+    monkeypatch.setattr(targets, 'discover_homes', lambda: {tmp_path})
+    monkeypatch.setattr(targets, 'daemon_socket_directory', lambda: tmp_path / 'no-daemons')
+    monkeypatch.setattr(targets, 'discover_windows', lambda: [])
+    monkeypatch.setattr(targets, '_saved_threads', lambda _: [{'id': 'one', 'status': {'type': 'notLoaded'}}])
+    monkeypatch.setattr(targets, '_saved_goals', lambda _: saved)
+    class Desktop:
+        def __init__(self, *args, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def owner(self, _): return 'owner'
+        def status_snapshot(self, *_):
+            return {'task': {'type': 'active'}, 'goal': None, 'goal_available': True, 'goal_current': False}
+    monkeypatch.setattr(codex_ipc, 'DesktopIPC', Desktop)
+    target, = targets.discover_targets().targets
+    assert target.goal_status == expected

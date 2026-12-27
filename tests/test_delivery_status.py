@@ -39,6 +39,21 @@ def state(task='idle',goal=None,available=True):
     return dict(task=None if task is None else {'type':task},goal=goal,goal_available=available)
 
 
+def test_null_owner_goal_snapshot_preserves_known_persisted_status():
+    target=replace(TARGET,goal_status='Active')
+    snapshot={'task':{'type':'idle'},'goal':None,'goal_available':True,'goal_current':False}
+    updated=delivery_status.with_snapshot(target,snapshot)
+    assert updated.goal_status=='Active'
+    assert delivery_status.status_summary(target,snapshot=snapshot).endswith('Goal status: Active')
+
+
+def test_null_owner_goal_snapshot_is_unavailable_without_persisted_status():
+    snapshot={'task':{'type':'idle'},'goal':None,'goal_available':True,'goal_current':False}
+    target=delivery_status.with_snapshot(TARGET,snapshot)
+    assert target.goal_status=='Unavailable'
+    assert 'Goal status: Unavailable' in delivery_status.status_summary(TARGET,snapshot=snapshot)
+
+
 def test_unloaded_complete_chat_is_loaded_then_skipped_without_consuming_allowance(monkeypatch):
     calls=install(monkeypatch,[state('notLoaded',None,False),state('idle','complete')])
     result=delivery.send_signals([TARGET],'Continue')[0]
