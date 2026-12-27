@@ -480,7 +480,7 @@ class RecipientPanel(Gtk.Box):
         self.editor_tabs.append_page(self.recovery_tab, self.recovery_tab_header)
 
         # Tab 1: Queued next follow-up messages and goals.
-        self.followup_tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.followup_tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.followup_banner = wrapped()
         self.followup_banner.set_max_width_chars(56)
         self.followup_tab.pack_start(self.followup_banner, False, False, 0)
@@ -1021,7 +1021,11 @@ class RecipientPanel(Gtk.Box):
                     followup_issue=followup_issue,
                 )
                 self._readiness(row)
-                self._render_row_followups(row, target, row_followups, active_followups, followup_issue)
+                unfinished_followups = [item for item in row_followups if item.status != "sent"]
+                original_message = message if unfinished_followups else None
+                self._render_row_followups(row, target, row_followups, active_followups, followup_issue,
+                                           original_message=original_message,
+                                           original_off=not target.send_prompt)
                 colors = status_colors(self)
                 allowances, expanded_allowances, details = [], [], []
                 for action, enabled, used, limit, override in (("Goal", goal, gu, gl, target.goal_limit),
@@ -1037,7 +1041,7 @@ class RecipientPanel(Gtk.Box):
                         elif used.uncertain:
                             text = f"<span foreground='{colors['warning']}'>⚠ {text}</span>"
                         expanded_text = text
-                        if action == "Message" and target.custom_prompt is not None:
+                        if action == "Message" and target.custom_prompt is not None and not unfinished_followups:
                             preview = " ".join(message.splitlines()) or "(empty)"
                             once = " (<b>once</b>)" if target.custom_prompt_once else ""
                             expanded_text += "    |    <b>Custom</b> message" + once + ":"
@@ -1051,7 +1055,7 @@ class RecipientPanel(Gtk.Box):
                 row.allowance_box.set_no_show_all(True)
                 row.allowance_box.set_visible(bool(allowances))
                 row.allowance.set_tooltip_text("\n".join(details))
-                row.custom_message = message if prompt and target.custom_prompt is not None else ""
+                row.custom_message = message if prompt and target.custom_prompt is not None and not unfinished_followups else ""
                 if not row.custom_message:
                     row.expanded = False
                 markup = row.allowance_expanded if row.expanded else row.allowance_collapsed
@@ -1550,16 +1554,24 @@ class RecipientPanel(Gtk.Box):
         if self.followup_composer.get_sensitive():
             self.followup_text.grab_focus()
 
+    def _edit_original_message(self, _button):
+        self.editor_tabs.set_current_page(0)
+        if not self.custom.get_active():
+            self.custom.set_active(True)
+        self.message.grab_focus()
+
     @staticmethod
     def _followup_status_badge(status, colors):
         return followup_status_badge(status, colors)
 
-    def _render_row_followups(self, row, target, items, active_items, followup_issue):
+    def _render_row_followups(self, row, target, items, active_items, followup_issue, *, original_message=None, original_off=False):
         if not items:
             row.followup_box.set_visible(False)
             return
         colors = status_colors(self)
-        strip = followup_row_strip_content(items, active_items, followup_issue, colors)
+        strip = followup_row_strip_content(items, active_items, followup_issue, colors,
+                                           original_message=original_message, original_off=original_off,
+                                           original_meta=self._original_message_meta(target))
         strip_ctx = row.followup_strip.get_style_context()
         if strip["is_error"]:
             strip_ctx.add_class("followup-strip-error")
@@ -1571,6 +1583,14 @@ class RecipientPanel(Gtk.Box):
         row.followup_sep.show()
         row.followup_strip.show_all()
         row.followup_box.set_visible(True)
+
+    @staticmethod
+    def _original_message_meta(target):
+        if target is None:
+            return None
+        if target.custom_prompt is None:
+            return "Default"
+        return "Once" if target.custom_prompt_once else "Custom"
 
     def _set_followup_feedback(self, text="", level="normal"):
         self._followup_feedback_text = text
@@ -1810,7 +1830,43 @@ class RecipientPanel(Gtk.Box):
         else:
             self.followup_banner.set_text(banner_content)
 
+        has_sequence = any(i.status != "sent" for i in items)
+        original_message = effective_message(target, self.picker._prompt_text()) if target is not None and has_sequence else None
+        original_meta = self._original_message_meta(target) if original_message is not None else None
         queued_ids = [i.id for i in items if i.status == "queued"]
+        if original_message is not None:
+            original_row = Gtk.ListBoxRow()
+            original_row.item_id = "original_message"
+            content = Gtk.Box(spacing=6)
+            content.get_style_context().add_class("followup-item")
+            heading = wrapped()
+            off = " · Off" if not target.send_prompt else ""
+            metadata = f" · {original_meta}" if original_meta else ""
+            heading.set_markup(f"<b>#1 Original message{metadata}{off}</b>")
+            original_row.heading = heading
+            text = Gtk.Label(xalign=0)
+            text.set_ellipsize(Pango.EllipsizeMode.END)
+            text.set_text(" ".join(original_message.splitlines()).strip() or "(empty)")
+            text.set_tooltip_text(original_message or "(empty)")
+            info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            info.pack_start(heading, False, False, 0)
+            info.pack_start(text, False, False, 0)
+            edit = Gtk.Button(label="Edit")
+            edit.set_tooltip_text("Edit the original message in Current recovery (Enter / Space)")
+            edit.get_accessible().set_name("Edit original message")
+            edit.set_sensitive(editable)
+            edit.connect("clicked", self._edit_original_message)
+            original_row.edit_button = edit
+            content.pack_start(info, True, True, 0)
+            content.pack_end(edit, False, False, 0)
+            original_row.add(content)
+            # The list can opt out of ``show_all`` while it is empty, so rows
+            # added later must explicitly reveal their complete subtree.
+            original_row.show_all()
+            self.followup_list.add(original_row)
+        display_ids = [i.id for i in items if i.status != "sent"]
+        if original_message is not None:
+            display_ids.insert(0, "original_message")
         for item in items:
             item_row = build_followup_item_row(
                 item,
@@ -1825,6 +1881,7 @@ class RecipientPanel(Gtk.Box):
                 on_edit=self._edit_followup,
                 on_stop_tracking=self._stop_tracking_followup,
                 on_delete=self._delete_followup,
+                display_ids=display_ids,
             )
             self.followup_list.add(item_row)
             self.followup_item_rows[item.id] = item_row

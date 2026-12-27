@@ -291,10 +291,11 @@ try:
     p._render_followup_editor(codex_chat, editable=True); pump(w)
     assert p.followup_list_scroller.get_visible() and p.followup_resize_handle.get_visible()
     assert not p.followup_empty_label.get_visible()
-    row_h = p.followup_list.get_children()[0].get_preferred_height()[1]
-    assert row_h > 0
+    def expected_height():
+        width = p.followup_list.get_allocated_width()
+        return sum(row.get_preferred_height_for_width(width)[1] for row in p.followup_list.get_children()[:5]) + 6
     list_h = p.followup_list_scroller.get_allocated_height()
-    assert 4 * row_h <= list_h <= 5 * row_h + 12, (list_h, row_h)
+    assert abs(list_h - expected_height()) <= 2, (list_h, expected_height())
     assert p.followup_list_scroller.get_vscrollbar().get_visible()
 
     # Dragging the divider sticks across refreshes with more items.
@@ -323,7 +324,7 @@ try:
     assert not p.followup_list_user_sized
     assert not handle.has_grab()
     reset_h = p.followup_list_scroller.get_allocated_height()
-    assert 4 * row_h <= reset_h <= 5 * row_h + 12, (reset_h, row_h)
+    assert abs(reset_h - expected_height()) <= 2, (reset_h, expected_height())
 
     p._followup_resize_hover(handle, None, True)
     assert handle.get_state_flags() & Gtk.StateFlags.PRELIGHT
@@ -454,6 +455,111 @@ try:
     assert 'First saved queued message' not in texts(p.followup_list)
     y=pos(p.followup_item_rows[second.id],p.editor_scroller)[1]
     assert y<p.editor_scroller.get_allocated_height() and y+p.followup_item_rows[second.id].get_allocated_height()>0, ('Manage scrolled away from the sequence',y)
+finally:w.destroy()
+''')
+
+
+def test_original_custom_message_joins_active_queue_sequence_and_single_message_keeps_preview():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+from dataclasses import replace
+main=replace(a,send_prompt=True,send_goal=False,custom_prompt='Primary <message>',custom_prompt_once='once-token')
+only=replace(b,send_prompt=True,send_goal=False,custom_prompt='Only main message',custom_prompt_once='')
+first=fq.add_followup(main,text='First queued follow-up')
+second=fq.add_followup(main,text='Second queued follow-up')
+w=make();p=w.recipient_panel
+try:
+    w.update_recipient(main);w.update_recipient(only)
+    p.select_recipient(main.key);p.editor_tabs.set_current_page(1);pump(w)
+    card=p.rows[main.key]
+    assert card.custom_message=='' and 'Primary' not in card.allowance.get_text()
+    assert not card.preview.get_visible()
+    strip=card.followup_items_label.get_text()
+    assert '#1' in strip and '[Original message · Once]' in strip and 'Primary <message>' in strip
+    assert '#2' in strip and 'First queued follow-up' in strip
+    assert '#3' in strip and 'Second queued follow-up' in strip
+    rows=p.followup_list.get_children()
+    assert rows[0].item_id=='original_message'
+    assert 'Once' in rows[0].heading.get_text()
+    assert not p.followup_item_rows[first.id].up_button.get_sensitive()
+    assert p.followup_item_rows[second.id].up_button.get_sensitive()
+    assert p.followup_item_rows[first.id].meta.get_text().startswith('#2')
+    assert p.followup_item_rows[second.id].meta.get_text().startswith('#3')
+    rows[0].edit_button.clicked();pump(w)
+    assert p.editor_tabs.get_current_page()==0 and p.message.get_editable()
+    fq.delete_followup(second.id);fq.delete_followup(first.id);w._followups_changed();pump(w)
+    assert not card.followup_box.get_visible()
+    assert card.custom_message=='Primary <message>'
+    assert 'Primary <message>' in card.allowance.get_text()
+    p.select_recipient(only.key);p.editor_tabs.set_current_page(0);pump(w)
+    assert p.rows[only.key].custom_message=='Only main message'
+    assert 'Only main message' in p.rows[only.key].allowance.get_text()
+    assert not p.rows[only.key].followup_box.get_visible()
+finally:w.destroy()
+''')
+
+
+def test_inherited_original_message_stays_number_one_when_message_action_is_off():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+from dataclasses import replace
+off=replace(a,send_prompt=False,send_goal=False,custom_prompt=None,custom_prompt_once='')
+queued=fq.add_followup(off,text='Next message')
+w=make();p=w.recipient_panel
+try:
+    w.update_recipient(off);p.select_recipient(off.key);p.editor_tabs.set_current_page(1);pump(w)
+    assert '[Original message · Default · Off]' in p.rows[off.key].followup_items_label.get_text()
+    assert '#1' in p.rows[off.key].followup_items_label.get_text()
+    assert 'Off' in p.rows[off.key].followup_items_label.get_text()
+    assert p.followup_list.get_children()[0].item_id=='original_message'
+    assert p.followup_list.get_children()[0].heading.get_text()=='#1 Original message · Default · Off'
+    assert p.followup_item_rows[queued.id].meta.get_text().startswith('#2')
+finally:w.destroy()
+''')
+
+
+def test_original_queue_row_is_mapped_and_allocated_with_followups():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+from dataclasses import replace
+main=replace(a,send_prompt=True,send_goal=False,custom_prompt='Original message',custom_prompt_once='')
+fq.add_followup(main,text='Queued follow-up')
+w=make();p=w.recipient_panel
+try:
+    w.update_recipient(main);p.select_recipient(main.key);p.editor_tabs.set_current_page(1);pump(w)
+    original=p.followup_list.get_children()[0]
+    assert original.item_id=='original_message'
+    assert original.get_visible() and original.get_mapped()
+    allocation=original.get_allocation()
+    assert allocation.width>0 and allocation.height>0, allocation
+    assert original.heading.get_text().startswith('#1 Original message')
+finally:w.destroy()
+''')
+
+
+def test_unfinished_sequence_numbers_native_failed_and_uncertain_rows_consistently():
+    run_gui(r'''
+from recharge_ai_task import followup_queue as fq
+from dataclasses import replace
+main=replace(a,send_prompt=True,send_goal=False,custom_prompt='Original message')
+native=fq.add_followup(main,text='Native item')
+failed=fq.add_followup(main,text='Failed item')
+uncertain=fq.add_followup(main,text='Uncertain item')
+queued=fq.add_followup(main,text='Queued item')
+fq._finish_item(native.id,status='native_queued',native_id='fixture-native')
+fq._finish_item(failed.id,status='failed',detail='fixture failure')
+fq._finish_item(uncertain.id,status='uncertain',detail='fixture uncertain')
+w=make();p=w.recipient_panel
+try:
+    w.update_recipient(main);p.select_recipient(main.key);p.editor_tabs.set_current_page(1);pump(w)
+    rows=p.followup_list.get_children()
+    assert rows[0].item_id=='original_message'
+    assert p.followup_item_rows[native.id].meta.get_text().startswith('#2')
+    assert p.followup_item_rows[failed.id].meta.get_text().startswith('#3')
+    assert p.followup_item_rows[uncertain.id].meta.get_text().startswith('#4')
+    assert p.followup_item_rows[queued.id].meta.get_text().startswith('#5')
+    strip=p.rows[main.key].followup_items_label.get_text()
+    assert '#1' in strip and '#2' in strip and '#3' in strip and '+2 more queued' in strip
 finally:w.destroy()
 ''')
 
@@ -601,9 +707,9 @@ try:
     wide=check_fit()
     last=p.followup_list.get_children()[-1]
     last_bottom=pos(last,w)[1]+last.get_allocated_height()
-    for viewport in (p.followup_tab_scroller,p.editor_scroller):
+    for viewport_name,viewport in (('follow-up tab',p.followup_tab_scroller),('editor pane',p.editor_scroller)):
         top=pos(viewport,w)[1]
-        assert last_bottom<=top+viewport.get_allocated_height(),(last_bottom,top,viewport.get_allocated_height())
+        assert last_bottom<=top+viewport.get_allocated_height(),(viewport_name,last_bottom,top,viewport.get_allocated_height())
     w.resize(1120,820);pump(w,.7);narrow=check_fit()
     assert narrow[0]<wide[0],(wide,narrow)
     assert narrow[1]>=wide[1],(wide,narrow)

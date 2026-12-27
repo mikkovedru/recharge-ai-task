@@ -63,6 +63,8 @@ If the Codex daemon is offline or rejects `thread/queue/add` as unsupported (`Me
    - **Tab 1 (`Current recovery`):** Exact existing per-target limits, custom message toggle, one-use toggle, and resizable recovery message box.
    - **Tab 2 (`Queued next` / `Queued next (N)`):** Provider capability banner, scrollable ordered queue list with **Up (`↑`)**, **Down (`↓`)**, **Push to Codex now (`⚡`)**, **Retry (`↻`)**, **Edit (`✎`)**, **Delete (`🗑`)**, and **Clear finished** controls (every control has hover tooltips with hotkeys in `()`), plus a resizable composer supporting `Message` / `Goal`, `After current turn` / `After current goal`, Codex native-queue toggle, and `Ctrl+Enter` to add/save (`Esc` to cancel edit).
 
+At compact dashboard heights, the queued page keeps the banner and list heading close to the list so the first five rows remain visible in the initial viewport after the page headers. The list auto-fits those rows using each row's preferred height at its allocated width; additional rows scroll. A user-sized list height remains in effect across refreshes and window resizes until the divider resets it to fit.
+
 ### UI/UX Alternatives Considered
 
 | Alternative | Description | Trade-offs and Decision |
@@ -80,6 +82,8 @@ If the Codex daemon is offline or rejects `thread/queue/add` as unsupported (`Me
 ## Queued-sequence visibility correction
 
 The queued-sequence scroller is deliberately excluded from `show_all()` while empty. Its `Gtk.ListBox` must be shown independently during construction. Otherwise making the populated scroller visible leaves its child list hidden: stored items and card previews exist, but the Queued next tab and Manage show no message rows. The list is now shown explicitly; empty-state visibility remains controlled by the parent scroller. A native regression verifies mapped rows, saved text, correct chat scope and the visible sequence after an actual pointer click on Manage.
+
+When a target has an unfinished follow-up sequence, the presentation puts its effective main message at `#1` in both the compact target-card strip and the Queued next list. The effective text includes the inherited default when no custom text is saved. The row marks the original as Off when the main message action is disabled. Persisted follow-ups keep their existing SQLite rows and dispatch order; their visible sequence numbers start at `#2`, including failed, uncertain and provider-queued records. The old expanded custom-message preview is hidden on the card while the sequence is unfinished, so the main message appears once there. Its Edit button opens Current recovery. Sent-only history does not add the original row. When no unfinished follow-up exists, the card keeps its existing custom-message preview. The main message is presentation-only in the sequence and is never copied into `followups.sqlite`.
 
 ## Target removal and local queue ownership
 

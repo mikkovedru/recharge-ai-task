@@ -260,12 +260,16 @@ def followup_row_strip_content(
     active_items: Sequence[Any],
     followup_issue: str,
     colors: dict[str, str],
+    original_message: str | None = None,
+    original_off: bool = False,
+    original_meta: str | None = None,
 ) -> dict[str, Any]:
     """Build markup and styling flags for the compact row follow-up strip."""
     is_error = followup_issue in _ISSUE_FOLLOWUP_STATUSES
     mode_text = followup_strip_mode_text(active_items)
-    if active_items:
-        header_markup = f"<b>↳ Queued next ({len(active_items)})</b> · {mode_text}"
+    unfinished_items = [item for item in items if item.status != "sent"]
+    if unfinished_items:
+        header_markup = f"<b>↳ Queued next ({len(unfinished_items)})</b> · {mode_text}"
     else:
         header_markup = f"<b>↳ Follow-up history ({len(items)})</b>"
     if is_error:
@@ -274,16 +278,23 @@ def followup_row_strip_content(
 
     prioritized = [i for i in items if i.status != "sent"] or list(items[-3:])
     lines = []
-    for seq_index, item in enumerate(prioritized[:3], 1):
-        prefix = f"#{seq_index}" if item.status in _ACTIVE_FOLLOWUP_STATUSES else "•"
+    has_sequence = original_message is not None
+    if has_sequence:
+        preview = truncate_preview(original_message, max_len=54) or "(empty)"
+        off = " · Off" if original_off else ""
+        metadata = f" · {escape_markup(original_meta)}" if original_meta else ""
+        lines.append(f"<b>#1</b> [Original message{metadata}{off}] {escape_markup(preview)}")
+    offset = 1 if has_sequence else 0
+    for seq_index, item in enumerate(prioritized[:max(0, 3 - offset)], 1 + offset):
+        prefix = f"#{seq_index}" if item.status != "sent" else "•"
         preview = truncate_preview(item.text, max_len=54)
         badge = followup_status_badge(item.status, colors)
         lines.append(
             f"<b>{prefix}</b> [{followup_kind_label(item.kind)} · {followup_trigger_label(item.trigger)}] "
             f"{escape_markup(preview)} — {badge}"
         )
-    if len(prioritized) > 3:
-        lines.append(f"<i>+{len(prioritized) - 3} more queued…</i>")
+    if len(prioritized) > 3 - offset:
+        lines.append(f"<i>+{len(prioritized) - (3 - offset)} more queued…</i>")
 
     return {
         "header_markup": header_markup,
@@ -421,6 +432,7 @@ def build_followup_item_row(
     on_stop_tracking,
     on_delete,
     native_queue_cancellation: bool | None = None,
+    display_ids: Sequence[str] | None = None,
 ):
     """Construct one GTK ``ListBoxRow`` for the follow-up queue editor list."""
     from gi.repository import Gtk, Pango
@@ -439,10 +451,12 @@ def build_followup_item_row(
 
     info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     meta = wrapped_fn()
-    meta.set_markup(followup_item_meta_markup(item, queued_ids, colors))
+    meta.set_markup(followup_item_meta_markup(item, queued_ids if display_ids is None else display_ids, colors))
     preview = Gtk.Label(xalign=0)
     preview.set_ellipsize(Pango.EllipsizeMode.END)
     preview.set_text(" ".join(item.text.splitlines()).strip())
+    item_row.meta = meta
+    item_row.preview = preview
     cancel_lbl = Gtk.Label(label=cancel_info.badge_text, xalign=0)
     cancel_lbl.set_line_wrap(True)
     cancel_lbl.set_halign(Gtk.Align.START)

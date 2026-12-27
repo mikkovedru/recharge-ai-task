@@ -108,6 +108,13 @@ def test_followup_strip_tab_banner_and_composer_options():
     assert "Hybrid (Codex + Watch)" in strip["header_markup"]
     assert "Bad &lt;step&gt;" in strip["items_markup"]
     assert "+1 more queued…" in strip["items_markup"]
+    primary_strip = fuh.followup_row_strip_content(
+        [native, watched], [native, watched], "", _COLORS, original_message="Primary <message>")
+    assert "#1</b> [Original message] Primary &lt;message&gt;" in primary_strip["items_markup"]
+    once_strip = fuh.followup_row_strip_content(
+        [native], [native], "", _COLORS, original_message="Primary", original_meta="Once")
+    assert "#1</b> [Original message · Once] Primary" in once_strip["items_markup"]
+    assert "#2</b> [Message · After turn]" in primary_strip["items_markup"]
 
     cap_ok = QueueCapability(True, True, False, True, "Supported summary")
     cap_no = QueueCapability(False, False, False, False, "", "Not supported <here>")
