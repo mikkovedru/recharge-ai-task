@@ -57,3 +57,7 @@ On 2026-11-29, the original source snapshot also failed `test_selected_off_butto
 ## Shared quota-summary columns
 
 The All-tab summary now uses [shared provider quota columns](2026-12-26_quota-summary-layout.md), including separate Antigravity pool rows. The later document describes alignment, missing/disabled windows and selection retention. The provider detail-page principles above remain in force.
+
+## Text undo history
+
+The GTK focus hook attaches undo history to editable entries and text views as they receive focus, including fields in dialogs created later. When a widget is reused for another target, the target editor explicitly clears its history even if both targets contain the same text. History retains at most 100 snapshots and normally at most one million characters in total; one snapshot may exceed the character limit so a large field still has one undo step.

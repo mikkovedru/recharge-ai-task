@@ -24,6 +24,9 @@ def install_readability(window):
     Use theme colors and a priority below semantic status styles so status,
     selection and checked-action colors retain their meaning in either theme.
     """
+    # Dashboard and standalone settings initialize their GTK windows here.
+    from .text_undo import install_text_undo
+    install_text_undo()
     window.get_style_context().add_class("recharge-ui")
     css = Gtk.CssProvider()
     css.load_from_data(b"""

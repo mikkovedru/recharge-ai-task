@@ -1363,6 +1363,8 @@ class RecipientPanel(Gtk.Box):
         target = self.picker.selected.get(self.selected_key)
         editor_key = target.key if target is not None else None
         if editor_key != self.editor_target_key:
+            from .text_undo import reset_text_undo
+            reset_text_undo(self.message)
             self.prompt_limit.dismiss_number_editor()
             self.goal_limit.dismiss_number_editor()
             self.editing_followup_id = None
