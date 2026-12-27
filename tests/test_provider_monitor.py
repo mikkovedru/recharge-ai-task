@@ -4,7 +4,7 @@ import pytest
 from recharge_ai_task.config import AppConfig
 from recharge_ai_task.delivery_policy import Usage
 from recharge_ai_task.provider_monitor import provider_status, observations, statistics
-from recharge_ai_task.quota import Quota,RateWindow
+from recharge_ai_task.quota import Quota,RateWindow,format_reset_time
 from recharge_ai_task.targets import Target
 
 
@@ -112,6 +112,11 @@ def test_epoch_observations_use_aware_timestamps_for_windows(monkeypatch):
     monkeypatch.setattr(provider_monitor, 'datetime', WindowsDatetime)
     data = status(quota=Quota('Plus', RateWindow(20, 300, 1300), None, False), checked_at=1)
     assert 'Updated' in data['freshness'] and 'resets' in data['windows'][0][2]
+
+
+def test_provider_reset_timestamp_uses_numeric_month_and_comma():
+    data = status(quota=Quota('Plus', RateWindow(20, 300, 1300), None, False), now=1000)
+    assert f"resets {format_reset_time(1300)}" in data['windows'][0][2]
 
 
 def test_antigravity_dual_quota_providers_exhausted_only_when_both_exhausted():

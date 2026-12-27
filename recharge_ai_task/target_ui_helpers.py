@@ -8,7 +8,7 @@ import time
 from .config import PROVIDER_LABELS, PROVIDERS, TERMINAL_PROVIDERS
 from .delivery_policy import effective_limit
 from .followup_ui_helpers import escape_markup, followup_outcome_level
-from .quota import disabled_window_reason, quota_windows
+from .quota import disabled_window_reason, format_reset_time, quota_windows
 from .status_display import BORDER_COLORS, message_status_label, status_level
 
 PROVIDER_DISPLAY_NAMES = {
@@ -217,7 +217,7 @@ def format_quota_window_markup(quota, window, colors: dict[str, str], *, now: fl
     hours, remainder = divmod(remainder, 3600)
     minutes, seconds = divmod(remainder, 60)
     countdown = (f"{days}d " if days else "") + f"{hours:02}:{minutes:02}:{seconds:02}"
-    reset = time.strftime("%a %d %b %H:%M:%S", time.localtime(window.resets_at))
+    reset = format_reset_time(window.resets_at)
     text = escape_markup(f"{label}: {window.remaining_percent:g}% left")
     suffix = escape_markup(f" · resets {reset} ({countdown})")
     level = "error" if window.remaining_percent <= 0 else "warning" if window.remaining_percent <= 15 else None

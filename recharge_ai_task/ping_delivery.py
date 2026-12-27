@@ -36,7 +36,7 @@ from .pings import (
     next_active_start,
     select_quota_window,
 )
-from .quota import Quota, active_quota_windows, discover_codex, fetch_quota, normalize_profile_path
+from .quota import Quota, active_quota_windows, discover_codex, fetch_quota, format_reset_time, normalize_profile_path
 from .targets import codex_home
 
 _log = logging.getLogger("recharge-ai-task.pings")
@@ -625,7 +625,7 @@ def send_ping(
             quota = None
         window = _matched_started_window(quota, ping)
         if window is not None:
-            reset_label = time.strftime("%Y-%m-%d %H:%M", time.localtime(window.resets_at))
+            reset_label = format_reset_time(window.resets_at)
             detail = f"Ping sent; quota timer active (resets {reset_label})"
             result = PingResult(
                 ok=True,

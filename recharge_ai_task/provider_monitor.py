@@ -5,6 +5,7 @@ from .delivery_policy import Usage, effective_limit
 from .quota import (
     active_quota_windows,
     disabled_window_reason,
+    format_reset_time,
     quota_blocked,
     quota_partially_exhausted,
     quota_windows,
@@ -156,7 +157,7 @@ def provider_status(provider, *, targets, config, usage, quota=None, error='', n
                 continue
             if window.resets_at:
                 seconds=max(0,int(window.resets_at-now));days,remainder=divmod(seconds,86400);hours,remainder=divmod(remainder,3600);minutes,seconds=divmod(remainder,60)
-                reset=datetime.fromtimestamp(window.resets_at, timezone.utc).astimezone().strftime('%a %d %b %H:%M:%S')
+                reset=format_reset_time(window.resets_at)
                 timing=f'resets {reset} ({str(days)+"d " if days else ""}{hours:02}:{minutes:02}:{seconds:02})'
             else:timing='window not started'
             windows.append((name, window.used_percent, timing))

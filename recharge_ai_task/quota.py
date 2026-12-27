@@ -19,6 +19,11 @@ from .domain.timeouts import QUOTA_PROBE_TIMEOUTS
 from .i18n import t
 
 
+def format_reset_time(timestamp: int | float) -> str:
+    """Format a quota reset in local time with a numeric month."""
+    return time.strftime("%a %d.%m, %H:%M:%S", time.localtime(timestamp))
+
+
 @dataclass(frozen=True)
 class ProviderIdentity:
     """Normalized identity scoping quota checks and delivery to one account profile."""
@@ -429,7 +434,7 @@ def format_quota(quota: Quota) -> str:
     if quota_blocked(quota):
         reset_at = next_recovery_reset_at(quota)
         if reset_at:
-            reset_dt = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(reset_at))
+            reset_dt = format_reset_time(reset_at)
             lines.append(t("quota.blocked", time=reset_dt))
     else:
         partial = quota_partially_exhausted(quota)
