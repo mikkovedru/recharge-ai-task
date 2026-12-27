@@ -462,16 +462,42 @@ def test_removing_a_chat_clears_its_queue_without_affecting_other_chats():
     run_gui(r'''
 from recharge_ai_task import followup_queue as fq
 from recharge_ai_task.scheduler.lifecycle import collect_scheduled_tasks
+from dataclasses import replace
 first=fq.add_followup(a,kind='message',text='Discard on removal',trigger='after_turn')
 other=fq.add_followup(b,kind='message',text='Preserve another chat',trigger='after_turn')
 w=make();p=w.recipient_panel
 try:
+    w.update_recipient(replace(a,custom_prompt='Remove this custom message',custom_prompt_once='once-token'))
     click(p.rows[a.key].remove,w);pump(w)
     assert a.key not in w.selected and fq.get_followup(first.id) is None
+    removed=w.targets[a.key]
+    assert removed.custom_prompt is None and removed.custom_prompt_once==''
+    assert removed.prompt_limit==a.prompt_limit and removed.goal_limit==a.goal_limit
     assert fq.get_followup(other.id) is not None and b.key in w.selected
     assert all(task.task_id!='followup:'+first.id for task in collect_scheduled_tasks())
     w.update_recipient(a);pump(w)
     assert not p.rows[a.key].followup_box.get_visible()
+finally:w.destroy()
+''')
+
+
+def test_removing_queued_new_chat_clears_its_initial_message_payload():
+    run_gui(r'''
+from recharge_ai_task.targets import Target
+from dataclasses import replace
+tmp=config_dir()
+queued=Target('new_chat','new-chat-remove','Queued chat',provider='codex',cwd=str(tmp),
+    send_prompt=True,custom_prompt='Initial queued message',custom_prompt_once='initial-token',
+    prompt_limit=4,goal_limit=2,
+    new_chat={'provider':'codex','cwd':str(tmp),'message':'Initial queued message','goal':'Ship it'})
+w=make();p=w.recipient_panel
+try:
+    w.update_recipient(queued)
+    w.remove_recipient(queued.key);pump(w)
+    removed=w.targets[queued.key]
+    assert removed.custom_prompt is None and removed.custom_prompt_once==''
+    assert removed.prompt_limit==4 and removed.goal_limit==2
+    assert removed.new_chat=={'provider':'codex','cwd':str(tmp),'message':'','goal':'Ship it'}
 finally:w.destroy()
 ''')
 

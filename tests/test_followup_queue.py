@@ -693,19 +693,19 @@ def test_legacy_followups_schema_migrates_and_honors_null_owner_created_at(tmp_p
 
 
 
-def test_removing_target_queue_clears_only_its_unfinished_items(tmp_path):
+def test_removing_target_queue_clears_all_its_items(tmp_path):
     from recharge_ai_task.followup_store import clear_target_queue
     first=_codex_target(tmp_path,'remove-first')
     other=_codex_target(tmp_path,'keep-other')
     queued=fq.add_followup(first,text='Remove queued')
     failed=fq.add_followup(first,text='Remove failed')
-    sent=fq.add_followup(first,text='Keep sent history')
+    sent=fq.add_followup(first,text='Remove sent history')
     untouched=fq.add_followup(other,text='Keep another queue')
     fq._finish_item(failed.id,status='failed',detail='fixture')
     fq._finish_item(sent.id,status='sent',detail='fixture',dispatched=True)
-    assert clear_target_queue(first.key)==2
+    assert clear_target_queue(first.key)==3
     assert fq.get_followup(queued.id) is None and fq.get_followup(failed.id) is None
-    assert fq.get_followup(sent.id).status=='sent'
+    assert fq.get_followup(sent.id) is None
     assert fq.get_followup(untouched.id).text=='Keep another queue'
 
 

@@ -951,7 +951,10 @@ class TargetPicker(Gtk.Window):
         except Exception as exc:
             self._message(str(exc), "error", provider=target.provider)
             return
-        target = replace(self.selected.pop(key), send_prompt=False, send_goal=False)
+        target = self.selected.pop(key)
+        new_chat = {**target.new_chat, "message": ""} if target.new_chat is not None else None
+        target = replace(target, send_prompt=False, send_goal=False, custom_prompt=None,
+                         custom_prompt_once="", new_chat=new_chat)
         self.update_recipient(target, include=False)
         if removed:
             self._followups_changed()

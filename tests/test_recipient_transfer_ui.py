@@ -124,7 +124,7 @@ finally:w.destroy()
 ''')
 
 
-def test_inactive_main_selection_previews_saved_settings_without_reactivating():
+def test_inactive_main_selection_previews_saved_limits_without_restoring_custom_text():
     run_gui(r'''
 w=make();p=w.recipient_panel
 try:
@@ -149,7 +149,7 @@ try:
             assert p.preview_key==b.key and p.selected_key is None
             assert p.editor_frame.get_style_context().has_class('target-settings-preview')
             assert p.editor_notice.get_visible()
-            assert p.custom.get_active() and p.once.get_active()
+            assert not p.custom.get_active() and not p.once.get_active()
             assert not p.custom.is_sensitive() and not p.once.is_sensitive()
             assert p.prompt_limit.limited.get_label()=='7' and p.goal_limit.limited.get_label()=='3'
             for control in (p.prompt_limit,p.goal_limit):
@@ -160,12 +160,12 @@ try:
                 background=context.get_background_color(flags)
                 assert close_color(background,rgba('#b3261e')),(theme,dark,background)
                 assert contrast(foreground,background)>=4.5,(theme,dark,foreground,background)
-            assert p.message_buffer.get_text(*p.message_buffer.get_bounds(),True)=='Retained custom text'
+            assert p.message_buffer.get_text(*p.message_buffer.get_bounds(),True)==w._prompt_text()
             assert not p.message.get_editable() and p.message.is_sensitive()
             assert b.key not in w.selected and b.key not in p.rows
             assert AppConfig.load().desktop_targets==before
             w.refresh();pump(w)
-            assert p.preview_key==b.key and p.custom.get_active() and p.once.get_active()
+            assert p.preview_key==b.key and not p.custom.get_active() and not p.once.get_active()
             choose(a.key)
             assert p.selected_key==a.key and p.preview_key is None and not p.editor_notice.get_visible()
             assert p.custom.is_sensitive() and p.message.get_editable()
@@ -175,7 +175,7 @@ try:
             surface.write_to_png('/tmp/2026-11-17_passive-settings-preview-%s-%s-%s.png'%(theme,dark,size[0]))
     assert [c for c in commands[len(sent):] if c in ('start-watch','start-watch-blocked')]==[]
     w.remove_recipient(a.key);pump(w);choose(b.key)
-    assert not p.rows and p.preview_key==b.key and p.once.get_active()
+    assert not p.rows and p.preview_key==b.key and not p.once.get_active()
     w.update_recipient(replace(w.targets[b.key],custom_prompt=None,custom_prompt_once=''),include=False);pump(w)
     assert not p.custom.get_active() and not p.once.get_active()
     assert p.message_buffer.get_text(*p.message_buffer.get_bounds(),True)==w._prompt_text()

@@ -27,7 +27,8 @@ try:
     assert '<b>Message</b>:' in row.allowance.get_label() and '(<b>once</b>)' in row.allowance.get_label()
     p.once.set_active(False);pump(w)
     assert 'Custom message: Custom <tag> & text' in row.allowance.get_text()
-    assert 'turn off both Goal and Message' in row.remove.get_tooltip_text()
+    assert 'clear its custom message' in row.remove.get_tooltip_text()
+    assert 'turn off Goal and Message' in row.remove.get_tooltip_text()
     assert pos(row.remove,w)[1]>pos(row.indicator,w)[1]
     p.list.emit('row-activated',row);pump(w)
     assert b.key not in w.selected and b.key not in p.rows
@@ -37,7 +38,7 @@ try:
     path=next(r.path for r in w.filtered if r[17]==b.key)
     w.table.emit('row-activated',path,w.title_column);pump(w)
     assert b.key in p.rows and not any(w.selected[b.key].signal_actions())
-    assert w.selected[b.key].custom_prompt=='Custom <tag> & text'
+    assert w.selected[b.key].custom_prompt is None
     path=next(r.path for r in w.filtered if r[17]==b.key)
     w.table.emit('row-activated',path,w.title_column);pump(w)
     assert b.key not in p.rows and len(p.rows)==1

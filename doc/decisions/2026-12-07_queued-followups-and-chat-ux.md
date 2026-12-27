@@ -83,7 +83,7 @@ The queued-sequence scroller is deliberately excluded from `show_all()` while em
 
 ## Target removal and local queue ownership
 
-Removing a target now clears its unfinished local follow-ups before removing its action-list membership. The cleanup uses a target-scoped `BEGIN IMMEDIATE` transaction and bumps the queue revision so card and timeline projections refresh. Completed sent rows remain history; other chats' queues are untouched. A live `dispatching` item blocks removal without partially deleting its queue.
+Removing a target clears its custom message and all local follow-up records before removing its action-list membership. The cleanup uses a target-scoped `BEGIN IMMEDIATE` transaction and bumps the queue revision so card and timeline projections refresh. This includes completed sent rows; other chats' queues are untouched. A live `dispatching` item blocks removal without partially deleting its queue.
 
 Submitted (`native_queued`) and uncertain entries require an explicit stop-tracking confirmation as part of target removal. Clearing local records cannot cancel work already held by a provider. The dialog and resulting warning say this directly. The transaction rechecks live dispatch and whether submitted or uncertain entries require stop-tracking consent after the UI snapshot. A newly claimed send blocks removal. [Store tests](../../tests/test_followup_queue.py) cover scope and transaction guards; [native UI tests](../../tests/test_followup_queue_ui.py) cover actual removal, cancellation, confirmation and preserved other targets.
 
