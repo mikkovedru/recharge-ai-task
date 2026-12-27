@@ -92,6 +92,8 @@ class TargetPicker(Gtk.Window):
         self.busy = False
         self.closed = False
         self._manual_goal_continuations = []
+        self._message_edit_timer = 0
+        self._message_reload_pending = False
         self.runtime = None
         self.runtime_busy = False
         self.activity_busy = False
@@ -474,7 +476,7 @@ class TargetPicker(Gtk.Window):
             self.default_editor.restore_size(self.default_editor.editor_size()[0], 56)
         self.default_group.pack_start(self.default_editor, True, True, 0)
         box.pack_start(prompt, False, False, 0)
-        self.signal_buffer.connect("changed", self._preferences_changed)
+        self.signal_buffer.connect("changed", self._default_message_changed)
         self._manual_goal_settings_signature = self._manual_goal_settings()
         self.summary = Gtk.Label(xalign=0)
         self.summary.set_line_wrap(True)
@@ -1069,6 +1071,31 @@ class TargetPicker(Gtk.Window):
             self._manual_goal_settings_signature = settings_signature
         return self.save()
 
+    def _default_message_changed(self, *_):
+        self._save_message_edit()
+        if hasattr(self, "recipient_panel"):
+            self.recipient_panel.refresh_message_previews()
+
+    def _save_message_edit(self):
+        signature = self._manual_goal_settings()
+        if signature != self._manual_goal_settings_signature:
+            self._cancel_manual_goal_continuations()
+            self._manual_goal_settings_signature = signature
+        self.save(fast_message=True)
+
+    def _finish_message_edit(self):
+        self._message_edit_timer = 0
+        self._summary()
+        if self._message_reload_pending:
+            self._message_reload_pending = False
+            self._reload_saved_settings()
+        return False
+
+    def _flush_message_edit(self):
+        if self._message_edit_timer:
+            GLib.source_remove(self._message_edit_timer)
+            self._finish_message_edit()
+
     def _manual_goal_settings(self):
         if not hasattr(self, "signal_buffer"):
             return None
@@ -1124,7 +1151,7 @@ class TargetPicker(Gtk.Window):
         if message and message != self._save_notice:
             self._message(message, "error" if self.autosave_error else "warning")
         self._save_notice = message
-        if hasattr(self, "recipient_panel"):
+        if hasattr(self, "recipient_panel") and not self._message_edit_timer:
             self.recipient_panel.render(saved, only_changed=only_changed, _refresh_storage=(only_changed and _refresh_storage))
         self._render_runtime(saved)
 
@@ -1135,6 +1162,7 @@ class TargetPicker(Gtk.Window):
             self.destroy()
 
     def _destroy(self, *_):
+        self._flush_message_edit()
         self._cancel_manual_goal_continuations()
         self.window_layout.close()
         self.table_layout.close()
@@ -2091,7 +2119,9 @@ class TargetPicker(Gtk.Window):
         except Exception as exc:
             self._message(str(exc), "error")
 
-    def save(self, *_):
+    def save(self, *_, fast_message=False):
+        if not fast_message:
+            self._flush_message_edit()
         # Save synchronously and atomically: rapid checkbox changes cannot race
         # each other, discovery, window closing, or watch startup. Empty prompt
         # drafts may be saved, but sending/watching validates them separately.
@@ -2116,10 +2146,16 @@ class TargetPicker(Gtk.Window):
         self.config = config
         self.autosave_error = ""
         self.saved_signature = self._signature(self.selected.values(), config.continue_prompt)
-        self._summary()
         live_edit = (self.runtime or {}).get("live_messages") and previous_watch == tray_control.watch_restart_settings(tray_control.watch_settings(config))
-        if not live_edit:
-            self._reload_saved_settings()
+        if fast_message:
+            self._message_reload_pending |= not live_edit
+            if self._message_edit_timer:
+                GLib.source_remove(self._message_edit_timer)
+            self._message_edit_timer = GLib.timeout_add(350, self._finish_message_edit)
+        else:
+            self._summary()
+            if not live_edit:
+                self._reload_saved_settings()
         return True
 
     def _reload_saved_settings(self):
@@ -2165,6 +2201,7 @@ class TargetPicker(Gtk.Window):
         return True
 
     def send(self, *_):
+        self._flush_message_edit()
         if not self.recipient_panel.chat_tab_active():
             return
         if not any(any(t.signal_actions()) for t in self.selected.values()):

@@ -1298,6 +1298,16 @@ class RecipientPanel(Gtk.Box):
         if self.updating:
             return
         keys = {row.key for row in self.list.get_selected_rows()}
+        if self.picker._message_edit_timer:
+            self.picker._flush_message_edit()
+            self.updating = True
+            try:
+                self.list.unselect_all()
+                for key in keys:
+                    if key in self.rows:
+                        self.list.select_row(self.rows[key])
+            finally:
+                self.updating = False
         added = keys - self.selected_keys
         self.selected_keys = keys
         if added:
@@ -1322,6 +1332,10 @@ class RecipientPanel(Gtk.Box):
     def select_recipient(self, key, *, preserve_selection=False, open_chat=True):
         if self.updating:
             return
+        if self.picker._message_edit_timer:
+            if key == self.selected_key and preserve_selection:
+                return
+            self.picker._flush_message_edit()
         if open_chat:
             self.show_chat_tab()
         self.updating = True
@@ -1492,9 +1506,57 @@ class RecipientPanel(Gtk.Box):
             return
         target = self.picker.selected.get(self.selected_key)
         if target is not None:
-            self._set_custom_appearance(self.custom.get_active())
-            self.picker.update_recipient(replace(target, custom_prompt=self.message_buffer.get_text(*self.message_buffer.get_bounds(), True),
-                custom_prompt_once=str(uuid4()) if self.once.get_active() else ""))
+            target = replace(target, custom_prompt=self.message_buffer.get_text(*self.message_buffer.get_bounds(), True),
+                custom_prompt_once=str(uuid4()) if self.once.get_active() else "")
+            self.picker.preferences[target.key] = target
+            self.picker.targets[target.key] = target
+            self.picker.selected[target.key] = target
+            self.picker._save_message_edit()
+            self.refresh_message_previews(target.key)
+
+    def refresh_message_previews(self, key=None):
+        selected = self.picker.selected.get(self.selected_key) or self.picker.targets.get(self.preview_key)
+        if key is None and selected is not None and selected.custom_prompt is None:
+            self.updating = True
+            try:
+                self.message_buffer.set_text(self.picker._prompt_text())
+            finally:
+                self.updating = False
+        for target_key, target in self.picker.selected.items():
+            if key is not None and target_key != key:
+                continue
+            if key is None and target.custom_prompt is not None:
+                continue
+            row = self.rows.get(target_key)
+            if row is None:
+                continue
+            message = effective_message(target, self.picker._prompt_text())
+            items = self._cached_followups_by_key.get(target_key, ())
+            active = [item for item in items if item.status in {"queued", "dispatching", "native_queued"}]
+            issue = "uncertain" if any(item.status == "uncertain" for item in items) else "failed" if any(item.status == "failed" for item in items) else ""
+            row.automatic = recipient_readiness(target, self.picker.config, self.last_usage, message, ledger_error=self.ledger_error)
+            row.manual = recipient_readiness(target, self.picker.config, self.last_usage, message, manual=True, ledger_error=self.ledger_error)
+            row.health_ok = target_health(target, row.automatic, queued_followups=len(active), followup_issue=issue)
+            self._readiness(row)
+            unfinished = any(item.status != "sent" for item in items)
+            if unfinished:
+                self._render_row_followups(row, target, items, active, issue, original_message=message, original_off=not target.send_prompt)
+            elif target.send_prompt and target.custom_prompt is not None:
+                row.custom_message = message
+                row.preview.set_text(message)
+                preview = " ".join(message.splitlines()) or "(empty)"
+                row.allowance_collapsed = row.allowance_expanded + " " + GLib.markup_escape_text(preview)
+                row.allowance.set_markup(row.allowance_expanded if row.expanded else row.allowance_collapsed)
+                tip_prefix = (row.allowance.get_tooltip_text() or "").split("Custom message", 1)[0]
+                once = " (once)" if target.custom_prompt_once else ""
+                row.allowance.set_tooltip_text(tip_prefix + "Custom message" + once + ": " + message)
+                self._queue_preview(row.allowance_box, None, row)
+            if target_key == self.selected_key:
+                for item_row in self.followup_list.get_children():
+                    if getattr(item_row, "item_id", None) == "original_message":
+                        item_row.message_label.set_text(" ".join(message.splitlines()).strip() or "(empty)")
+                        item_row.message_label.set_tooltip_text(message or "(empty)")
+                        break
 
     def _queue_action_heights(self, *_):
         if not self._action_height_update:
@@ -1875,6 +1937,7 @@ class RecipientPanel(Gtk.Box):
             text.set_ellipsize(Pango.EllipsizeMode.END)
             text.set_text(" ".join(original_message.splitlines()).strip() or "(empty)")
             text.set_tooltip_text(original_message or "(empty)")
+            original_row.message_label = text
             info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             info.pack_start(heading, False, False, 0)
             info.pack_start(text, False, False, 0)
