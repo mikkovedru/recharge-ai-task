@@ -186,3 +186,18 @@ def test_followup_dispatch_skips_when_gate_blocks_approval_or_routing_error(tmp_
     outcome2 = followup_queue._dispatch_codex_watched(routed, item)
     assert outcome2.status == "skipped"
     assert "bad endpoint" in outcome2.detail.lower()
+
+
+def test_codex_status_deferral_does_not_apply_to_other_providers_or_windows():
+    from recharge_ai_task.targets import Target
+    busy_session = Target('session', 'one', 'Chat', provider='antigravity', task_status='Running')
+    busy_window = Target('window', 'one', 'Window', provider='codex', task_status='Running')
+    for target in (busy_session, busy_window):
+        decision = evaluate_execution_gate(ExecutionContext(target=target, defer_codex_thread_status=True))
+        assert BlockReason.SESSION_BUSY in decision.reasons
+    thread = Target('thread', 'one', 'Chat', provider='codex', task_status='Running', goal_status='Paused')
+    decision = evaluate_execution_gate(ExecutionContext(target=thread, action='goal', defer_codex_thread_status=True,
+                                                         global_paused=True))
+    assert BlockReason.GLOBAL_PAUSED in decision.reasons
+    assert BlockReason.SESSION_BUSY not in decision.reasons
+    assert BlockReason.PAUSED_GOAL not in decision.reasons

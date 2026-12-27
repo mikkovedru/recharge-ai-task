@@ -263,6 +263,7 @@ def test_watch_log_includes_message_and_goal_statuses_when_not_sending(monkeypat
         'antigravity',RateWindow(20,300,9999999999),None,False,
     ))
     monkeypatch.setattr(session_catalog,'quota_profile_matches',lambda t: False)
+    monkeypatch.setattr(session_catalog,'validate_session',lambda t: t)
     state=watch.WatchState(pending=True,wake_at=0)
     watch.run_desktop_watch(watch.WatchConfig(
         provider='antigravity',desktop_targets=(target,),continue_prompt='Continue',

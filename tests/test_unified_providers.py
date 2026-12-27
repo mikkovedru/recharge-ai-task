@@ -326,7 +326,7 @@ def test_automatic_start_guard_reaches_each_provider_and_survives_checkpoint(mon
 def test_real_mixed_watch_recovers_codex_and_muse_while_claude_login_fails(monkeypatch):
     available=quota.Quota('test',quota.RateWindow(20,300,int(time.time()+100)),None,False)
     blocked=replace(available,primary=replace(available.primary,used_percent=100),rate_limit_reached=True)
-    counters={'codex':0,'muse':0};sent=[];stop=watch.StopEvent();state=watch.WatchState()
+    counters={'codex':0,'muse':0};sent=[];validated=[];stop=watch.StopEvent();state=watch.WatchState()
     def fetch(provider):
         counters[provider]+=1
         return blocked if counters[provider]==1 else available
@@ -336,16 +336,23 @@ def test_real_mixed_watch_recovers_codex_and_muse_while_claude_login_fails(monke
     monkeypatch.setattr(claude,'fetch_claude_quota',lambda:(_ for _ in ()).throw(RuntimeError('login missing')))
     from recharge_ai_task.target_delivery import DeliveryResult
     def send(targets,*args,**kwargs):
-        sent.extend(t.provider for t in targets)
+        sent.extend(targets)
         if len(sent)==2:stop.set()
         return [DeliveryResult(t,True,'accepted',completed_actions=('prompt',)) for t in targets]
     monkeypatch.setattr(watch,'send_signals',send)
-    targets=tuple(Target('session',p,p,provider=p,instance=str(catalog.muse_home()) if p=='muse' else '',send_prompt=True,send_goal=False) for p in ('codex','claude','muse'))
+    targets=tuple(Target('thread' if p=='codex' else 'session',p,p,provider=p,instance=str(catalog.muse_home()) if p=='muse' else '',send_prompt=True,send_goal=False, custom_prompt='Selected', prompt_limit=3) for p in ('codex','claude','muse'))
+    def validate(target):
+        assert target.provider == 'muse' and target.key == targets[2].key
+        validated.append(target.key)
+        return replace(target, task_status='Idle', custom_prompt=None, prompt_limit=None)
+    monkeypatch.setattr(catalog, 'validate_session', validate)
     AppConfig(desktop_targets=[t.to_dict() for t in targets]).save()
     timer=threading.Timer(5,stop.set);timer.start()
     try:
         assert watch.run_desktop_watch(watch.WatchConfig(provider='all',desktop_targets=targets,state=state,poll_seconds=1,grace_seconds=0),stop)==0
-        assert sorted(sent)==['codex','muse']
+        assert sorted(t.provider for t in sent)==['codex','muse']
+        assert validated == [targets[2].key]
+        assert all(t.custom_prompt == 'Selected' and t.prompt_limit == 3 for t in sent)
         assert state.progress['providers']['claude']['quota_error']=='login missing'
         assert all(state.provider_states[p]['delivered'] for p in ('codex','muse'))
     finally:timer.cancel()

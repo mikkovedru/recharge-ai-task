@@ -68,6 +68,7 @@ class ExecutionContext:
     active_retry_backoff: bool = False
     retry_detail: str = ""
     require_live_status: bool = False
+    defer_codex_thread_status: bool = False
     budget_decision: BudgetDecision | None = None
     power_blocked_detail: str = ""
 
@@ -109,6 +110,7 @@ def evaluate_execution_gate(ctx: ExecutionContext) -> GateDecision:
     cannot be bypassed by ``manual=True``.
     """
     target = ctx.target
+    defer_status = ctx.defer_codex_thread_status and target.provider == "codex" and target.kind == "thread"
     reasons: list[BlockReason] = []
     notes: list[str] = []
 
@@ -158,6 +160,7 @@ def evaluate_execution_gate(ctx: ExecutionContext) -> GateDecision:
 
     if (
         not ctx.manual
+        and not defer_status
         and ctx.action == "goal"
         and parse_task_status(target.goal_status) == TaskStatus.PAUSED
     ):
@@ -175,11 +178,11 @@ def evaluate_execution_gate(ctx: ExecutionContext) -> GateDecision:
             reasons.append(BlockReason.CHANGED_PROJECT_PATH)
             notes.append(f"Project path changed ({actual_cwd or 'missing'} != {expected_cwd}).")
 
-    if not ctx.manual and task_state in _APPROVAL_STATUSES:
+    if not ctx.manual and not defer_status and task_state in _APPROVAL_STATUSES:
         reasons.append(BlockReason.APPROVAL_REQUIRED)
         notes.append(f"Chat is waiting ({target.task_status}).")
 
-    if not ctx.manual and task_state in _BUSY_STATUSES:
+    if not ctx.manual and not defer_status and task_state in _BUSY_STATUSES:
         reasons.append(BlockReason.SESSION_BUSY)
         notes.append(f"Chat is busy ({target.task_status}).")
 

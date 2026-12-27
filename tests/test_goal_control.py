@@ -908,3 +908,30 @@ def test_watcher_continues_goal_after_focus_failure_and_one_accepted_message(mon
     assert state.goal_continuations[target.key]['state'] == 'satisfied'
     assert UsageLedger().usage(target.key, 'goal').used == 1
     assert UsageLedger().usage(target.key, 'prompt').used == 1
+
+
+@pytest.mark.parametrize('live_task,expected_messages', [('idle', ['Continue']), ('active', []), ('waitingOnApproval', [])])
+def test_watcher_defers_stale_codex_thread_status_to_native_check(monkeypatch, live_task, expected_messages):
+    from recharge_ai_task import watch
+    from recharge_ai_task.quota import Quota, RateWindow
+    native = install_recovery(monkeypatch, task=live_task)
+    reads = []
+    original_snapshot = delivery.DesktopIPC.status_snapshot
+    def snapshot(*args):
+        reads.append(1)
+        return original_snapshot(*args)
+    monkeypatch.setattr(delivery.DesktopIPC, 'status_snapshot', snapshot)
+    target = replace(TARGET, task_status='Running', send_prompt=True, send_goal=False)
+    monkeypatch.setattr(watch, 'discover_codex', lambda _: 'fixture')
+    monkeypatch.setattr(watch, 'fetch_quota', lambda *args, **kwargs:
+        Quota('fixture', RateWindow(0, 300, 100), None, False))
+    class Stop:
+        def __init__(self): self.done = False
+        def is_set(self): return self.done
+        def wait(self, _): self.done = True
+    state = watch.WatchState(startup_checked=True, pending=True, seen_resets={(300, 100)})
+    config = watch.WatchConfig(desktop_targets=(target,), state=state, continue_prompt='Continue', profile='/profile')
+    assert watch.run_desktop_watch(config, Stop()) == 0
+    assert reads
+    assert native['sent'] == expected_messages
+    assert not native['steered']

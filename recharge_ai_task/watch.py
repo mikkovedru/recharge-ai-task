@@ -1061,6 +1061,34 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
                     state.in_flight = None
                     checkpoint()
                     continue
+            if target.kind == "session":
+                # Startup snapshots age while waiting for quota. Validate the
+                # session again before its state can admit or block delivery.
+                from .session_catalog import validate_session
+                try:
+                    fresh = validate_session(target)
+                    if ((fresh.provider, fresh.kind, fresh.id, fresh.instance) !=
+                            (target.provider, target.kind, target.id, target.instance)):
+                        raise ValueError("Session identity changed")
+                    if parse_task_status(fresh.task_status) in {
+                            TaskStatus.UNAVAILABLE, TaskStatus.DESKTOP_UNAVAILABLE, TaskStatus.UNKNOWN}:
+                        raise ValueError("Current session status is unavailable")
+                    delivery_target = delivery_target.with_snapshot(replace(
+                        fresh.snapshot,
+                        identity=replace(fresh.identity, tracking_key=target.tracking_key),
+                        new_chat=target.new_chat,
+                    ))
+                except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                    _log.warning("Could not validate %s session %s: %s", config.provider, target.id, exc)
+                    from .activity import record
+                    from .delivery_status import append_status
+                    unknown = replace(target, task_status="Unavailable", goal_status="Unavailable")
+                    detail = append_status(f"Session could not be validated; delivery withheld: {exc}", unknown)
+                    record(unknown, "automatic", "signals", "skipped", detail)
+                    status(f"{target_label(unknown)} [{unknown.id}]: {detail}")
+                    state.in_flight = None
+                    checkpoint()
+                    continue
             budget_decision = None
             project_key = str(target.project_name or "").strip()
             if not target_budget.is_default:
@@ -1089,8 +1117,10 @@ def run_desktop_watch(config: WatchConfig, stop: StopEvent | None = None) -> int
             from .scheduler.execution_gate import BlockReason, ExecutionContext, evaluate_execution_gate
             gate = evaluate_execution_gate(
                 ExecutionContext(
-                    target=target,
+                    target=delivery_target,
                     action="goal" if target.send_goal and not target.send_prompt else "prompt",
+                    defer_codex_thread_status=(target.provider == "codex" and target.kind == "thread"),
+                    expected_cwd=target.cwd if target.kind == "session" else "",
                     quota_known=True,
                     current_profile=config.profile if active_codex_profile else "",
                     budget_decision=budget_decision,
