@@ -1932,6 +1932,7 @@ class PingRow(Gtk.ListBoxRow):
             lines.append(f"Effort: {ping.effort}")
         if ping.profile:
             lines.append(f"Profile: {ping.profile}")
+        lines.append("Double-click the row to edit")
         tip = "\n".join(lines)
         self.set_tooltip_text(tip)
         self.status_label.set_tooltip_text(tip)
@@ -2027,6 +2028,7 @@ class PingGroupSection(Gtk.Box):
         self.ping_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.ping_list.get_style_context().add_class("ping-list")
         self.ping_list.set_activate_on_single_click(False)
+        self.ping_list.connect("button-press-event", self._ping_list_button_press)
         self.ping_list.set_filter_func(
             lambda row: self.get_provider_filter() in ("all", row.provider_id)
         )
@@ -2205,6 +2207,27 @@ class PingGroupSection(Gtk.Box):
     def apply_filter(self) -> None:
         self.ping_list.invalidate_filter()
         self._sync_header_and_visibility()
+
+    def _ping_list_button_press(self, _widget, event) -> bool:
+        if event.button != 1 or event.type != Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            return False
+        window = self.get_toplevel()
+        origin = window.get_window().get_origin()
+        list_position = self.ping_list.translate_coordinates(window, 0, 0)
+        if list_position is None:
+            return False
+        list_y = origin[-1] + list_position[1]
+        row = self.ping_list.get_row_at_y(int(event.y_root - list_y))
+        if row is None:
+            return False
+        for button in (row.on_button, row.pause_button, row.ping_now_button, row.edit_button, row.delete_button):
+            point = button.translate_coordinates(window, 0, 0)
+            if point is not None:
+                x, y = origin[-2] + point[0], origin[-1] + point[1]
+                if x <= event.x_root < x + button.get_allocated_width() and y <= event.y_root < y + button.get_allocated_height():
+                    return False
+        self.edit_ping(row.ping_id)
+        return True
 
     def _sync_header_and_visibility(self) -> None:
         visible = self.visible_pings()

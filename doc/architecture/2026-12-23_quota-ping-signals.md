@@ -44,7 +44,7 @@ In line with [Provider API use and alternatives](../investigations/2026-12-11_pr
 
 ## UI and target-list grouping decision
 
-Pings are displayed inside `RecipientPanel` (`Targets & actions`) in a separate `Quota pings` tab with its own scroller and `PingGroupSection`. The adjacent `Chats & targets` tab contains `RecipientPanel.list` and its editor. This preserves multi-selection, `TransferButton`, allowance counters, and all existing target-list invariants while making grouping visually explicit and sharing `ProviderButtons` filtering cleanly. Each row provides custom color coding (4px Cairo left stripe + WCAG-contrasting schedule badge + subtle row tint), icon+text status pills, live 1-second countdowns, linked `On` / `Pause` toggles, `Ping now`, `Edit`, and `Delete`.
+Pings are displayed inside `RecipientPanel` (`Targets & actions`) in a separate `Quota pings` tab with its own scroller and `PingGroupSection`. The adjacent `Chats & targets` tab contains `RecipientPanel.list` and its editor. This preserves multi-selection, `TransferButton`, allowance counters, and all existing target-list invariants while making grouping visually explicit and sharing `ProviderButtons` filtering cleanly. Double-clicking a row opens its editor; its inline controls keep their own actions and rows remain nonselectable. Each row provides custom color coding (4px Cairo left stripe + WCAG-contrasting schedule badge + subtle row tint), icon+text status pills, live 1-second countdowns, linked `On` / `Pause` toggles, `Ping now`, `Edit`, and `Delete`.
 
 ## Known limitations and verification bounds
 
@@ -66,7 +66,7 @@ A red denial says `Reset not confirmed` and distinguishes missing quota, an unre
 
 ## Quota-ping group interactions
 
-Quota-ping rows do not select or acquire a selected-row highlight when clicked. Rows do not accept focus or activation, including double-click and row-level keyboard shortcuts. Inline controls remain keyboard accessible through normal focus and button activation. This is separate from the chat list's multi-selection behavior.
+Quota-ping rows do not select or acquire a selected-row highlight when clicked, and rows do not accept focus or row-level keyboard shortcuts. Double-click a row to open its editor; double-clicks on inline controls keep their own actions. Inline controls remain keyboard accessible through normal focus and button activation. This is separate from the chat list's multi-selection behavior.
 
 The group header toggles a short slide reveal for the entire ping list. A disclosure icon, tooltip and accessible action name show whether it will expand or collapse; Enter and Space activate the same control. Add and bulk Pause/Resume remain separate header buttons. Collapse is per-window presentation state: rows, counts and schedules continue updating without sending a ping or changing saved configuration.
 
