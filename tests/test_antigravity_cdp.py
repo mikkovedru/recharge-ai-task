@@ -1,0 +1,239 @@
+"""Safety boundaries for the optional Antigravity Desktop debugger path."""
+import json
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from recharge_ai_task import antigravity_cdp as cdp
+from recharge_ai_task.domain.errors import DeliveryUncertain, ProviderUnavailable
+from recharge_ai_task.targets import Target
+
+
+CID = "f5352351-728e-4596-a469-b9526856ebce"
+WINDOW = Target("window", "123", "Chat...", instance=":0:456", pid=456, provider="antigravity")
+SESSION = Target("session", CID, "Chat title", provider="antigravity")
+READY = {"valid": True, "pageFocused": True, "focused": True, "empty": True}
+
+
+def listener(pid, ip="127.0.0.1", port=1234):
+    return SimpleNamespace(pid=pid, laddr=SimpleNamespace(ip=ip, port=port), status=cdp.psutil.CONN_LISTEN)
+
+
+@pytest.mark.parametrize("rows, main_rows, allowed", [
+    ([listener(456)], [listener(456)], True),
+    ([listener(None)], [listener(456)], False),
+    ([listener(999)], [listener(456)], False),
+    ([listener(456, "0.0.0.0")], [listener(456)], False),
+    ([listener(456)], [], False),
+])
+def test_listener_requires_known_process_tree_and_loopback(monkeypatch, rows, main_rows, allowed):
+    process = SimpleNamespace(pid=456, uids=lambda: SimpleNamespace(real=cdp.os.getuid()),
+                              children=lambda recursive: [], net_connections=lambda kind: main_rows)
+    monkeypatch.setattr(cdp.psutil, "Process", lambda _pid: process)
+    monkeypatch.setattr(cdp.psutil, "net_connections", lambda kind: rows)
+    assert cdp._listener_is_owned(456, 1234) is allowed
+
+
+def test_page_url_cannot_leave_verified_loopback_endpoint():
+    page = {"type": "page", "id": "ABC123", "webSocketDebuggerUrl": "ws://127.0.0.1:1234/devtools/page/ABC123"}
+    assert cdp._page_socket_url(page, 1234)
+    for url in ("ws://localhost:1234/devtools/page/ABC123", "ws://127.0.0.1:1235/devtools/page/ABC123",
+                "ws://127.0.0.1:1234/devtools/page/OTHER", "ws://127.0.0.1:1234/devtools/page/ABC123?x=1"):
+        assert cdp._page_socket_url({**page, "webSocketDebuggerUrl": url}, 1234) is None
+
+
+@pytest.mark.parametrize("change", ["profile", "process_start", "port", "active_chat"])
+def test_identity_rejects_changed_profile_process_port_or_active_chat(monkeypatch, tmp_path, change):
+    from dataclasses import replace
+    from recharge_ai_task import antigravity, session_catalog, targets
+
+    profile = tmp_path / "antigravity"
+    profile.mkdir()
+    port_file = tmp_path / "DevToolsActivePort"
+    port_file.write_text("1234\n")
+    session = replace(SESSION, instance=str(profile), endpoint=str(profile / f"{CID}.db"),
+                      status="Open in Antigravity Desktop", task_status="Idle")
+    state = {"start": 10.0, "session": session, "profile": profile}
+    monkeypatch.setattr(antigravity, "antigravity_app_home", lambda: state["profile"])
+    monkeypatch.setattr(antigravity, "antigravity_desktop_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_catalog, "validate_session", lambda _target: state["session"])
+    monkeypatch.setattr(targets, "discover_windows", lambda _provider: [WINDOW])
+    monkeypatch.setattr(cdp.psutil, "Process", lambda _pid: SimpleNamespace(
+        exe=lambda: "/opt/antigravity-app", create_time=lambda: state["start"]))
+    monkeypatch.setattr(cdp, "_listener_is_owned", lambda *_: True)
+    composer = cdp.AntigravityCDPComposer(WINDOW, session)
+    assert composer._identity() == session
+    if change == "profile":
+        state["profile"] = tmp_path / "different"
+    elif change == "process_start":
+        state["start"] = 11.0
+    elif change == "port":
+        port_file.write_text("1235\n")
+    else:
+        state["session"] = replace(session, id="00000000-0000-0000-0000-000000000000")
+    with pytest.raises(ProviderUnavailable):
+        composer._identity()
+
+
+def run_dom_fixture(fixture, *, focus=False):
+    setup = """const f=FIXTURE; const rect=()=>({width:1,height:1,left:f.offscreen?200:1,right:f.offscreen?201:2,top:1,bottom:2});
+    const pane={getAttribute:k=>f.pane,getBoundingClientRect:rect};
+    const cascade={getAttribute:k=>f.cascade}; const editor={innerText:'',getAttribute:k=>k==='aria-label'?'Message input':'',
+      getBoundingClientRect:rect,hasAttribute:k=>!!f[k],closest:k=>k.startsWith('[inert]')?(f.blocked?editor:null):k==='[data-cascade-id]'?cascade:pane,focus:()=>{if(f.focusDraft)editor.innerText='draft'}};
+    global.document={visibilityState:'visible',activeElement:editor,hasFocus:()=>true,
+      querySelectorAll:k=>k==='[data-quotable-pane-cascade-id]'?Array(f.panes).fill(pane):Array(f.composers).fill(editor)};
+    global.innerWidth=100;global.innerHeight=100;global.getComputedStyle=()=>({visibility:'visible',display:'block',opacity:f.transparent?'0':'1'});
+    console.log(JSON.stringify(EXPR));""".replace("FIXTURE", fixture).replace("EXPR", cdp._composer_expression(CID, focus=focus))
+    result = subprocess.run([shutil.which("node"), "-e", setup], capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed to exercise the DOM expression")
+@pytest.mark.parametrize("pane_id,cascade_id,pane_count,composer_count,valid", [
+    (CID, CID, 1, 1, True),
+    ("other", CID, 1, 1, False),
+    (CID, "other", 1, 1, False),
+    (CID, CID, 2, 1, False),
+    (CID, CID, 1, 2, False),
+])
+def test_dom_requires_unique_pane_and_composer_with_exact_chat_id(pane_id, cascade_id, pane_count, composer_count, valid):
+    fixture = json.dumps({"pane": pane_id, "cascade": cascade_id, "panes": pane_count, "composers": composer_count})
+    assert run_dom_fixture(fixture)["valid"] is valid
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed to exercise the DOM expression")
+@pytest.mark.parametrize("blocker", ["offscreen", "transparent", "blocked", "disabled", "readonly"])
+def test_dom_rejects_invisible_or_disabled_composer(blocker):
+    fixture = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1, blocker: True})
+    assert run_dom_fixture(fixture)["valid"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed to exercise the DOM expression")
+def test_dom_rechecks_draft_after_focusing_composer():
+    fixture = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1, "focusDraft": True})
+    assert run_dom_fixture(fixture, focus=True)["empty"] is False
+
+
+def make_prepared(monkeypatch, states):
+    composer = cdp.AntigravityCDPComposer(WINDOW, SESSION)
+    composer._port = 1234
+    monkeypatch.setattr(composer, "_identity", lambda: SESSION)
+    monkeypatch.setattr(cdp, "_read_targets", lambda *_: [{"type": "page", "id": "ABC123", "title": "Chat title", "webSocketDebuggerUrl": "ws://127.0.0.1:1234/devtools/page/ABC123"}])
+    sockets = []
+    class Socket:
+        def close(self): pass
+    def connect(*_args, **_kwargs):
+        sock = Socket(); sockets.append(sock); return sock
+    monkeypatch.setattr(cdp.websocket, "create_connection", connect)
+    iterator = iter(states)
+    monkeypatch.setattr(composer, "_evaluate", lambda **_kwargs: next(iterator))
+    return composer
+
+
+def test_existing_draft_withholds_before_any_insertion(monkeypatch):
+    composer = make_prepared(monkeypatch, [{**READY, "empty": False}])
+    with pytest.raises(ProviderUnavailable, match="draft"):
+        composer.prepare()
+    assert not composer._insertion_attempted
+
+
+def test_ambiguous_matching_pages_withhold_before_input(monkeypatch):
+    composer = make_prepared(monkeypatch, [READY, READY])
+    pages = [
+        {"type": "page", "id": page_id, "title": "Chat title",
+         "webSocketDebuggerUrl": f"ws://127.0.0.1:1234/devtools/page/{page_id}"}
+        for page_id in ("ABC123", "DEF456")
+    ]
+    monkeypatch.setattr(cdp, "_read_targets", lambda *_: pages)
+    with pytest.raises(ProviderUnavailable, match="exactly one"):
+        composer.prepare()
+    assert not composer._insertion_attempted
+
+
+def test_focus_theft_before_insertion_withholds_without_input(monkeypatch):
+    composer = make_prepared(monkeypatch, [READY, READY, {**READY, "focused": False}])
+    composer.prepare()
+    with pytest.raises(ProviderUnavailable, match="changed before input"):
+        composer.insert("message")
+    assert not composer._insertion_attempted
+
+
+def test_literal_multiline_input_is_inserted_once_and_verified(monkeypatch):
+    text = "line one\nCID EXPECTED FOCUS\nline three"
+    composer = make_prepared(monkeypatch, [READY, READY, READY, {**READY, "matches": True}])
+    calls = []
+    monkeypatch.setattr(composer, "_call", lambda method, params=None: calls.append((method, params)) or {})
+    composer.prepare(); composer.insert(text); composer.verify_inserted()
+    assert calls == [("Input.insertText", {"text": text})]
+    with pytest.raises(ProviderUnavailable):
+        composer.insert(text)
+    assert len(calls) == 1
+    assert json.dumps(text) in cdp._composer_expression(CID, expected_text=text)
+
+
+def test_insertion_timeout_is_uncertain_and_never_replayed(monkeypatch):
+    composer = make_prepared(monkeypatch, [READY, READY, READY])
+    calls = []
+    def timeout(method, params=None):
+        calls.append(method)
+        raise TimeoutError("reply missing")
+    monkeypatch.setattr(composer, "_call", timeout)
+    composer.prepare()
+    with pytest.raises(DeliveryUncertain):
+        composer.insert("message")
+    with pytest.raises(ProviderUnavailable):
+        composer.insert("message")
+    assert calls == ["Input.insertText"]
+
+
+def test_focus_theft_after_insertion_is_uncertain(monkeypatch):
+    composer = make_prepared(monkeypatch, [READY, READY, READY, {**READY, "focused": False, "matches": True}])
+    monkeypatch.setattr(composer, "_call", lambda *_args, **_kwargs: {})
+    composer.prepare(); composer.insert("message")
+    with pytest.raises(DeliveryUncertain):
+        composer.verify_inserted()
+
+
+def test_cdp_fallback_submits_once_and_never_retries_on_missing_ack(monkeypatch):
+    from dataclasses import replace
+    from recharge_ai_task import antigravity, session_catalog, session_delivery, target_delivery
+    from recharge_ai_task.wayland_input import NativeComposerUnavailable
+
+    fresh = replace(SESSION, status="Open in Antigravity Desktop")
+    monkeypatch.setattr(session_catalog, "_read_antigravity_sessions", lambda *_a, **_kw: [fresh])
+    monkeypatch.setattr(antigravity, "antigravity_send_shortcut", lambda: "modEnter")
+    monkeypatch.setattr(target_delivery, "_send_window", lambda *_a, **_kw: (_ for _ in ()).throw(NativeComposerUnavailable("no bridge")))
+    monkeypatch.setattr(session_delivery.subprocess, "check_output", lambda *_a, **_kw: WINDOW.id)
+    monkeypatch.setattr(session_delivery, "_antigravity_delivery_snapshot", lambda *_a: object())
+    monkeypatch.setattr(session_delivery, "_antigravity_delivery_confirmed", lambda *_a: False)
+    calls = []
+    class Composer:
+        def __init__(self, *_a): pass
+        def prepare(self): calls.append("prepare")
+        def insert(self, message): calls.append(("insert", message))
+        def verify_inserted(self): calls.append("verify")
+        def close(self): calls.append("close")
+    monkeypatch.setattr(cdp, "AntigravityCDPComposer", Composer)
+    monkeypatch.setattr(target_delivery, "_press_window_submit", lambda *_a, **_kw: calls.append("submit"))
+    with pytest.raises(DeliveryUncertain, match="did not confirm"):
+        session_delivery._send_and_verify_antigravity_window(WINDOW, fresh, "one\ntwo", key_delay=0, verify_timeout=.2)
+    assert calls == ["prepare", ("insert", "one\ntwo"), "verify", "submit", "close"]
+
+
+def test_cdp_focus_theft_after_insertion_never_submits(monkeypatch):
+    from recharge_ai_task import session_delivery, target_delivery
+    calls = []
+    class Composer:
+        def __init__(self, *_a): pass
+        def prepare(self): calls.append("prepare")
+        def insert(self, _message): calls.append("insert")
+        def verify_inserted(self): raise DeliveryUncertain("focus lost")
+        def close(self): calls.append("close")
+    monkeypatch.setattr(cdp, "AntigravityCDPComposer", Composer)
+    monkeypatch.setattr(session_delivery.subprocess, "check_output", lambda *_a, **_kw: WINDOW.id)
+    monkeypatch.setattr(target_delivery, "_press_window_submit", lambda *_a, **_kw: pytest.fail("must not submit"))
+    with pytest.raises(DeliveryUncertain):
+        session_delivery._insert_antigravity_cdp(WINDOW, SESSION, "message", "enter", key_delay=0)
+    assert calls == ["prepare", "insert", "close"]

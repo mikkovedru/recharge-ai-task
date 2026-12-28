@@ -10,6 +10,11 @@ from pathlib import Path
 import time
 
 from .codex_ipc import DeliveryUncertain
+from .domain.errors import ProviderUnavailable
+
+
+class NativeComposerUnavailable(ProviderUnavailable):
+    """The native bridge cannot expose the selected Antigravity composer."""
 
 
 def provider_pids(provider):
@@ -91,12 +96,14 @@ def verify_focused_composer(target, *, expected_text="", focus_if_needed=False):
     try:
         connection = ApplicationBus()
     except AccessibilityUnavailable as exc:
-        raise RuntimeError("Antigravity native accessibility is unavailable for the selected window") from exc
+        raise NativeComposerUnavailable("Antigravity native accessibility is unavailable for the selected window") from exc
     with closing(connection) as bus:
         try:
             selected = [frame for frame in frames(bus, target.pid) if frame.name == target.title]
         except AccessibilityUnavailable as exc:
-            raise RuntimeError("Antigravity native accessibility is unavailable for the selected window") from exc
+            raise NativeComposerUnavailable("Antigravity native accessibility is unavailable for the selected window") from exc
+        if not selected:
+            raise NativeComposerUnavailable("The selected Antigravity accessibility frame is unavailable")
         if len(selected) != 1:
             raise RuntimeError("The selected window's accessibility frame is unavailable or ambiguous")
         composers = []
@@ -109,6 +116,8 @@ def verify_focused_composer(target, *, expected_text="", focus_if_needed=False):
                     and node.name.strip().casefold() == "message input"
                     and "org.a11y.atspi.EditableText" in node.get_interfaces()):
                 composers.append(node)
+        if not composers:
+            raise NativeComposerUnavailable("The selected Antigravity chat composer is not exposed by native accessibility")
         if len(composers) != 1:
             raise RuntimeError("The selected window needs one identified accessible chat composer")
         composer = composers[0]

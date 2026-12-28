@@ -246,5 +246,5 @@ def test_antigravity_composer_check_rejects_focused_empty_code_editor(monkeypatc
     monkeypatch.setattr(scoped_accessibility, "ApplicationBus", lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(wayland_input, "frames", lambda *_: [frame])
     monkeypatch.setattr(wayland_input, "nodes", lambda *_: [CodeEditor()])
-    with pytest.raises(RuntimeError, match="identified accessible chat composer"):
+    with pytest.raises(wayland_input.NativeComposerUnavailable, match="not exposed"):
         wayland_input.verify_focused_composer(WINDOW)

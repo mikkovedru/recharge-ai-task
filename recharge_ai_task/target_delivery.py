@@ -634,9 +634,11 @@ def _send_window(target, text, enter_presses, key_delay, *, submit_shortcut=None
                 raise SessionBusy("Focus moved away from the selected AI window")
         check_focus()
         if target.provider == "antigravity":
-            from .wayland_input import verify_focused_composer
+            from .wayland_input import NativeComposerUnavailable, verify_focused_composer
             try:
                 verify_focused_composer(current, focus_if_needed=True)
+            except NativeComposerUnavailable:
+                raise
             except Exception as exc:
                 raise ProviderUnavailable(f"Cannot verify the focused empty Antigravity composer: {exc}") from exc
         try:

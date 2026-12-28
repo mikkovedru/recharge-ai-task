@@ -445,6 +445,35 @@ def _continue_antigravity_acp(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOU
     )
 
 
+def _insert_antigravity_cdp(win, fresh, message, shortcut, *, enter_presses=1, key_delay=0.12):
+    """Use one literal insertion and one normal submit for the verified chat."""
+    from .antigravity_cdp import AntigravityCDPComposer
+    from .target_delivery import _press_window_submit
+
+    if enter_presses != 1:
+        raise ProviderUnavailable("The verified Antigravity composer requires exactly one submit")
+
+    def check_focus():
+        active = subprocess.check_output(["xdotool", "getactivewindow"], text=True,
+                                         timeout=HEADLESS_SESSION_TIMEOUTS.connection).strip()
+        if active != win.id:
+            raise SessionBusy("Focus moved away from the selected Antigravity window")
+
+    composer = AntigravityCDPComposer(win, fresh)
+    try:
+        check_focus()
+        composer.prepare()
+        composer.insert(message)
+        try:
+            composer.verify_inserted()
+            check_focus()
+            _press_window_submit(win, shortcut, enter_presses, key_delay, check_focus=check_focus)
+        except Exception as exc:
+            raise DeliveryUncertain("Antigravity input was entered but submission could not be verified; inspect the chat before retrying") from exc
+    finally:
+        composer.close()
+
+
 def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1, key_delay=0.12, verify_timeout=HEADLESS_SESSION_TIMEOUTS.verification):
     from .antigravity import antigravity_send_shortcut
     from .session_catalog import _read_antigravity_sessions
@@ -459,10 +488,19 @@ def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1,
         raise ProviderUnavailable("Cannot verify the exact active Antigravity chat for this window")
     before = _antigravity_delivery_snapshot(fresh.endpoint, fresh.instance, fresh.id)
     configured = antigravity_send_shortcut()
-    if getattr(_send_window, "__module__", "") == "recharge_ai_task.target_delivery":
-        _send_window(win, message, enter_presses, key_delay, submit_shortcut=configured or "enter")
-    else:
-        _send_window(win, message, enter_presses, key_delay)
+    from .wayland_input import NativeComposerUnavailable
+    used_cdp = False
+    try:
+        if getattr(_send_window, "__module__", "") == "recharge_ai_task.target_delivery":
+            _send_window(win, message, enter_presses, key_delay, submit_shortcut=configured or "enter")
+        else:
+            _send_window(win, message, enter_presses, key_delay)
+    except NativeComposerUnavailable:
+        if not sys.platform.startswith("linux") or win.instance.startswith("atspi:"):
+            raise
+        _insert_antigravity_cdp(win, fresh, message, configured or "enter",
+                                enter_presses=enter_presses, key_delay=key_delay)
+        used_cdp = True
 
     started = time.monotonic()
     deadline = started + max(0.2, verify_timeout)
@@ -474,7 +512,7 @@ def _send_and_verify_antigravity_window(win, fresh, message, *, enter_presses=1,
         now = time.monotonic()
         if now >= deadline:
             break
-        if (configured in ("", "modEnter") and not tried_mod_fallback and not win.instance.startswith("atspi:")
+        if (not used_cdp and configured in ("", "modEnter") and not tried_mod_fallback and not win.instance.startswith("atspi:")
                 and now - started >= min(1.5, verify_timeout / 2)):
             tried_mod_fallback = True
             try:
