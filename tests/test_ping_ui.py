@@ -240,7 +240,7 @@ try:
     assert not p.empty_label.get_visible()
     assert len(p.ping_group.rows) == 5
     assert set(p.rows) == {a.key, b.key}
-    assert "5 on" in p.ping_group.count_label.get_text()
+    assert "5 on" in p.pings_tab_count.get_text()
 finally:
     w.destroy()
 """
@@ -350,7 +350,7 @@ try:
     assert set(group.rows) == {"p1", "p2"}
     assert group.bulk_toggle_button.get_visible()
     assert group.bulk_toggle_button.get_label() == "Pause all"
-    assert "2 on" in group.count_label.get_text()
+    assert "2 on" in panel.pings_tab_count.get_text()
 
     # Segmented On / Pause toggle on p1.
     row1 = group.rows["p1"]
@@ -360,13 +360,13 @@ try:
     assert not store.get("p1").enabled
     assert row1.get_style_context().has_class("ping-row-paused")
     assert "⏸ Paused" in row1.state_pill.get_text()
-    assert "1 on · 1 paused" in group.count_label.get_text()
+    assert "1 on · 1 paused" in panel.pings_tab_count.get_text()
 
     # Bulk Pause all -> all paused -> button flips to Resume all.
     group.bulk_toggle_button.clicked(); pump(w)
     assert all(not p.enabled for p in store.list_pings())
     assert group.bulk_toggle_button.get_label() == "Resume all"
-    assert "2 paused" in group.count_label.get_text()
+    assert "2 paused" in panel.pings_tab_count.get_text()
 
     # Bulk Resume all -> all on.
     group.bulk_toggle_button.clicked(); pump(w)
@@ -849,47 +849,38 @@ finally:w.destroy()
 ''')
 
 
-def test_quota_ping_header_collapses_and_restores_list_with_pointer_and_keyboard():
+def test_quota_ping_rows_stay_visible_without_group_collapse_controls():
     run_ui(r'''
 store=PingStore()
-for key in ('collapse-a','collapse-b'):
-    store.save(PingConfig(id=key,provider='codex',label=key))
-ping_delivery.send_ping=lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('Collapse sent a ping'))
+store.save(PingConfig(id='legacy-collapsed-codex',provider='codex',label='Codex ping'))
+store.save(PingConfig(id='legacy-collapsed-gemini',provider='gemini',label='Gemini ping'))
 w=make();panel=w.recipient_panel;group=panel.ping_group
+group.store=store
 panel.show_quota_pings_tab();pump(w)
 try:
-    def reveal_header():
-        adjustment=panel.ping_scroller.get_vadjustment()
-        adjustment.set_value(pos(group.header_bar,group)[1]);pump(w)
-    reveal_header()
-    initial_height=group.list_revealer.get_allocated_height()
-    assert group.expanded and group.list_revealer.get_child_revealed()
-    assert 'Collapse' in group.header_toggle_button.get_tooltip_text()
-    click(group.header_title,w);pump(w,.3)
-    assert not group.expanded and not group.list_revealer.get_child_revealed()
-    assert group.list_revealer.get_allocated_height()<initial_height-30
-    assert group.header_disclosure.get_icon_name()[0]=='pan-end-symbolic'
-    assert group.header_toggle_button.get_accessible().get_name()=='Expand quota pings'
-    assert all(p.enabled and p.ping_count==0 for p in store.list_pings())
+    # A legacy per-window collapsed value has no effect on the direct list.
+    group.expanded=False
     group.refresh();group.update_countdowns();pump(w)
-    assert not group.expanded
-    # Header toolbar actions do not expand the list or invoke inference.
+    assert group.get_visible() and group.ping_list.get_visible() and group.ping_list.get_mapped()
+    assert {row.ping_id for row in group.ping_list.get_children() if row.get_visible()}=={
+        'legacy-collapsed-codex','legacy-collapsed-gemini'
+    }
+    assert not hasattr(group,'header_toggle_button')
+    assert not hasattr(group,'header_disclosure')
+    assert not hasattr(group,'list_revealer')
+    assert not hasattr(group,'set_expanded')
+    assert group.bulk_toggle_button.get_mapped() and group.add_button.get_mapped()
+    assert all(p.enabled and p.ping_count==0 for p in store.list_pings())
+    # Bulk actions and Add remain available while all matching rows stay visible.
     click(group.bulk_toggle_button,w)
-    assert not group.expanded and all(not p.enabled for p in store.list_pings())
+    assert all(not p.enabled for p in store.list_pings())
     new_calls=[];group.on_new=lambda:new_calls.append(True)
     click(group.add_button,w)
-    assert new_calls==[True] and not group.expanded
-    # Both ordinary button activation keys toggle the header.
-    group.header_toggle_button.grab_focus();pump(w)
-    subprocess.run(['xdotool','key','space'],check=True,timeout=5);pump(w,.3)
-    assert group.expanded and group.list_revealer.get_child_revealed()
-    assert group.get_allocated_height()>=initial_height-4
-    subprocess.run(['xdotool','key','Return'],check=True,timeout=5);pump(w,.3)
-    assert not group.expanded
-    w.check_resize();surface=cairo.ImageSurface(cairo.FORMAT_ARGB32,*w.get_size());w.draw(cairo.Context(surface))
-    surface.write_to_png('/tmp/2026-12-26_quota-pings-collapsed.png')
-    reveal_header();click(group.header_title,w);pump(w,.3)
-    assert group.expanded and group.list_revealer.get_child_revealed()
+    assert new_calls==[True]
+    click(panel.provider_filter.buttons['gemini'],w)
+    assert [ping.id for ping in group.visible_pings()]==['legacy-collapsed-gemini']
+    assert [row.ping_id for row in group.ping_list.get_children() if row.get_mapped()]==['legacy-collapsed-gemini']
+    assert group.bulk_toggle_button.get_label()=='Resume all' and group.bulk_toggle_button.get_sensitive()
 finally:w.destroy()
 ''')
 

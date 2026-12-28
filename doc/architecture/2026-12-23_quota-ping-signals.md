@@ -68,7 +68,7 @@ A red denial says `Reset not confirmed` and distinguishes missing quota, an unre
 
 Quota-ping rows do not select or acquire a selected-row highlight when clicked, and rows do not accept focus or row-level keyboard shortcuts. Double-click a row to open its editor; double-clicks on inline controls keep their own actions. Inline controls remain keyboard accessible through normal focus and button activation. This is separate from the chat list's multi-selection behavior.
 
-The group header toggles a short slide reveal for the entire ping list. A disclosure icon, tooltip and accessible action name show whether it will expand or collapse; Enter and Space activate the same control. Add and bulk Pause/Resume remain separate header buttons. Collapse is per-window presentation state: rows, counts and schedules continue updating without sending a ping or changing saved configuration.
+The dedicated Quota pings page always displays every row that matches the active provider filter. It has no group disclosure control or reveal animation, so an old collapsed presentation state cannot hide the rows. The action bar keeps Add and bulk Pause/Resume visible when the filter has no matches; Pause/Resume is disabled in that state. Per-ping On/Pause, Ping now, Edit and Delete controls remain on each nonselectable row.
 
 ## Upcoming quota pings
 

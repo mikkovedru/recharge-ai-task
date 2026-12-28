@@ -1971,7 +1971,6 @@ class PingGroupSection(Gtk.Box):
         self._prev_running_ids: set[str] = set()
         self._closed = False
         self._css_key = None
-        self.expanded = True
 
         self.css_provider = Gtk.CssProvider()
         self.get_style_context().add_provider_for_screen(
@@ -1988,23 +1987,7 @@ class PingGroupSection(Gtk.Box):
         self.pack_start(self.top_sep, False, False, 0)
 
         self.header_bar = Gtk.Box(spacing=6)
-        self.header_bar.get_style_context().add_class("ping-group-header")
-        alarm_icon = Gtk.Image.new_from_icon_name("alarm-symbolic", Gtk.IconSize.MENU)
-        self.header_title = Gtk.Label(xalign=0)
-        self.header_title.set_markup("<b>Quota pings</b>")
-        self.count_label = Gtk.Label(xalign=0)
-        self.count_label.get_style_context().add_class("dim-label")
-        self.count_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.header_disclosure = Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.MENU)
-        header_content = Gtk.Box(spacing=6)
-        for child in (self.header_disclosure, alarm_icon, self.header_title):
-            header_content.pack_start(child, False, False, 0)
-        header_content.pack_start(self.count_label, True, True, 0)
-        self.header_toggle_button = Gtk.Button()
-        self.header_toggle_button.set_relief(Gtk.ReliefStyle.NONE)
-        self.header_toggle_button.get_style_context().add_class("ping-group-toggle")
-        self.header_toggle_button.add(header_content)
-        self.header_toggle_button.connect("clicked", lambda *_: self.set_expanded(not self.expanded))
+        self.header_bar.get_style_context().add_class("ping-group-actions")
 
         self.bulk_toggle_button = Gtk.Button(label="Pause all")
         self.bulk_toggle_button.get_style_context().add_class("ping-header-btn")
@@ -2018,7 +2001,7 @@ class PingGroupSection(Gtk.Box):
         self.add_button.get_accessible().set_name("New quota ping")
         self.add_button.connect("clicked", lambda *_: self.on_new() if self.on_new else None)
 
-        self.header_bar.pack_start(self.header_toggle_button, True, True, 0)
+        self.header_bar.pack_start(Gtk.Box(), True, True, 0)
         self.header_bar.pack_end(self.add_button, False, False, 0)
         self.header_bar.pack_end(self.bulk_toggle_button, False, False, 0)
         self.header_bar.show_all()
@@ -2033,28 +2016,9 @@ class PingGroupSection(Gtk.Box):
             lambda row: self.get_provider_filter() in ("all", row.provider_id)
         )
         self.ping_list.show()
-        self.list_revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
-                                         transition_duration=150)
-        self.list_revealer.add(self.ping_list)
-        self.list_revealer.show()
-        self.pack_start(self.list_revealer, False, False, 0)
-        self.set_expanded(True)
+        self.pack_start(self.ping_list, False, False, 0)
 
         self._rebuild_css()
-
-    def set_expanded(self, expanded: bool) -> None:
-        """Change only the presentation; scheduling and row data keep running."""
-        self.expanded = bool(expanded)
-        if not self.expanded:
-            toplevel = self.get_toplevel()
-            focus = toplevel.get_focus() if isinstance(toplevel, Gtk.Window) else None
-            if focus is not None and focus.is_ancestor(self.list_revealer):
-                self.header_toggle_button.grab_focus()
-        self.list_revealer.set_reveal_child(self.expanded)
-        action = "Collapse" if self.expanded else "Expand"
-        self.header_disclosure.set_from_icon_name("pan-down-symbolic" if self.expanded else "pan-end-symbolic", Gtk.IconSize.MENU)
-        self.header_toggle_button.set_tooltip_text(f"{action} quota pings (Enter / Space)")
-        self.header_toggle_button.get_accessible().set_name(f"{action} quota pings")
 
     def _on_destroy(self, *_):
         self._closed = True
@@ -2085,9 +2049,8 @@ class PingGroupSection(Gtk.Box):
         tint_alpha = 0.13 if dark else 0.075
 
         rules = [
-            f".ping-group-header {{ background-color: {header_bg}; border-bottom: 1px solid {border_col}; padding: 5px 8px; }}",
+            f".ping-group-actions {{ background-color: {header_bg}; border-bottom: 1px solid {border_col}; padding: 5px 8px; }}",
             "button.ping-header-btn { padding: 1px 6px; min-height: 22px; min-width: 22px; font-size: .88em; }",
-            "button.ping-group-toggle { padding: 1px 2px; min-height: 22px; }",
             f".ping-row {{ border-bottom: 1px solid {border_col}; }}",
             f".ping-row.ping-row-paused {{ background-color: {paused_bg}; }}",
             ".ping-row.ping-row-paused .ping-row-title { opacity: 0.78; }",
@@ -2234,7 +2197,6 @@ class PingGroupSection(Gtk.Box):
         self.set_visible(True)
         on_count = sum(1 for p in visible if p.enabled)
         paused_count = len(visible) - on_count
-        self.count_label.set_text(f"{on_count} on · {paused_count} paused")
         if on_count:
             self.bulk_toggle_button.set_label("Pause all")
             self.bulk_toggle_button.set_tooltip_text("Pause all visible quota pings")
