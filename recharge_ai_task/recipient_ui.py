@@ -391,9 +391,41 @@ class RecipientPanel(Gtk.Box):
         self.ping_page.pack_start(self.ping_scroller, True, True, 0)
         self.ping_page.pack_start(self.quota_empty_label, False, False, 0)
         self.target_subtabs = Gtk.Notebook()
-        self.target_subtabs.set_scrollable(True)
-        self.target_subtabs.set_show_border(True)
+        self.target_subtabs.set_show_tabs(False)
+        self.target_subtabs.set_show_border(False)
+        self.target_subtabs.get_style_context().add_class("recipient-section-tabs")
         self.target_subtabs.get_accessible().set_name("Targets and actions sections")
+        tab_css = Gtk.CssProvider()
+        tab_css.load_from_data(b"""
+            .recipient-section-tab-button {
+                padding: 1px 4px;
+                border: 1px solid mix(@theme_bg_color, @theme_text_color, .16);
+                border-radius: 4px;
+                background-color: @theme_bg_color;
+            }
+            .recipient-section-tab-button:hover {
+                background-color: mix(@theme_bg_color, @theme_selected_bg_color, .14);
+            }
+            .recipient-section-tab-button:focus {
+                border-color: @theme_selected_bg_color;
+            }
+            .recipient-section-tab-active {
+                border-color: @theme_selected_bg_color;
+                background-color: mix(@theme_bg_color, @theme_selected_bg_color, .2);
+            }
+            .recipient-section-tab-active label {
+                color: @theme_text_color;
+            }
+            .recipient-section-tabs-header {
+                border-bottom: 1px solid mix(@theme_bg_color, @theme_text_color, .2);
+                background-color: @theme_bg_color;
+            }
+            .recipient-section-tab-count { opacity: .8; font-size: .9em; }
+        """)
+        self.target_subtabs.get_style_context().add_provider(
+            tab_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+        )
+        self._target_tab_css = tab_css
         self.editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=4)
         self.actions = actions
@@ -649,17 +681,113 @@ class RecipientPanel(Gtk.Box):
         self.editor_tabs.connect("switch-page", self._recipient_tab_changed)
         self.chat_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.chat_page.pack_start(self.split, True, True, 0)
-        chats_label = Gtk.Label(label="Chats & targets")
-        pings_label = Gtk.Label(label="Quota pings (0 on · 0 paused)")
-        self.pings_tab_label = pings_label
-        chats_label.get_accessible().set_name("Chats and targets")
-        pings_label.get_accessible().set_name("Quota pings")
-        self.target_subtabs.append_page(self.chat_page, chats_label)
-        self.target_subtabs.append_page(self.ping_page, pings_label)
-        self.pack_start(self.target_subtabs, True, True, 0)
+        self.chats_tab_label, self.chats_tab_title, self.chats_tab_count = self._section_tab_label(
+            "Chats & targets", "0 targets", "system-users-symbolic"
+        )
+        self.pings_tab_label, self.pings_tab_title, self.pings_tab_count = self._section_tab_label(
+            "Quota pings", "0 on · 0 paused", "appointment-soon-symbolic", self.chats_tab_label
+        )
+        self.target_subtabs.append_page(self.chat_page, Gtk.Label(label="Chats & targets"))
+        self.target_subtabs.append_page(self.ping_page, Gtk.Label(label="Quota pings"))
+        self.section_tab_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.section_tab_bar.set_homogeneous(True)
+        self.section_tab_bar.get_style_context().add_class("recipient-section-tabs-header")
+        for label, page_num in ((self.chats_tab_label, 0), (self.pings_tab_label, 1)):
+            label.get_style_context().add_provider(tab_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            label.set_hexpand(True)
+            label.connect("clicked", self._select_target_subtab, page_num)
+            label.connect("key-press-event", self._target_subtab_key)
+            self.section_tab_bar.pack_start(label, True, True, 0)
+        self.target_subtabs.connect("switch-page", self._target_subtab_changed)
+        self.target_subtabs.connect("key-press-event", self._target_subtab_key)
+        self._target_subtab_syncing = False
+        self._target_subtab_changed(self.target_subtabs, self.chat_page, 0)
+        sections = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        sections.pack_start(self.section_tab_bar, False, False, 0)
+        sections.pack_start(self.target_subtabs, True, True, 0)
+        self.section_frame = Gtk.Frame()
+        self.section_frame.set_shadow_type(Gtk.ShadowType.IN)
+        self.section_frame.add(sections)
+        self.pack_start(self.section_frame, True, True, 0)
         self.ping_group.refresh()
         self._ping_providers_sig = tuple(p.provider for p in self.ping_group.all_pings())
         self._sync_list_chrome()
+
+    @staticmethod
+    def _section_tab_label(title, count, icon_name, group=None):
+        label = Gtk.RadioButton.new_from_widget(group) if group is not None else Gtk.RadioButton()
+        label.set_mode(False)
+        label.set_relief(Gtk.ReliefStyle.NONE)
+        label.get_style_context().add_class("recipient-section-tab-button")
+        label.set_tooltip_text(
+            f"Show {title}. Press Left or Right from a page button, or Ctrl+PageUp / Ctrl+PageDown to switch pages."
+        )
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        title_row.set_halign(Gtk.Align.CENTER)
+        icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+        icon.set_pixel_size(14)
+        title_label = Gtk.Label(label=title)
+        title_row.pack_start(icon, False, False, 0)
+        title_row.pack_start(title_label, False, False, 0)
+        count_label = Gtk.Label(label=count)
+        count_label.get_style_context().add_class("recipient-section-tab-count")
+        content.pack_start(title_row, False, False, 0)
+        content.pack_start(count_label, False, False, 0)
+        label.add(content)
+        label.set_halign(Gtk.Align.FILL)
+        label.set_valign(Gtk.Align.CENTER)
+        label.show_all()
+        return label, title_label, count_label
+
+    def _select_target_subtab(self, _button, page_num):
+        if self._target_subtab_syncing:
+            return
+        if self.target_subtabs.get_current_page() == page_num:
+            self._target_subtab_changed(
+                self.target_subtabs,
+                self.target_subtabs.get_nth_page(page_num),
+                page_num,
+            )
+        else:
+            self.target_subtabs.set_current_page(page_num)
+
+    def _target_subtab_key(self, widget, event):
+        control = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        if event.keyval in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down) and control:
+            direction = -1 if event.keyval == Gdk.KEY_Page_Up else 1
+        elif event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+            direction = 1 if event.keyval == Gdk.KEY_Right else -1
+        else:
+            return False
+        if (
+            widget is self.target_subtabs
+            and event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right)
+            and self.get_toplevel().get_focus() is not self.target_subtabs
+        ):
+            return False
+        current = self.target_subtabs.get_current_page()
+        next_page = (current + direction) % 2
+        self.target_subtabs.set_current_page(next_page)
+        if widget is not self.target_subtabs:
+            (self.chats_tab_label, self.pings_tab_label)[next_page].grab_focus()
+        return True
+
+    def _target_subtab_changed(self, _notebook, _page, page_num):
+        if self._target_subtab_syncing:
+            return
+        self._target_subtab_syncing = True
+        try:
+            for index, label in enumerate((self.chats_tab_label, self.pings_tab_label)):
+                context = label.get_style_context()
+                if index == page_num:
+                    context.add_class("recipient-section-tab-active")
+                    label.set_active(True)
+                else:
+                    context.remove_class("recipient-section-tab-active")
+                    label.set_active(False)
+        finally:
+            self._target_subtab_syncing = False
 
     def _recolor_status(self, *_):
         colors = status_colors(self)
@@ -1112,11 +1240,17 @@ class RecipientPanel(Gtk.Box):
         if hasattr(self, "quota_empty_label"):
             self.quota_empty_label.set_visible(not has_pings)
         if hasattr(self, "pings_tab_label"):
+            targets = self._visible_rows()
+            target_caption = f"{len(targets)} target" + ("s" if len(targets) != 1 else "")
+            self.chats_tab_count.set_text(target_caption)
+            self.chats_tab_label.get_accessible().set_name(
+                f"Chats and targets ({target_caption})"
+            )
             visible = self.ping_group.visible_pings()
             on = sum(1 for ping in visible if ping.enabled)
-            caption = f"Quota pings ({on} on · {len(visible) - on} paused)"
-            self.pings_tab_label.set_text(caption)
-            self.pings_tab_label.get_accessible().set_name(caption)
+            caption = f"{on} on · {len(visible) - on} paused"
+            self.pings_tab_count.set_text(caption)
+            self.pings_tab_label.get_accessible().set_name(f"Quota pings ({caption})")
 
     def show_chat_tab(self):
         """Show Chats & targets after an explicit chat action."""
