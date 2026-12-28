@@ -282,7 +282,6 @@ class TargetPicker(Gtk.Window):
         self.brand_area.pack_start(self.quit_button, False, False, 0)
         views_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         views_column.set_valign(Gtk.Align.START)
-        views_column.pack_start(self.timeline_button, False, False, 0)
         views_column.pack_start(self.compatibility_button, False, False, 0)
         self.views_column = views_column
 
@@ -526,7 +525,10 @@ class TargetPicker(Gtk.Window):
         self.history_spacers.add_widget(history_left)
         self.history_spacers.add_widget(history_right)
         self.log_header.pack_start(history_left, True, True, 0)
-        self.log_header.pack_start(self.history_button, False, False, 0)
+        history_buttons = Gtk.Box(spacing=6)
+        history_buttons.pack_start(self.history_button, False, False, 0)
+        history_buttons.pack_start(self.timeline_button, False, False, 0)
+        self.log_header.pack_start(history_buttons, False, False, 0)
         self.log_header.pack_start(history_right, True, True, 0)
         self.save_log_button = Gtk.Button.new_from_icon_name("document-save-symbolic", Gtk.IconSize.BUTTON)
         self.save_log_button.set_label("Save log…")
