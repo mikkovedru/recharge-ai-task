@@ -24,6 +24,7 @@ from .provider_ui import ProviderButtons
 from .provider_monitor import provider_status
 from .provider_monitor_ui import QuotaSummary, ProviderMonitor, update_selectable_markup
 from .delivery_policy import invalid_messages, clear_consumed_custom_prompts
+from .delivery_recovery import recovery_status, unresolved_deliveries, unresolved_delivery
 from .config import AppConfig, config_path, PROVIDER_LABELS, PROVIDERS, TERMINAL_PROVIDERS
 from .quota import discover_codex, fetch_quota, quota_from_snapshot
 from .claude import fetch_claude_quota
@@ -482,6 +483,13 @@ class TargetPicker(Gtk.Window):
         self.summary.set_max_width_chars(80)
         self.send_row = Gtk.Box(spacing=8)
         self.send_row.pack_start(self.summary, True, True, 0)
+        self.review_delivery_button = Gtk.Button(label="Review delivery")
+        self.review_delivery_button.set_no_show_all(True)
+        self.review_delivery_button.set_tooltip_text(
+            "Inspect and explicitly resolve an uncertain delivery; this does not resend or reset quota counts."
+        )
+        self.review_delivery_button.connect("clicked", self._review_selected_delivery)
+        self.send_row.pack_start(self.review_delivery_button, False, False, 0)
         self.send_button = WrappingButton(label="Send now", valign=Gtk.Align.END)
         self.send_button.set_tooltip_text("Send now acts immediately, even with monitoring off, and may resume paused goals. If both actions are selected, Goal is attempted first; the message is then attempted even if Goal fails or is unconfirmed. Each action has its own allowance.")
         self.send_button.connect("clicked", self.send)
@@ -1149,6 +1157,18 @@ class TargetPicker(Gtk.Window):
             self.table.queue_draw()
         summary_text, send_label = format_selection_summary(self.selected.values(), self._followup_counts)
         self.summary.set_text(summary_text)
+        try:
+            uncertain = unresolved_deliveries(self.selected.values())
+        except Exception as exc:
+            uncertain = []
+            self._message(f"Cannot read delivery confirmation status: {exc}", "warning")
+        self.review_delivery_button.set_visible(bool(uncertain))
+        if uncertain:
+            first = uncertain[0]
+            self.review_delivery_button.set_tooltip_text(
+                f"{first.provider_label} {first.action_label} for {first.title} needs confirmation. "
+                "Review delivery does not resend or reset quota counts."
+            )
         if self.send_button.get_label() != send_label:
             self.send_button.set_label(send_label)
             self._wrap_button_label(self.send_button)
@@ -2194,6 +2214,48 @@ class TargetPicker(Gtk.Window):
             watch_settings_fn=tray_control.watch_settings,
             watch_restart_settings_fn=tray_control.watch_restart_settings,
         )
+
+    def uncertain_delivery_status(self, target):
+        """Return the explicit review status for one target's uncertain send."""
+        return recovery_status(target)
+
+    def review_uncertain_delivery(self, target):
+        """Open explicit resolution for one target; never retries automatically."""
+        delivery = unresolved_delivery(target)
+        if delivery is None:
+            self._message(f"No uncertain delivery needs review for {target.title}.", "info")
+            return False
+        from .delivery_recovery_ui import show_delivery_recovery_dialog
+        resolved = show_delivery_recovery_dialog(self, delivery)
+        if resolved is None:
+            return False
+        self._message(
+            f"{target.title}: delivery marked {resolved.state}; quota count reset remains separate.",
+            "warning" if resolved.state != "accepted" else "success",
+            provider=target.provider,
+        )
+        self.request_storage_refresh(force=True)
+        self.refresh_statuses()
+        return True
+
+    def _review_selected_delivery(self, *_):
+        try:
+            deliveries = unresolved_deliveries(self.selected.values())
+        except Exception as exc:
+            self.review_delivery_button.set_visible(False)
+            self._message(f"Cannot read delivery confirmation status: {exc}", "warning")
+            return False
+        if not deliveries:
+            self.review_delivery_button.set_visible(False)
+            self._message("No uncertain delivery needs review for the selected targets.", "info")
+            return False
+        delivery = deliveries[0]
+        target = delivery.target
+        if target is None or target.key not in self.selected:
+            self._message("The selected target changed. Refresh delivery status before reviewing.", "warning")
+            self._summary()
+            return False
+        return self.review_uncertain_delivery(target)
 
     def _messages_ready(self, targets=None):
         try:

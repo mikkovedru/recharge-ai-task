@@ -197,6 +197,8 @@ def test_action_budget_and_send_signals_persist_idempotency_keys(tmp_path: Path,
 
     res_blocked = delivery.send_signals([SAMPLE_TARGET], "Continue", recovery_cycle="rc-3")[0]
     assert res_blocked.outcome is DeliveryOutcome.UNCERTAIN
+    assert res_blocked.detail == "Delivery needs confirmation. Review delivery before sending again."
+    assert "Unresolved uncertain" not in res_blocked.detail
 
 
 def test_followup_queue_and_queued_chats_persist_idempotency_key(tmp_path: Path, monkeypatch) -> None:

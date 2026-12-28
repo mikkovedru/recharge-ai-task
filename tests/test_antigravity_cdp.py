@@ -2,6 +2,7 @@
 import json
 import shutil
 import subprocess
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -75,6 +76,48 @@ def test_identity_rejects_changed_profile_process_port_or_active_chat(monkeypatc
         state["session"] = replace(session, id="00000000-0000-0000-0000-000000000000")
     with pytest.raises(ProviderUnavailable):
         composer._identity()
+
+
+def test_read_only_inspector_allows_busy_exact_chat_but_strict_sender_rejects(monkeypatch, tmp_path):
+    from recharge_ai_task import antigravity, session_catalog, targets
+    profile = tmp_path / "antigravity"; profile.mkdir()
+    port_file = tmp_path / "DevToolsActivePort"; port_file.write_text("1234\n")
+    busy = replace(SESSION, instance=str(profile), endpoint=str(profile / f"{CID}.db"),
+                   status="Open in Antigravity Desktop", task_status="Running")
+    monkeypatch.setattr(antigravity, "antigravity_app_home", lambda: profile)
+    monkeypatch.setattr(antigravity, "antigravity_desktop_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_catalog, "validate_session", lambda _target: busy)
+    monkeypatch.setattr(targets, "discover_windows", lambda _provider: [WINDOW])
+    monkeypatch.setattr(cdp.psutil, "Process", lambda _pid: SimpleNamespace(
+        exe=lambda: "/opt/antigravity-app", uids=lambda: SimpleNamespace(real=cdp.os.getuid())))
+    monkeypatch.setattr(cdp, "_listener_is_owned", lambda *_: True)
+    monkeypatch.setattr(cdp, "_read_targets", lambda *_: [{
+        "type": "page", "id": "ABC123", "title": "Chat title",
+        "webSocketDebuggerUrl": "ws://127.0.0.1:1234/devtools/page/ABC123"}])
+    class Socket:
+        def __init__(self): self.calls=[]
+        def send(self, payload): self.calls.append(json.loads(payload))
+        def recv(self): return json.dumps({"id": 1, "result": {"result": {"value": READY}}})
+        def close(self): pass
+    sockets=[]
+    def connect(*_a, **_kw):
+        sock=Socket(); sockets.append(sock); return sock
+    monkeypatch.setattr(cdp.websocket, "create_connection", connect)
+    inspected = cdp.inspect_composer_read_only(WINDOW, busy)
+    assert inspected["session"].task_status == "Running"
+    assert inspected["composer"]["empty"] is True
+    assert [call["method"] for call in sockets[0].calls] == ["Runtime.evaluate"]
+    assert "requestFocus = false" in sockets[0].calls[0]["params"]["expression"]
+    with pytest.raises(ProviderUnavailable, match="safely idle"):
+        cdp.AntigravityCDPComposer(WINDOW, busy)._identity()
+
+
+def test_read_only_inspector_rejects_wrong_profile(monkeypatch, tmp_path):
+    profile = tmp_path / "antigravity"; profile.mkdir()
+    monkeypatch.setattr(cdp, "_listener_is_owned", lambda *_: True)
+    with pytest.raises(ProviderUnavailable, match="identity|profile mismatch"):
+        cdp.inspect_composer_read_only(WINDOW, replace(SESSION, instance=str(profile),
+            endpoint=str(profile / f"{CID}.db")))
 
 
 def run_dom_fixture(fixture, *, focus=False):

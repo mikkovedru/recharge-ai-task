@@ -270,3 +270,64 @@ class AntigravityCDPComposer:
                 self._socket.close()
             finally:
                 self._socket = None
+
+
+def inspect_composer_read_only(window, session, *, timeout=3.0):
+    """Inspect an exact Antigravity composer without requiring an idle turn.
+
+    This is deliberately separate from :meth:`AntigravityCDPComposer._identity`:
+    recovery review may inspect a busy chat, while any insertion path continues
+    to require the strict idle-state identity guard.
+    """
+    from .antigravity import antigravity_app_home, antigravity_desktop_config_dir
+    from .session_catalog import validate_session
+    from .targets import discover_windows
+
+    if window.provider != "antigravity" or session.provider != "antigravity":
+        raise ProviderUnavailable("Antigravity provider identity mismatch")
+    if window.pid is None or window.instance.startswith("atspi:"):
+        raise ProviderUnavailable("Unsupported Antigravity window identity")
+    if Path(session.instance).resolve() != antigravity_app_home().resolve():
+        raise ProviderUnavailable("Antigravity profile mismatch")
+    try:
+        fresh = validate_session(session)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise ProviderUnavailable("Cannot verify Antigravity session identity") from exc
+    if fresh.id != session.id or Path(fresh.endpoint).resolve() != Path(session.endpoint).resolve():
+        raise ProviderUnavailable("Antigravity session identity changed")
+    matches = [w for w in discover_windows("antigravity") if w.pid == window.pid]
+    if len(matches) != 1 or matches[0].id != window.id or matches[0].title != window.title:
+        raise ProviderUnavailable("Antigravity window identity changed")
+    try:
+        process = psutil.Process(window.pid)
+        if Path(process.exe()).name.lower() not in {"antigravity", "antigravity-app", "antigravity-ide"}:
+            raise ProviderUnavailable("Antigravity application process changed")
+        port = int(antigravity_desktop_config_dir().joinpath("DevToolsActivePort").read_text().splitlines()[0])
+    except (OSError, ValueError, IndexError, psutil.Error) as exc:
+        raise ProviderUnavailable("Cannot verify Antigravity debugging endpoint") from exc
+    if not _listener_is_owned(window.pid, port):
+        raise ProviderUnavailable("Antigravity debugging listener ownership is unverified")
+    pages = [p for p in _read_targets(port, timeout)
+             if isinstance(p, dict) and fresh.title in str(p.get("title") or "")
+             and _page_socket_url(p, port)]
+    if len(pages) != 1:
+        raise ProviderUnavailable("Cannot identify exactly one Antigravity chat page")
+    sock = websocket.create_connection(_page_socket_url(pages[0], port), timeout=timeout,
+                                       suppress_origin=True, http_no_proxy=["127.0.0.1"])
+    try:
+        request = {"id": 1, "method": "Runtime.evaluate",
+                   "params": {"expression": _composer_expression(fresh.id), "returnByValue": True}}
+        sock.send(json.dumps(request))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            payload = json.loads(sock.recv())
+            if payload.get("id") != 1:
+                continue
+            value = payload.get("result", {}).get("result", {}).get("value")
+            if not isinstance(value, dict):
+                raise ProviderUnavailable("Antigravity composer query returned invalid data")
+            return {"session": fresh, "composer": value, "task_status": fresh.task_status,
+                    "goal_status": fresh.goal_status}
+        raise ProviderUnavailable("Antigravity composer query timed out")
+    finally:
+        sock.close()

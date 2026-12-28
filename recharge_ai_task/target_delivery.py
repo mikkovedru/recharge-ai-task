@@ -38,6 +38,7 @@ from .targets import Target, discover_windows
 from .activity import target_label
 from .recovery_rules import goal_allowed, task_allowed, valid_status, activation_verified
 from .delivery_policy import ActionBudget, LimitReached, UsageLedger, effective_message, EmptyMessageDraft
+from .delivery_recovery import user_facing_uncertain_detail
 
 _log = logging.getLogger("recharge-ai-task.delivery")
 
@@ -705,7 +706,8 @@ def deliver_targets(targets, text, *, enter_presses=1, key_delay=.12, manual=Fal
         except DeliverySkipped as exc:
             result = DeliveryResult(exc.target or target, True, "Skipped — live status: " + str(exc), skipped=True, terminal_state=exc.terminal_state)
         except DeliveryUncertain as exc:
-            result = DeliveryResult(getattr(exc, "target", None) or target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+            result = DeliveryResult(getattr(exc, "target", None) or target,
+                                    detail=user_facing_uncertain_detail(str(exc)), outcome=DeliveryOutcome.UNCERTAIN)
         except RechargeError as exc:
             result = DeliveryResult(getattr(exc, "target", None) or target, detail=str(exc), outcome=classify_execution_error(exc))
         except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
@@ -768,7 +770,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                         require_goal=True, enter_presses=enter_presses, key_delay=key_delay, actions=budget,
                         expected_goal=(expected_goals or {}).get(target.key))
                 except DeliveryUncertain as exc:
-                    result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+                    result = DeliveryResult(target, detail=user_facing_uncertain_detail(str(exc)), outcome=DeliveryOutcome.UNCERTAIN)
                 except RechargeError as exc:
                     result = DeliveryResult(target, detail=str(exc), outcome=classify_execution_error(exc))
                 except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
@@ -794,7 +796,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                     accepted_at = time.time() if sent.outcome == DeliveryOutcome.ACCEPTED else None
                 except DeliveryUncertain as exc:
                     accepted_at = None
-                    sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+                    sent = DeliveryResult(current_target, detail=user_facing_uncertain_detail(str(exc)), outcome=DeliveryOutcome.UNCERTAIN)
                 except EmptyMessageDraft as exc:
                     accepted_at = None
                     sent = DeliveryResult(current_target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
@@ -825,7 +827,7 @@ def send_signals(targets, text, *, manual=False, enter_presses=1, key_delay=.12,
                     action_outcomes=existing_outcomes + (ActionOutcome("prompt", DeliveryOutcome.ALREADY_SATISFIED, "message limit reached"),),
                 )
         except DeliveryUncertain as exc:
-            result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.UNCERTAIN)
+            result = DeliveryResult(target, detail=user_facing_uncertain_detail(str(exc)), outcome=DeliveryOutcome.UNCERTAIN)
         except EmptyMessageDraft as exc:
             result = DeliveryResult(target, detail=str(exc), outcome=DeliveryOutcome.TEMPORARILY_WITHHELD)
         except RechargeError as exc:
