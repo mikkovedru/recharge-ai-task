@@ -446,12 +446,13 @@ def _continue_antigravity_acp(fresh, message, *, timeout=HEADLESS_SESSION_TIMEOU
 
 
 def _insert_antigravity_cdp(win, fresh, message, shortcut, *, enter_presses=1, key_delay=0.12):
-    """Use one literal insertion and one normal submit for the verified chat."""
+    """Verify the desktop composer, enter browser key events, and submit once."""
     from .antigravity_cdp import AntigravityCDPComposer
     from .target_delivery import _press_window_submit
 
     if enter_presses != 1:
         raise ProviderUnavailable("The verified Antigravity composer requires exactly one submit")
+    normalized_message = message.replace("\r\n", "\n").replace("\r", "\n")
 
     def check_focus():
         active = subprocess.check_output(["xdotool", "getactivewindow"], text=True,
@@ -463,11 +464,14 @@ def _insert_antigravity_cdp(win, fresh, message, shortcut, *, enter_presses=1, k
     try:
         check_focus()
         composer.prepare()
-        composer.insert(message)
         try:
+            check_focus()
+            composer.native_input(normalized_message)
             composer.verify_inserted()
             check_focus()
             _press_window_submit(win, shortcut, enter_presses, key_delay, check_focus=check_focus)
+        except ProviderUnavailable:
+            raise
         except Exception as exc:
             raise DeliveryUncertain("Antigravity input was entered but submission could not be verified; inspect the chat before retrying") from exc
     finally:

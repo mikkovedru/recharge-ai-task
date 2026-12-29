@@ -90,13 +90,75 @@ def _composer_expression(chat_id, *, focus=False, expected_text=None):
           && e.closest('[data-cascade-id]')?.getAttribute('data-cascade-id') === cid
           && e.closest('[data-quotable-pane-cascade-id]')?.getAttribute('data-quotable-pane-cascade-id') === cid);
       if (panes.length !== 1 || composers.length !== 1) return {valid:false};
-      const e = composers[0]; let text = e.innerText ?? e.textContent ?? '';
-      if (requestFocus && expected === null && text === '' && document.hasFocus()) e.focus();
+      const e = composers[0];
+      const readModel = () => {
+        if (!e.__lexicalEditor) return {present:false, readable:true, text:null};
+        try {
+          const state = e.__lexicalEditor.getEditorState(); let value;
+          state.read(() => { const root = state._nodeMap?.get('root');
+            if (!root || typeof root.getTextContent !== 'function') throw new Error('missing Lexical root');
+            value = root.getTextContent(); });
+          if (typeof value !== 'string') throw new Error('invalid Lexical text');
+          return {present:true, readable:true, text:value};
+        } catch (_) { return {present:true, readable:false, text:null}; }
+      };
+      let model = readModel();
+      let text = e.innerText ?? e.textContent ?? '';
+      const emptyShape = () => text === '' ||
+        (e.textContent === '' && text === String.fromCharCode(10) && e.children.length === 1 &&
+          (e.firstElementChild?.tagName === 'BR' ||
+           (e.firstElementChild?.tagName === 'P' && e.firstElementChild.children.length === 1 &&
+            e.firstElementChild.firstElementChild?.tagName === 'BR')));
+      let structurallyEmpty = emptyShape();
+      if (requestFocus && expected === null && structurallyEmpty && document.hasFocus()) e.focus();
       text = e.innerText ?? e.textContent ?? '';
-      return {valid:document.visibilityState === 'visible', pageFocused:document.hasFocus(),
-        focused:document.activeElement === e, empty:text === '',
-        matches:expected !== null && text === expected};
+      structurallyEmpty = emptyShape();
+      model = readModel();
+      const modelUsable = !model.present || model.readable;
+      return {valid:document.visibilityState === 'visible' && modelUsable, pageFocused:document.hasFocus(),
+        focused:document.activeElement === e,
+        empty:structurallyEmpty && (!model.present || model.text === ''),
+        matches:expected !== null && (model.present ? (model.readable && model.text === expected) : text === expected),
+        modelKnown:model.present && model.readable};
     })()""".replace("FOCUS", "true" if focus else "false").replace("CID", json.dumps(chat_id)).replace("EXPECTED", json.dumps(expected_text))
+
+
+def _send_button_expression(chat_id, expected_text):
+    """Return exact composer and Send-button state without invoking handlers."""
+    return """(() => {
+      const cid = CID, expected = EXPECTED;
+      const visible = e => { const r=e.getBoundingClientRect(), s=getComputedStyle(e);
+        return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0
+          && r.left < innerWidth && r.top < innerHeight
+          && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0; };
+      const panes = [...document.querySelectorAll('[data-quotable-pane-cascade-id]')]
+        .filter(e => e.getAttribute('data-quotable-pane-cascade-id') === cid && visible(e));
+      const composers = [...document.querySelectorAll('[contenteditable="true"][role="combobox"]')]
+        .filter(e => visible(e) && (e.getAttribute('aria-label') || '').trim().toLowerCase() === 'message input'
+          && e.closest('[data-cascade-id]')?.getAttribute('data-cascade-id') === cid
+          && e.closest('[data-quotable-pane-cascade-id]')?.getAttribute('data-quotable-pane-cascade-id') === cid);
+      if (panes.length !== 1 || composers.length !== 1) return {valid:false, sendCount:0, sendEnabled:false};
+      const e = composers[0], text = e.innerText ?? e.textContent ?? '';
+      const readModel = () => {
+        if (!e.__lexicalEditor) return {present:false, readable:true, text:null};
+        try {
+          const state = e.__lexicalEditor.getEditorState(); let value;
+          state.read(() => { const root = state._nodeMap?.get('root');
+            if (!root || typeof root.getTextContent !== 'function') throw new Error('missing Lexical root');
+            value = root.getTextContent(); });
+          if (typeof value !== 'string') throw new Error('invalid Lexical text');
+          return {present:true, readable:true, text:value};
+        } catch (_) { return {present:true, readable:false, text:null}; }
+      };
+      const model = readModel();
+      const pane = panes[0];
+      const buttons = [...pane.querySelectorAll('button.agy-send-button,[aria-label="Send message"]')]
+        .filter(b => visible(b) && !b.closest('[inert],[aria-disabled="true"],[aria-hidden="true"]'));
+      return {valid:document.visibilityState === 'visible' && (!model.present || model.readable), pageFocused:document.hasFocus(),
+        focused:document.activeElement === e,
+        matches:model.present ? (model.readable && model.text === expected) : text === expected,
+        sendCount:buttons.length, sendEnabled:buttons.length === 1 && buttons[0].disabled === false};
+    })()""".replace("CID", json.dumps(chat_id)).replace("EXPECTED", json.dumps(expected_text))
 
 
 class AntigravityCDPComposer:
@@ -184,6 +246,16 @@ class AntigravityCDPComposer:
             raise RuntimeError("Desktop composer query returned invalid data")
         return value
 
+    def _evaluate_send_button(self, expected_text):
+        result = self._call("Runtime.evaluate", {"expression": _send_button_expression(
+            self.session.id, expected_text), "returnByValue": True})
+        if "exceptionDetails" in result:
+            raise RuntimeError("Desktop Send-button query failed")
+        value = result.get("result", {}).get("value")
+        if not isinstance(value, dict):
+            raise RuntimeError("Desktop Send-button query returned invalid data")
+        return value
+
     @staticmethod
     def _ready(value, *, require_empty=False, require_match=False):
         return (value.get("valid") is True and value.get("pageFocused") is True
@@ -234,24 +306,64 @@ class AntigravityCDPComposer:
             for ws, _state in matches:
                 ws.close()
 
-    def insert(self, text):
-        """Insert literal text once; any failure after issuing the request is uncertain."""
-        if self._socket is None or self._insertion_attempted or not isinstance(text, str) or not text:
-            raise ProviderUnavailable("Antigravity composer is not prepared for a new insertion")
+    def native_input(self, text):
+        """Enter literal text with scoped Chromium key events.
+
+        This intentionally avoids DOM setters and Input.insertText. Chromium
+        receives one keyDown/keyUp pair per code point, so the editor's normal
+        input path handles Unicode and updates its framework state.
+        """
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        if (self._socket is None or self._insertion_attempted or not normalized
+                or any((ord(char) < 32 and char != "\n") or ord(char) == 127 for char in normalized)):
+            raise ProviderUnavailable("Antigravity composer is not prepared for native input")
+        self.verify_empty()
+        key_attempted = False
+        prefix = ""
         try:
-            self._identity()
-            if not self._ready(self._evaluate(), require_empty=True):
-                raise ProviderUnavailable("Antigravity composer changed before input")
-        except ProviderUnavailable:
-            raise
-        except (OSError, ValueError, RuntimeError, TimeoutError, websocket.WebSocketException) as exc:
-            raise ProviderUnavailable("Cannot verify Antigravity composer before input") from exc
-        self._insertion_attempted = True
-        try:
-            self._call("Input.insertText", {"text": text})
-            self._inserted_text = text
+            for char in normalized:
+                self._identity()
+                if prefix:
+                    if not self._ready(self._evaluate(expected_text=prefix), require_match=True):
+                        raise RuntimeError("composer changed before native key input")
+                else:
+                    self.verify_empty()
+                newline = char == "\n"
+                # Chromium's editor treats a Return key event as CR. Keep the
+                # logical message normalized to LF, but use CR for the native
+                # event payload so contenteditable dispatches a line break.
+                event_text = "\r" if newline else char
+                params = {
+                    "type": "keyDown", "key": "Enter" if newline else char,
+                    "code": "Enter" if newline else "Unidentified",
+                    "modifiers": 8 if newline else 0,
+                    "text": event_text, "unmodifiedText": event_text,
+                    "windowsVirtualKeyCode": 13 if newline else 0,
+                    "nativeVirtualKeyCode": 13 if newline else 0,
+                }
+                key_attempted = True
+                self._insertion_attempted = True
+                self._call("Input.dispatchKeyEvent", params)
+                self._call("Input.dispatchKeyEvent", {**params, "type": "keyUp"})
+                prefix += char
+                self.verify_native_text(prefix)
+            self._inserted_text = normalized
         except Exception as exc:
-            raise DeliveryUncertain("Antigravity text insertion may have occurred; inspect the composer before retrying") from exc
+            if not key_attempted:
+                raise ProviderUnavailable("Antigravity composer changed before native key input") from exc
+            raise DeliveryUncertain("Antigravity native key input may have occurred; inspect before retrying") from exc
+
+    def verify_native_text(self, text):
+        """Verify exact identity, focus, and text between native input phases."""
+        self._identity()
+        if not self._ready(self._evaluate(expected_text=text), require_match=True):
+            raise DeliveryUncertain("Antigravity composer changed during native input; inspect before retrying")
+
+    def verify_empty(self):
+        """Verify exact identity and a structurally empty focused composer."""
+        self._identity()
+        if not self._ready(self._evaluate(), require_empty=True):
+            raise ProviderUnavailable("Antigravity composer is no longer the exact focused empty editor")
 
     def verify_inserted(self):
         """Recheck exact chat, focus and literal text immediately before submit."""
@@ -261,6 +373,20 @@ class AntigravityCDPComposer:
             self._identity()
             if not self._ready(self._evaluate(expected_text=self._inserted_text), require_match=True):
                 raise RuntimeError("composer identity, focus or text changed")
+            deadline = time.monotonic() + min(2.0, max(0.25, self.timeout))
+            while True:
+                send = self._evaluate_send_button(self._inserted_text)
+                if (send.get("valid") is True and send.get("pageFocused") is True
+                        and send.get("focused") is True and send.get("matches") is True
+                        and send.get("sendCount") == 1 and send.get("sendEnabled") is True):
+                    break
+                if (send.get("valid") is not True or send.get("pageFocused") is not True
+                        or send.get("focused") is not True or send.get("matches") is not True
+                        or send.get("sendCount") != 1):
+                    raise RuntimeError("Antigravity composer identity, focus, text, or Send-button uniqueness changed")
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Antigravity Send button is not enabled for the exact composer")
+                time.sleep(0.05)
         except Exception as exc:
             raise DeliveryUncertain("Cannot verify Antigravity composer after input; inspect it before retrying") from exc
 

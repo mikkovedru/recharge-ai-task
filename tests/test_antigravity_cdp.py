@@ -120,15 +120,17 @@ def test_read_only_inspector_rejects_wrong_profile(monkeypatch, tmp_path):
             endpoint=str(profile / f"{CID}.db")))
 
 
-def run_dom_fixture(fixture, *, focus=False):
+def run_dom_fixture(fixture, *, focus=False, expected_text=None):
     setup = """const f=FIXTURE; const rect=()=>({width:1,height:1,left:f.offscreen?200:1,right:f.offscreen?201:2,top:1,bottom:2});
     const pane={getAttribute:k=>f.pane,getBoundingClientRect:rect};
-    const cascade={getAttribute:k=>f.cascade}; const editor={innerText:'',getAttribute:k=>k==='aria-label'?'Message input':'',
+    const cascade={getAttribute:k=>f.cascade}; const editor={innerText:f.newline?String.fromCharCode(10):(f.text??''),textContent:f.textContent??(f.newline?'':(f.text??'')),children:f.br?[{tagName:f.paragraph?'P':'BR',children:f.paragraph?[{tagName:'BR'}]:[],firstElementChild:f.paragraph?{tagName:'BR'}:null}]:[],get firstElementChild(){return this.children[0]},getAttribute:k=>k==='aria-label'?'Message input':'',
       getBoundingClientRect:rect,hasAttribute:k=>!!f[k],closest:k=>k.startsWith('[inert]')?(f.blocked?editor:null):k==='[data-cascade-id]'?cascade:pane,focus:()=>{if(f.focusDraft)editor.innerText='draft'}};
+    if (f.modelKnown || f.modelError) editor.__lexicalEditor={getEditorState:()=>{if(f.modelError)throw new Error('model read failed');const state={_nodeMap:new Map([['root',{getTextContent:()=>f.modelText}]])};return { _nodeMap:state._nodeMap, read:fn=>fn() };}};
     global.document={visibilityState:'visible',activeElement:editor,hasFocus:()=>true,
       querySelectorAll:k=>k==='[data-quotable-pane-cascade-id]'?Array(f.panes).fill(pane):Array(f.composers).fill(editor)};
     global.innerWidth=100;global.innerHeight=100;global.getComputedStyle=()=>({visibility:'visible',display:'block',opacity:f.transparent?'0':'1'});
-    console.log(JSON.stringify(EXPR));""".replace("FIXTURE", fixture).replace("EXPR", cdp._composer_expression(CID, focus=focus))
+      console.log(JSON.stringify(EXPR));""".replace("FIXTURE", fixture).replace(
+        "EXPR", cdp._composer_expression(CID, focus=focus, expected_text=expected_text))
     result = subprocess.run([shutil.which("node"), "-e", setup], capture_output=True, text=True, check=True)
     return json.loads(result.stdout)
 
@@ -159,6 +161,43 @@ def test_dom_rechecks_draft_after_focusing_composer():
     assert run_dom_fixture(fixture, focus=True)["empty"] is False
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed to exercise the DOM expression")
+def test_dom_accepts_only_structural_br_as_empty_composer():
+    empty = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1, "newline": True, "br": True, "paragraph": True})
+    whitespace = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1, "text": " "})
+    assert run_dom_fixture(empty)["empty"] is True
+    assert run_dom_fixture(whitespace)["empty"] is False
+    newline_node = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1,
+                               "newline": True, "textContent": "\n", "br": True, "paragraph": True})
+    assert run_dom_fixture(newline_node)["empty"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed to exercise the DOM expression")
+def test_dom_model_state_overrides_stale_dom_text():
+    stale = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1,
+                        "text": "draft", "modelKnown": True, "modelText": ""})
+    partial = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1,
+                          "text": "message", "modelKnown": True, "modelText": "mes"})
+    assert run_dom_fixture(stale)["valid"] is True
+    assert run_dom_fixture(stale, focus=False)["empty"] is False
+    assert run_dom_fixture(stale, expected_text="draft")["matches"] is False
+    assert run_dom_fixture(partial)["valid"] is True
+    expression = cdp._composer_expression(CID, expected_text="message")
+    assert run_dom_fixture(partial)["matches"] is False
+    assert "getEditorState" in expression
+    filler = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1,
+                         "text": "message\n\n", "modelKnown": True, "modelText": "message"})
+    assert run_dom_fixture(filler, expected_text="message")["matches"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed to exercise the DOM expression")
+def test_dom_model_read_error_fails_closed():
+    fixture = json.dumps({"pane": CID, "cascade": CID, "panes": 1, "composers": 1,
+                          "modelError": True})
+    state = run_dom_fixture(fixture)
+    assert state["valid"] is False
+
+
 def make_prepared(monkeypatch, states):
     composer = cdp.AntigravityCDPComposer(WINDOW, SESSION)
     composer._port = 1234
@@ -173,6 +212,11 @@ def make_prepared(monkeypatch, states):
     iterator = iter(states)
     monkeypatch.setattr(composer, "_evaluate", lambda **_kwargs: next(iterator))
     return composer
+
+
+def mark_inserted(composer, text):
+    composer._insertion_attempted = True
+    composer._inserted_text = text
 
 
 def test_existing_draft_withholds_before_any_insertion(monkeypatch):
@@ -198,43 +242,95 @@ def test_ambiguous_matching_pages_withhold_before_input(monkeypatch):
 def test_focus_theft_before_insertion_withholds_without_input(monkeypatch):
     composer = make_prepared(monkeypatch, [READY, READY, {**READY, "focused": False}])
     composer.prepare()
-    with pytest.raises(ProviderUnavailable, match="changed before input"):
-        composer.insert("message")
+    with pytest.raises(DeliveryUncertain, match="changed during native input"):
+        composer.verify_native_text("message")
     assert not composer._insertion_attempted
 
 
 def test_literal_multiline_input_is_inserted_once_and_verified(monkeypatch):
     text = "line one\nCID EXPECTED FOCUS\nline three"
-    composer = make_prepared(monkeypatch, [READY, READY, READY, {**READY, "matches": True}])
+    composer = make_prepared(monkeypatch, [READY, READY, {**READY, "matches": True}])
     calls = []
     monkeypatch.setattr(composer, "_call", lambda method, params=None: calls.append((method, params)) or {})
-    composer.prepare(); composer.insert(text); composer.verify_inserted()
-    assert calls == [("Input.insertText", {"text": text})]
+    monkeypatch.setattr(composer, "_evaluate_send_button", lambda _text: {
+        "valid": True, "pageFocused": True, "focused": True, "matches": True,
+        "sendCount": 1, "sendEnabled": True})
+    composer.prepare(); mark_inserted(composer, text); composer.verify_inserted()
+    assert calls == []
     with pytest.raises(ProviderUnavailable):
-        composer.insert(text)
-    assert len(calls) == 1
+        composer.native_input(text)
+    assert calls == []
     assert json.dumps(text) in cdp._composer_expression(CID, expected_text=text)
 
 
-def test_insertion_timeout_is_uncertain_and_never_replayed(monkeypatch):
-    composer = make_prepared(monkeypatch, [READY, READY, READY])
-    calls = []
-    def timeout(method, params=None):
-        calls.append(method)
-        raise TimeoutError("reply missing")
-    monkeypatch.setattr(composer, "_call", timeout)
-    composer.prepare()
-    with pytest.raises(DeliveryUncertain):
-        composer.insert("message")
+def test_native_input_rejects_unsupported_control_characters(monkeypatch):
+    composer = cdp.AntigravityCDPComposer(WINDOW, SESSION)
+    composer._socket = object()
     with pytest.raises(ProviderUnavailable):
-        composer.insert("message")
-    assert calls == ["Input.insertText"]
+        composer.native_input("bad\tcontrol")
+    assert not composer._insertion_attempted
+
+
+def test_native_input_pre_key_identity_failure_is_withheld(monkeypatch):
+    composer = cdp.AntigravityCDPComposer(WINDOW, SESSION)
+    composer._socket = object()
+    monkeypatch.setattr(composer, "verify_empty", lambda: (_ for _ in ()).throw(
+        ProviderUnavailable("identity changed")))
+    with pytest.raises(ProviderUnavailable, match="identity changed"):
+        composer.native_input("message")
+    assert composer._insertion_attempted is False
+
+
+def test_native_input_identity_failure_after_key_is_uncertain(monkeypatch):
+    composer = cdp.AntigravityCDPComposer(WINDOW, SESSION)
+    composer._socket = object()
+    identities = [0]
+    def identity():
+        identities[0] += 1
+        if identities[0] >= 2:
+            raise ProviderUnavailable("identity changed")
+        return SESSION
+    monkeypatch.setattr(composer, "_identity", identity)
+    monkeypatch.setattr(composer, "verify_empty", lambda: None)
+    monkeypatch.setattr(composer, "_evaluate", lambda **_kwargs: {**READY, "matches": True})
+    monkeypatch.setattr(composer, "_call", lambda *_args, **_kwargs: {})
+    with pytest.raises(DeliveryUncertain, match="may have occurred"):
+        composer.native_input("ab")
+    assert composer._insertion_attempted is True
+
+
+def test_native_input_uses_cr_payload_for_logical_newline(monkeypatch):
+    composer = cdp.AntigravityCDPComposer(WINDOW, SESSION)
+    composer._socket = object()
+    calls = []
+    monkeypatch.setattr(composer, "_identity", lambda: SESSION)
+    monkeypatch.setattr(composer, "verify_empty", lambda: None)
+    monkeypatch.setattr(composer, "_evaluate", lambda **_kwargs: {**READY, "matches": True})
+    monkeypatch.setattr(composer, "verify_native_text", lambda _text: None)
+    monkeypatch.setattr(composer, "_call", lambda method, params=None: calls.append((method, params)) or {})
+    composer.native_input("a\nb")
+    newline = [params for method, params in calls if method == "Input.dispatchKeyEvent"
+               and params["key"] == "Enter"]
+    assert [params["type"] for params in newline] == ["keyDown", "keyUp"]
+    assert all(params["text"] == "\r" and params["unmodifiedText"] == "\r" for params in newline)
+    assert all(params["modifiers"] == 8 for params in newline)
+
+
+def test_native_input_with_disabled_send_withholds_submit_state(monkeypatch):
+    composer = make_prepared(monkeypatch, [READY, READY, {**READY, "matches": True}])
+    composer.timeout = .25
+    composer.prepare(); mark_inserted(composer, "message")
+    monkeypatch.setattr(composer, "_evaluate_send_button", lambda _text: {
+        "valid": True, "pageFocused": True, "focused": True, "matches": True,
+        "sendCount": 1, "sendEnabled": False})
+    with pytest.raises(DeliveryUncertain, match="Cannot verify Antigravity composer"):
+        composer.verify_inserted()
 
 
 def test_focus_theft_after_insertion_is_uncertain(monkeypatch):
     composer = make_prepared(monkeypatch, [READY, READY, READY, {**READY, "focused": False, "matches": True}])
     monkeypatch.setattr(composer, "_call", lambda *_args, **_kwargs: {})
-    composer.prepare(); composer.insert("message")
+    composer.prepare(); mark_inserted(composer, "message")
     with pytest.raises(DeliveryUncertain):
         composer.verify_inserted()
 
@@ -249,20 +345,23 @@ def test_cdp_fallback_submits_once_and_never_retries_on_missing_ack(monkeypatch)
     monkeypatch.setattr(antigravity, "antigravity_send_shortcut", lambda: "modEnter")
     monkeypatch.setattr(target_delivery, "_send_window", lambda *_a, **_kw: (_ for _ in ()).throw(NativeComposerUnavailable("no bridge")))
     monkeypatch.setattr(session_delivery.subprocess, "check_output", lambda *_a, **_kw: WINDOW.id)
+    monkeypatch.setattr(session_delivery.subprocess, "run", lambda *_a, **_kw: None)
     monkeypatch.setattr(session_delivery, "_antigravity_delivery_snapshot", lambda *_a: object())
     monkeypatch.setattr(session_delivery, "_antigravity_delivery_confirmed", lambda *_a: False)
     calls = []
     class Composer:
         def __init__(self, *_a): pass
         def prepare(self): calls.append("prepare")
-        def insert(self, message): calls.append(("insert", message))
+        def verify_empty(self): calls.append("empty")
+        def verify_native_text(self, _text): calls.append("phase")
+        def native_input(self, message): calls.append(("native", message))
         def verify_inserted(self): calls.append("verify")
         def close(self): calls.append("close")
     monkeypatch.setattr(cdp, "AntigravityCDPComposer", Composer)
     monkeypatch.setattr(target_delivery, "_press_window_submit", lambda *_a, **_kw: calls.append("submit"))
     with pytest.raises(DeliveryUncertain, match="did not confirm"):
         session_delivery._send_and_verify_antigravity_window(WINDOW, fresh, "one\ntwo", key_delay=0, verify_timeout=.2)
-    assert calls == ["prepare", ("insert", "one\ntwo"), "verify", "submit", "close"]
+    assert calls == ["prepare", ("native", "one\ntwo"), "verify", "submit", "close"]
 
 
 def test_cdp_focus_theft_after_insertion_never_submits(monkeypatch):
@@ -271,12 +370,36 @@ def test_cdp_focus_theft_after_insertion_never_submits(monkeypatch):
     class Composer:
         def __init__(self, *_a): pass
         def prepare(self): calls.append("prepare")
-        def insert(self, _message): calls.append("insert")
+        def verify_empty(self): calls.append("empty")
+        def verify_native_text(self, _text): calls.append("phase")
+        def native_input(self, _message): calls.append("native")
         def verify_inserted(self): raise DeliveryUncertain("focus lost")
         def close(self): calls.append("close")
     monkeypatch.setattr(cdp, "AntigravityCDPComposer", Composer)
     monkeypatch.setattr(session_delivery.subprocess, "check_output", lambda *_a, **_kw: WINDOW.id)
+    monkeypatch.setattr(session_delivery.subprocess, "run", lambda *_a, **_kw: None)
     monkeypatch.setattr(target_delivery, "_press_window_submit", lambda *_a, **_kw: pytest.fail("must not submit"))
     with pytest.raises(DeliveryUncertain):
         session_delivery._insert_antigravity_cdp(WINDOW, SESSION, "message", "enter", key_delay=0)
-    assert calls == ["prepare", "insert", "close"]
+    assert calls == ["prepare", "native", "close"]
+
+
+def test_cdp_fallback_uses_native_unicode_multiline_input_without_early_submit(monkeypatch):
+    from recharge_ai_task import session_delivery, target_delivery
+    calls = []
+    commands = []
+    class Composer:
+        def __init__(self, *_a): pass
+        def prepare(self): calls.append("prepare")
+        def verify_empty(self): calls.append("empty")
+        def verify_native_text(self, _text): calls.append("phase")
+        def native_input(self, message): calls.append(("native", message))
+        def verify_inserted(self): calls.append("verify")
+        def close(self): calls.append("close")
+    monkeypatch.setattr(cdp, "AntigravityCDPComposer", Composer)
+    monkeypatch.setattr(session_delivery.subprocess, "check_output", lambda *_a, **_kw: WINDOW.id)
+    monkeypatch.setattr(session_delivery.subprocess, "run", lambda command, **_kw: commands.append(command))
+    monkeypatch.setattr(target_delivery, "_press_window_submit", lambda *_a, **_kw: calls.append("submit"))
+    session_delivery._insert_antigravity_cdp(WINDOW, SESSION, "Ångström one\n二", "modEnter", key_delay=0)
+    assert commands == []
+    assert calls == ["prepare", ("native", "Ångström one\n二"), "verify", "submit", "close"]
