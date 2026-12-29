@@ -1,5 +1,7 @@
 """Per-target action persistence, migration and quota-reset delivery."""
 from dataclasses import replace
+from collections import Counter
+import threading
 import pytest
 from recharge_ai_task.config import AppConfig
 from recharge_ai_task.targets import Target
@@ -34,18 +36,25 @@ def test_watch_uses_each_recipient_actions_and_retries_only_failed_target(monkey
     snapshots = iter([blocked, available, available])
     monkeypatch.setattr(watch, 'discover_codex', lambda _: 'offline')
     monkeypatch.setattr(watch, 'fetch_quota', lambda _: next(snapshots, available))
-    calls, waits = [], []
+    calls, waits, attempts = [], [], Counter()
+    lock = threading.Lock()
     def send(targets, text, **kwargs):
         target = targets[0]
-        calls.append((target.id, target.signal_actions(), text, kwargs.get('manual', False)))
-        return [DeliveryResult(target, target.id != 'both' or len(calls) > 3, 'fixture')]
+        with lock:
+            calls.append((target.id, target.signal_actions(), text, kwargs.get('manual', False)))
+            attempts[target.id] += 1
+            accepted = target.id != 'both' or attempts[target.id] > 1
+        return [DeliveryResult(target, accepted, 'fixture')]
     monkeypatch.setattr(watch, 'send_signals', send)
     class Stop:
         def is_set(self): return len(waits) >= 3
         def wait(self, seconds): waits.append(seconds)
     watch.run_desktop_watch(watch.WatchConfig(desktop_targets=targets, goal_mode=False, grace_seconds=0), Stop())
-    assert calls == [('prompt', (True, False), 'Continue, and ping subagents if needed.', False), ('goal', (False, True), 'Continue, and ping subagents if needed.', False),
-                     ('both', (True, True), 'Continue, and ping subagents if needed.', False), ('both', (True, True), 'Continue, and ping subagents if needed.', False)]
+    assert Counter(calls) == Counter({
+        ('prompt', (True, False), 'Continue, and ping subagents if needed.', False): 1,
+        ('goal', (False, True), 'Continue, and ping subagents if needed.', False): 1,
+        ('both', (True, True), 'Continue, and ping subagents if needed.', False): 2,
+    })
 
 
 def test_startup_only_checks_recipients_with_goal_enabled(monkeypatch):
