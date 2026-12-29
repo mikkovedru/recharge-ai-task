@@ -320,7 +320,12 @@ def session_command(target, *, message=None):
 def open_session(target):
     fresh = validate_session(target)
     if is_antigravity_desktop_session(fresh):
+        from .antigravity_navigation import reveal_exact_desktop_chat, verified_navigation_window
         from .targets import discover_windows
+        window = verified_navigation_window()
+        if window is not None:
+            reveal_exact_desktop_chat(window, fresh)
+            return
         windows = discover_windows("antigravity")
         if windows and sys.platform.startswith("linux") and shutil.which("xdotool"):
             subprocess.Popen(["xdotool", "windowactivate", windows[0].id],
@@ -559,17 +564,30 @@ def deliver_antigravity_window(win, message, *, enter_presses=1, key_delay=0.12,
 
 
 def _deliver_antigravity_desktop(fresh, message, *, manual=False, enter_presses=1, key_delay=0.12, timeout=HEADLESS_SESSION_TIMEOUTS.admission):
+    from dataclasses import replace
     from .antigravity import match_window_session
+    from .antigravity_navigation import reveal_exact_desktop_chat, verified_navigation_window
     from .target_delivery import DeliverySkipped
     from .targets import discover_windows
 
-    if not manual and fresh.task_status in {"Running", "Stopping"}:
-        raise DeliverySkipped("skip automatic message: task is already running", target=fresh)
-    if not manual and fresh.goal_status in {"Complete", "Paused"}:
-        raise DeliverySkipped(
-            f"skip automatic message: goal is {fresh.goal_status.lower()}",
-            terminal_state="complete" if fresh.goal_status == "Complete" else "",
-            target=fresh,
+    def check_automatic_guards(target):
+        if not manual and target.task_status in {"Running", "Stopping"}:
+            raise DeliverySkipped("skip automatic message: task is already running", target=target)
+        if not manual and target.goal_status in {"Complete", "Paused"}:
+            raise DeliverySkipped(
+                f"skip automatic message: goal is {target.goal_status.lower()}",
+                terminal_state="complete" if target.goal_status == "Complete" else "",
+                target=target,
+            )
+
+    check_automatic_guards(fresh)
+    window = verified_navigation_window()
+    if window is not None:
+        window, refreshed = reveal_exact_desktop_chat(window, fresh)
+        refreshed = replace(refreshed.with_policy(fresh.policy), tracking_key=fresh.tracking_key)
+        check_automatic_guards(refreshed)
+        return _send_and_verify_antigravity_window(
+            window, refreshed, message, enter_presses=enter_presses, key_delay=key_delay,
         )
     if fresh.status == "Open in Antigravity Desktop":
         windows = discover_windows("antigravity")
