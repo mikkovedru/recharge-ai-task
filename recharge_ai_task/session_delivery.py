@@ -894,7 +894,9 @@ def continue_session(target, message, *, timeout=None, manual=False, enter_press
             if target.provider in ("antigravity", "claude", "muse")
             else HEADLESS_SESSION_TIMEOUTS.initialization
         )
-    fresh = validate_session(target)
+    from dataclasses import replace
+
+    fresh = replace(validate_session(target).with_preferences(target), tracking_key=target.tracking_key)
     if fresh.provider == "opencode":
         return _continue_opencode(fresh, message, timeout=timeout, manual=manual)
     if fresh.provider == "gemini":
